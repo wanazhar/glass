@@ -14,6 +14,11 @@ protocol MarbleDiagnosticsUploading: AnyObject {
 /// through the redactor before it touches disk; upload cursors advance only
 /// after the host accepts a batch, so a dead network does not silently drop
 /// the records needed to debug the phone side.
+protocol MarbleDiagnosticsUploading {
+    var endpoint: MarbleEndpoint { get }
+    func uploadDiagnostics(deviceId: String, records: [[String: Any]]) async throws -> Int
+}
+
 final class MarbleDiagnostics: @unchecked Sendable {
     static let shared = MarbleDiagnostics()
 
@@ -36,6 +41,7 @@ final class MarbleDiagnostics: @unchecked Sendable {
         let directory = base.appendingPathComponent("MarbleDiagnostics", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         fileURL = directory.appendingPathComponent("diagnostics.jsonl")
+        queue.async { self.scrubExistingOutbox() }
     }
 
     var deviceId: String {
@@ -57,7 +63,7 @@ final class MarbleDiagnostics: @unchecked Sendable {
             "kind": kind,
             "timestampUnixMs": UInt64(Date().timeIntervalSince1970 * 1000),
             "component": "ios",
-            "fields": redactValue(fields),
+            "fields": Self.redactedDiagnosticFields(fields),
         ]
     }
 
@@ -197,9 +203,52 @@ final class MarbleDiagnostics: @unchecked Sendable {
         }
     }
 
+    /// Rewrite an outbox written by an older build with the current privacy
+    /// rules before any new upload can copy it forward. Rows that cannot be
+    /// parsed become size metadata rather than remaining searchable text.
+    private func scrubExistingOutbox() {
+        guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else { return }
+        var scrubbed = Data()
+        var lines = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+        if lines.last?.isEmpty == true {
+            lines.removeLast()
+        }
+        for line in lines {
+            guard !line.isEmpty else {
+                scrubbed.append(UInt8(ascii: "\n"))
+                continue
+            }
+            if let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+               JSONSerialization.isValidJSONObject(object),
+               var bytes = try? JSONSerialization.data(
+                   withJSONObject: Self.redactValue(object),
+                   options: [.sortedKeys]
+               ) {
+                bytes.append(UInt8(ascii: "\n"))
+                scrubbed.append(bytes)
+            } else {
+                let row: [String: Any] = [
+                    "kind": "unreadable_diagnostic",
+                    "redacted": true,
+                    "lengthBytes": line.count,
+                ]
+                guard var bytes = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) else {
+                    continue
+                }
+                bytes.append(UInt8(ascii: "\n"))
+                scrubbed.append(bytes)
+            }
+        }
+        guard scrubbed != data else { return }
+        try? scrubbed.write(to: fileURL, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        UserDefaults.standard.set(0, forKey: offsetKey)
+        generation += 1
+    }
+
     // MARK: - Redaction
 
-    private func sensitiveKey(_ key: String) -> Bool {
+    private static func sensitiveKey(_ key: String) -> Bool {
         let normalized = key.lowercased().filter { character in
             character.isASCII && (character.isLetter || character.isNumber)
         }
@@ -220,11 +269,50 @@ final class MarbleDiagnostics: @unchecked Sendable {
             || normalized == "signature"
     }
 
-    private func redactValue(_ value: Any) -> Any {
+    private static func freeformKey(_ key: String) -> Bool {
+        [
+            "body",
+            "instruction",
+            "summary",
+            "title",
+            "needsYouReason",
+            "text",
+            "prompt",
+            "answer",
+            "preview",
+        ].contains(key)
+    }
+
+    private static func freeformMetadata(_ value: Any) -> [String: Any] {
+        if let metadata = value as? [String: Any], metadata["redacted"] as? Bool == true {
+            return metadata
+        }
+        if let text = value as? String {
+            return [
+                "redacted": true,
+                "kind": "freeformContent",
+                "lengthBytes": text.utf8.count,
+                "lengthChars": text.count,
+            ]
+        }
+        return ["redacted": true, "kind": "freeformContent"]
+    }
+
+    static func redactedDiagnosticFields(_ fields: [String: Any]) -> [String: Any] {
+        redactValue(fields) as? [String: Any] ?? [:]
+    }
+
+    private static func redactValue(_ value: Any) -> Any {
         if let object = value as? [String: Any] {
             var redacted: [String: Any] = [:]
             for (key, nested) in object {
-                redacted[key] = sensitiveKey(key) ? "[redacted]" : redactValue(nested)
+                if sensitiveKey(key) {
+                    redacted[key] = "[redacted]"
+                } else if freeformKey(key) {
+                    redacted[key] = freeformMetadata(nested)
+                } else {
+                    redacted[key] = redactValue(nested)
+                }
             }
             return redacted
         }
@@ -254,6 +342,7 @@ final class MarbleDiagnostics: @unchecked Sendable {
         (#"(?i)((?:api[-_ ]?key|access[-_ ]?token|auth[-_ ]?token|refresh[-_ ]?token|secret|password|passwd|credential|pairing[-_ ]?code|owner[-_ ]?code|authorization|cookie)[\"']?\s*[:=]\s*[\"']?)[^\s,\"'}]{4,}"#, "$1[redacted]"),
         (#"(?i)((?:pairing|owner)[-_ ]?code[\"']?\s+(?:is\s+)?[\"']?)[A-Za-z0-9-]{4,}"#, "$1[redacted]"),
         (#"(?i)((?:x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|x-goog-token|signature|sig|token|access_token|code|password|passwd|secret|key)=)[^&\s]{4,}"#, "$1[redacted]"),
+        (#"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s:]+(?::[^/@\s]*)?@"#, "$1[redacted-auth]@"),
         (#"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----"#, "[redacted-private-key]"),
         (#"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#, "[redacted-email]"),
         (#"\+[1-9]\d[\d .()-]{6,}\d"#, "[redacted-phone]"),
@@ -264,7 +353,7 @@ final class MarbleDiagnostics: @unchecked Sendable {
         return (expression, entry.1)
     }
 
-    private func redactText(_ text: String) -> String {
+    private static func redactText(_ text: String) -> String {
         var redacted = text
         for (expression, replacement) in Self.textPatterns {
             let range = NSRange(redacted.startIndex..<redacted.endIndex, in: redacted)

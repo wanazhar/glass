@@ -1173,3 +1173,5 @@ enum MarblePreferences {
         SecItemDelete(query as CFDictionary)
     }
 }
+
+extension MarbleClient: MarbleDiagnosticsUploading {}

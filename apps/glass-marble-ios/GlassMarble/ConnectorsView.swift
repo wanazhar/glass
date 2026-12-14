@@ -38,7 +38,7 @@ struct ConnectorsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 } footer: {
-                    Text("Connectors are added and signed in on the host. This iPhone can review and change what each Marble is allowed to use.")
+                    Text("Connectors are configured on the host. This iPhone can sign in through the governed browser and change what each Marble is allowed to use.")
                 }
                 .marbleRowBackground()
             }
@@ -59,6 +59,8 @@ private struct ConnectorSection: View {
     let connector: MarbleConnector
     @EnvironmentObject private var store: MarbleStore
     @State private var savingGrant = false
+    @State private var startingOAuth = false
+    @State private var oauthFlow: MarbleConnectorOAuth?
 
     var body: some View {
         Section {
@@ -103,6 +105,20 @@ private struct ConnectorSection: View {
             }
             .padding(.vertical, 2)
 
+            if needsOAuth {
+                Button {
+                    startOAuth()
+                } label: {
+                    Label(oauthButtonTitle, systemImage: "person.badge.key")
+                        .font(.subheadline.weight(.medium))
+                }
+                .disabled(startingOAuth)
+                if startingOAuth {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+
             if connector.grants.isEmpty {
                 Text("No permissions granted.")
                     .font(.footnote)
@@ -141,6 +157,44 @@ private struct ConnectorSection: View {
             Text("Grants let \(store.connectorMarbleName(connector.marbleId)) use this connector while it is on. Revoking one stops future uses.")
         }
         .marbleRowBackground()
+        .sheet(item: $oauthFlow) { flow in
+            ConnectorOAuthView(flow: flow, connector: connector)
+        }
+    }
+
+    private var needsOAuth: Bool {
+        connector.enabled && ["required", "pending", "expired", "error"].contains(connector.auth.status)
+    }
+
+    private var oauthButtonTitle: String {
+        switch connector.auth.status {
+        case "pending": return "Continue sign-in"
+        case "expired": return "Sign in again"
+        case "error": return "Retry sign-in"
+        default: return "Sign in"
+        }
+    }
+
+    private var pendingOAuthFlow: MarbleConnectorOAuth? {
+        store.pendingConnectorOAuthFlow(for: connector.id)
+    }
+
+    private func startOAuth() {
+        guard !startingOAuth else { return }
+        startingOAuth = true
+        Task {
+            if connector.auth.status == "pending" {
+                if pendingOAuthFlow == nil { await store.refresh() }
+                if let flow = pendingOAuthFlow {
+                    startingOAuth = false
+                    oauthFlow = flow
+                    return
+                }
+            }
+            let flow = await store.startConnectorOAuth(connector)
+            startingOAuth = false
+            if let flow { oauthFlow = flow }
+        }
     }
 
     private func grant(_ scope: String) {

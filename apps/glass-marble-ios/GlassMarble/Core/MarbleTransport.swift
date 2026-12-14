@@ -140,6 +140,32 @@ struct MarbleRoute: Equatable {
     )
     static let presence = MarbleRoute(path: "/api/presence")
     static let memory = MarbleRoute(path: "/api/memory")
+    static func memorySearch(query: String, kind: String? = nil, owner: String? = nil, limit: Int = 20) -> MarbleRoute {
+        var items = [
+            URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "limit", value: String(limit)),
+        ]
+        if let kind, !kind.isEmpty { items.append(URLQueryItem(name: "kind", value: kind)) }
+        if let owner, !owner.isEmpty { items.append(URLQueryItem(name: "owner", value: owner)) }
+        return MarbleRoute(path: "/api/memory/search", query: items)
+    }
+    static func tasks(conversationId: String? = nil, status: String? = nil) -> MarbleRoute {
+        var items: [URLQueryItem] = []
+        if let conversationId, !conversationId.isEmpty {
+            items.append(URLQueryItem(name: "conversationId", value: conversationId))
+        }
+        if let status, !status.isEmpty { items.append(URLQueryItem(name: "status", value: status)) }
+        return MarbleRoute(path: "/api/tasks", query: items)
+    }
+    static let workers = MarbleRoute(path: "/api/workers")
+    static let browserProfiles = MarbleRoute(path: "/api/browser/profiles")
+    static func signInHandoffs(status: String? = nil) -> MarbleRoute {
+        guard let status, !status.isEmpty else { return MarbleRoute(path: "/api/sign-in-handoffs") }
+        return MarbleRoute(
+            path: "/api/sign-in-handoffs",
+            query: [URLQueryItem(name: "status", value: status)]
+        )
+    }
     static let routines = MarbleRoute(path: "/api/routines")
     static func connectors(marbleId: String? = nil) -> MarbleRoute {
         guard let marbleId, !marbleId.isEmpty else {

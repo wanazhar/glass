@@ -50,16 +50,19 @@ struct MarbleDesktopControlRow: View {
     }
 }
 
-private struct MarbleDesktopThumbnail: View {
+struct MarbleDesktopThumbnail: View {
     @EnvironmentObject private var store: MarbleStore
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var image: UIImage?
     @State private var isVisible = false
+    var width: CGFloat? = 44
+    var height: CGFloat = 44
+    var cornerRadius: CGFloat = 8
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: cornerRadius)
                 .fill(MarbleTheme.wash)
             if let image {
                 Image(uiImage: image)
@@ -72,8 +75,9 @@ private struct MarbleDesktopThumbnail: View {
                     .foregroundStyle(MarbleTheme.muted)
             }
         }
-        .frame(width: 44, height: 44)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .frame(width: width, height: height)
+        .frame(maxWidth: width == nil ? .infinity : nil)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .accessibilityLabel("Live computer screen")
         .onAppear { isVisible = true }
         .onDisappear { isVisible = false }
@@ -100,6 +104,7 @@ struct MarbleDesktopLiveView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let conversationId: String?
+    var threadId: String? = nil
     var signInNote = false
 
     @State private var status: MarbleDesktopStatus?
@@ -479,7 +484,7 @@ struct MarbleDesktopLiveView: View {
 
     private func changeControl() async {
         do {
-            try await store.setDesktopControl(canSendInput ? .giveBack : .take)
+            try await store.setDesktopControl(canSendInput ? .giveBack : .take, conversationId: conversationId, threadId: threadId)
             await refreshStatus()
         } catch {
             errorMessage = error.localizedDescription

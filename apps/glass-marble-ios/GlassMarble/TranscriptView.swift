@@ -7,18 +7,6 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct TranscriptView: View {
-    private struct SignInApprovalResolution {
-        var approval: MarbleApproval
-        var approved: Bool
-        var decidedAt: Date
-        var formattedTime: String
-    }
-
-    private struct ApprovalResponse {
-        var line: String?
-        var signIn: SignInApprovalResolution?
-    }
-
     @EnvironmentObject private var store: MarbleStore
     @EnvironmentObject private var navigation: MarbleNavigationModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -535,6 +523,8 @@ struct MarbleEntryView: View {
                         .accessibilityIdentifier("transcript.queuedFollowUp")
                 }
             }
+        } else if let humanAction = entry.humanAction {
+            MarbleHumanActionRow(action: humanAction)
         } else if entry.kind == "pending" {
             if !store.isRunSettled(entry.taskId) {
                 MarbleThinkingBubble(name: resolvedAuthor,
@@ -624,6 +614,59 @@ struct MarbleEntryView: View {
     }
 }
 
+private struct MarbleHumanActionRow: View {
+    let action: MarbleHumanAction
+
+    var body: some View {
+        MarbleProgressRow {
+            Image(systemName: icon)
+                .foregroundStyle(color)
+        } content: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(action.displayTitle)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(MarbleTheme.ink)
+                    Text(action.status.capitalized)
+                        .font(.caption)
+                        .foregroundStyle(color)
+                }
+                if !action.body.isEmpty {
+                    Text(action.body)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(action.displayTitle), \(action.status)")
+    }
+
+    private var icon: String {
+        switch action.kind {
+        case "question": return "questionmark.circle"
+        case "approval": return "checkmark.shield"
+        case "secret": return "key"
+        case "memoryConsent": return "brain"
+        case "signInHandoff": return "person.badge.key"
+        case "desktopControl": return "desktopcomputer"
+        case "connectorOAuth": return "cable.connector"
+        case "sendConfirmation": return "paperplane"
+        default: return "person.crop.circle.badge.questionmark"
+        }
+    }
+
+    private var color: Color {
+        if action.isPending { return MarbleTheme.waiting }
+        switch action.status {
+        case "approved", "answered": return MarbleTheme.ready
+        case "denied", "declined", "expired", "cancelled": return .secondary
+        default: return .secondary
+        }
+    }
+}
+
 private struct MarbleRevealingReply: View {
     let text: String
     let streaming: Bool
@@ -692,10 +735,12 @@ private struct MarbleRevealingReply: View {
 }
 
 struct MarbleToolRow: View {
+    @EnvironmentObject private var store: MarbleStore
     var tool: MarbleToolActivity
     var sender: String? = nil
     var parentHue: Int? = nil
     @State private var showsDetails = false
+    @State private var requestedTaskBoard = false
 
     var body: some View {
         if tool.isShell {
@@ -705,7 +750,7 @@ struct MarbleToolRow: View {
                 showsDetails = true
             } label: {
                 MarbleProgressRow {
-                    if tool.name == "subagent" {
+                    if tool.isSubagent {
                         Circle()
                             .fill(MarbleTheme.marble(hue: parentHue ?? MarbleSpeakerStyle.defaultHue))
                             .frame(width: 7, height: 7)
@@ -714,16 +759,34 @@ struct MarbleToolRow: View {
                     }
                 } content: {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(tool.name == "subagent" ? pebbleTitle : tool.title)
+                        Text(tool.isSubagent ? pebbleTitle : tool.title)
                         if let sender { Text(sender) }
+                        if tool.isSubagent, !pebbleItems.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(pebbleItems) { item in
+                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                        Circle()
+                                            .fill(pebbleStatusColor(item.status))
+                                            .frame(width: 5, height: 5)
+                                        Text(item.title.isEmpty ? "Pebble" : item.title)
+                                            .lineLimit(2)
+                                        Spacer(minLength: 4)
+                                        Text(pebbleStatusLabel(item.status))
+                                    }
+                                    .font(.caption)
+                                }
+                            }
+                            .padding(.top, 3)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     Spacer(minLength: 4)
                     if let elapsed = tool.details?.elapsedMs { Text(MarbleToolTimeline.duration(elapsed)) }
-                    if tool.name != "subagent", tool.status == .failed {
+                    if !tool.isSubagent, tool.status == .failed {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.red)
                             .accessibilityHidden(true)
-                    } else if tool.name != "subagent" {
+                    } else if !tool.isSubagent {
                         Text(tool.status.rawValue)
                     }
                 }
@@ -734,6 +797,11 @@ struct MarbleToolRow: View {
             .foregroundStyle(.secondary)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("transcript.tool")
+            .task(id: tool.id) {
+                guard tool.isSubagent, !requestedTaskBoard else { return }
+                requestedTaskBoard = true
+                await store.loadTaskBoard()
+            }
             .sheet(isPresented: $showsDetails) {
                 NavigationStack {
                     ScrollView {
@@ -774,14 +842,60 @@ struct MarbleToolRow: View {
         .marbleCard()
     }
 
-    private var pebbleTitle: String {
-        let count = max(tool.pebbleTasks.count, 1)
-        let name = count == 1 ? "pebble" : "pebbles"
-        switch tool.status {
-        case .running: return "Running \(count) \(name)"
-        case .completed, .finished: return "\(count) \(name) finished"
-        default: return "Couldn't finish \(count) \(name)"
+    private var mergedTasks: [MarbleTask] {
+        var latest: [String: MarbleTask] = [:]
+        for task in store.boardTasks + store.state.tasks {
+            if task.sortDate >= (latest[task.id]?.sortDate ?? 0) { latest[task.id] = task }
         }
+        return Array(latest.values)
+    }
+
+    private var pebbleItems: [MarbleTaskItem] {
+        MarblePebblePresentation.items(for: tool, tasks: mergedTasks)
+    }
+
+    private func pebbleStatusLabel(_ status: String) -> String {
+        switch status {
+        case "queued": return "Queued"
+        case "running": return "Running"
+        case "waiting": return "Waiting"
+        case "blocked": return "Blocked"
+        case "succeeded", "completed": return "Finished"
+        case "failed": return "Failed"
+        case "cancelled": return "Cancelled"
+        case "interrupted": return "Interrupted"
+        case "stopped": return "Stopped"
+        default: return status.isEmpty ? "Pending" : status.capitalized
+        }
+    }
+
+    private func pebbleStatusColor(_ status: String) -> Color {
+        switch status {
+        case "running": return MarbleTheme.tint
+        case "succeeded", "completed": return .green
+        case "failed": return .red
+        case "cancelled", "stopped": return .gray
+        case "waiting", "blocked", "queued", "interrupted": return .orange
+        default: return .secondary
+        }
+    }
+
+    private var pebbleTitle: String {
+        let count = pebbleItems.isEmpty ? max(tool.pebbleTasks.count, 1) : pebbleItems.count
+        let name = count == 1 ? "pebble" : "pebbles"
+        guard !pebbleItems.isEmpty else {
+            switch tool.status {
+            case .running: return "Running \(count) \(name)"
+            case .completed, .finished: return "\(count) \(name) finished"
+            default: return "Couldn't finish \(count) \(name)"
+            }
+        }
+        let active = pebbleItems.filter { ["queued", "running", "waiting", "blocked"].contains($0.status) }.count
+        let finished = pebbleItems.filter { ["succeeded", "completed"].contains($0.status) }.count
+        if active > 0 { return "Running \(active) of \(count) \(name)" }
+        if finished == count { return "\(count) \(name) finished" }
+        if finished > 0 { return "\(finished) of \(count) \(name) finished" }
+        return "Couldn't finish \(count) \(name)"
     }
 }
 

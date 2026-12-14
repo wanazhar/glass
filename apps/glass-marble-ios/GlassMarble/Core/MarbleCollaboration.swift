@@ -373,7 +373,8 @@ enum MarbleCollaboration {
                   entry.kind == "tool" else { return false }
             let toolName = MarbleToolActivity.fromTranscript(entry)?.name
             let text = entry.text.lowercased()
-            return toolName == "subagent" || text.contains("handoff") || text.contains("delegate")
+            if let toolName, ["subagent", "run_subagent", "run_subagents"].contains(toolName) { return true }
+            return text.contains("handoff") || text.contains("delegate")
         }.map(\.id))
         if participants.contains(where: { $0.status.isOpen }) {
             replacedEntryIDs.formUnion(entries.filter {

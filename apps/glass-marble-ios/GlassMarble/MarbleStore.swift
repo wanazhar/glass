@@ -773,6 +773,7 @@ final class MarbleStore: ObservableObject {
             async let healthFetch = client.health()
             var snapshot = try await client.state()
             guard hostGeneration.isCurrent(generation) else { return }
+            snapshot.scopeInlineActionsUsingTasks()
             if knownDeletions == deletionSequence {
                 snapshot.reconcileDeletedConversations(&deletedConversationIDs)
             }
@@ -851,6 +852,30 @@ final class MarbleStore: ObservableObject {
         desktopActivitiesByConversation = [:]
         desktopControlsByConversation = [:]
         hostAutonomy = MarbleAutonomy()
+        browserProfiles = []
+        signInHandoffs = []
+        signInHandoffsLoading = false
+        signInHandoffsLoaded = false
+        signInHandoffsError = nil
+        signInLoadGeneration &+= 1
+        signInEventsReloadTask?.cancel()
+        signInEventsReloadTask = nil
+        boardTasks = []
+        boardWorkers = []
+        boardLoading = false
+        boardError = nil
+        boardLoadGeneration &+= 1
+        boardEventsReloadTask?.cancel()
+        boardEventsReloadTask = nil
+        memorySearchTask?.cancel()
+        memorySearchHits = []
+        memorySearchLoading = false
+        memorySearchError = nil
+        connectors = []
+        connectorsLoading = false
+        connectorsLoaded = false
+        connectorsError = nil
+        connectorLoadGeneration &+= 1
         outgoing = []
         attachmentImageLoadEpoch &+= 1
         attachmentImageLoads = [:]
@@ -2100,10 +2125,22 @@ final class MarbleStore: ObservableObject {
         return try await client.desktopStream()
     }
 
-    func setDesktopControl(_ action: MarbleDesktopControlAction) async throws {
+    func setDesktopControl(_ action: MarbleDesktopControlAction, conversationId: String? = nil, threadId: String? = nil) async throws {
         guard let client else { throw URLError(.notConnectedToInternet) }
         try await client.setDesktopControl(action)
-        await refreshDesktopStatus(for: selectedConversationId)
+        let surfaceConversationId = conversationId ?? selectedConversationId
+        if action == .take,
+           let fallback = fallbackTranscriptAction(
+               kinds: ["desktopControl"],
+               conversationId: surfaceConversationId,
+               threadId: threadId,
+               payloadIdentifierKeys: ["requestId", "request", "id"],
+               allowPayloadIdentifiers: true
+           ) {
+            resolveTranscriptHumanActions(status: "approved") { $0.id == fallback.id }
+        }
+        await refreshDesktopStatus(for: surfaceConversationId)
+        scheduleEventRefresh()
     }
 
     func sendDesktopInput(_ input: MarbleDesktopInput) async throws {
@@ -2205,6 +2242,13 @@ final class MarbleStore: ObservableObject {
                 credentials: credentials
             )
             succeeded = true
+            state.approvals.removeAll {
+                $0.id == approval.id || $0.requestId == approval.requestId
+            }
+            resolveApprovalTranscriptActions(
+                approval: approval,
+                status: allow ? "approved" : "denied"
+            )
         } catch {
             presentError(error)
         }
@@ -2351,7 +2395,9 @@ final class MarbleStore: ObservableObject {
 
     @Published private(set) var connectors: [MarbleConnector] = []
     @Published private(set) var connectorsLoading = false
+    @Published private(set) var connectorsLoaded = false
     @Published var connectorsError: String?
+    private var connectorLoadGeneration = 0
 
     func connectorMarbleName(_ marbleId: String) -> String {
         if let marble = prism.marbles.first(where: { $0.id == marbleId }) {
@@ -2362,16 +2408,28 @@ final class MarbleStore: ObservableObject {
 
     func loadConnectors() async {
         guard let client else {
+            connectorLoadGeneration += 1
             connectors = []
+            connectorsLoading = false
+            connectorsLoaded = false
             connectorsError = "Connect to your host to see connectors."
             return
         }
+        connectorLoadGeneration += 1
+        let generation = connectorLoadGeneration
         connectorsLoading = true
-        defer { connectorsLoading = false }
+        defer {
+            if generation == connectorLoadGeneration { connectorsLoading = false }
+        }
         do {
-            connectors = try await client.connectors()
+            let fetched = try await client.connectors()
+            guard generation == connectorLoadGeneration else { return }
+            connectors = fetched
+            connectorsLoaded = true
             connectorsError = nil
         } catch {
+            guard generation == connectorLoadGeneration else { return }
+            connectorsLoaded = false
             connectorsError = MarbleErrorPresenter.message(for: error)
                 ?? "Couldn’t load connectors. Try again."
         }
@@ -2383,6 +2441,27 @@ final class MarbleStore: ObservableObject {
         } else {
             connectors.append(connector)
         }
+    }
+
+    /// The contract embeds the active OAuth flow in its inline transcript
+    /// action rather than exposing a flow-list route. Search every loaded
+    /// transcript surface, including rows that have only arrived over SSE.
+    func pendingConnectorOAuthFlow(for connectorId: String) -> MarbleConnectorOAuth? {
+        let entries = state.transcript
+            + everyoneTimeline
+            + marbleTranscripts.values.flatMap { $0 }
+            + threadPages.values.flatMap(\.entries)
+            + liveEntries.values.flatMap { $0 }
+        var seen: Set<String> = []
+        for action in entries.compactMap(\.humanAction) {
+            guard seen.insert(action.id).inserted,
+                  action.kind == "connectorOAuth", action.isPending,
+                  let flow = action.connectorOAuthFlow else { continue }
+            if flow.connectorId == connectorId || action.connectorId == connectorId {
+                return flow
+            }
+        }
+        return nil
     }
 
     @discardableResult
@@ -2417,6 +2496,489 @@ final class MarbleStore: ObservableObject {
         }
     }
 
+    func startConnectorOAuth(_ connector: MarbleConnector) async -> MarbleConnectorOAuth? {
+        guard let client else {
+            connectorsError = "Connect to your host before signing in a connector."
+            return nil
+        }
+        do {
+            let flow = try await client.startConnectorOAuth(id: connector.id)
+            connectorsError = nil
+            await loadConnectors()
+            await refresh()
+            return flow
+        } catch {
+            connectorsError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t start that connector sign-in. Try again."
+            return nil
+        }
+    }
+
+    @discardableResult
+    func completeConnectorOAuth(
+        connectorId: String,
+        oauthId: String,
+        code: String? = nil,
+        state: String? = nil,
+        error: String? = nil
+    ) async -> Bool {
+        guard let client else {
+            connectorsError = "Connect to your host before finishing a connector sign-in."
+            return false
+        }
+        do {
+            replaceConnector(try await client.completeConnectorOAuth(
+                id: connectorId,
+                oauthId: oauthId,
+                code: code,
+                state: state,
+                error: error
+            ))
+            connectorsError = nil
+            resolveConnectorOAuthTranscriptActions(
+                connectorId: connectorId,
+                oauthId: oauthId,
+                status: error == nil ? "approved" : "denied"
+            )
+            await loadConnectors()
+            await refresh()
+            return true
+        } catch {
+            connectorsError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t finish that connector sign-in. Try again."
+            return false
+        }
+    }
+
+    @discardableResult
+    func cancelConnectorOAuth(connectorId: String, oauthId: String) async -> Bool {
+        guard let client else {
+            connectorsError = "Connect to your host before cancelling a connector sign-in."
+            return false
+        }
+        do {
+            replaceConnector(try await client.cancelConnectorOAuth(id: connectorId, oauthId: oauthId))
+            connectorsError = nil
+            resolveConnectorOAuthTranscriptActions(
+                connectorId: connectorId,
+                oauthId: oauthId,
+                status: "cancelled"
+            )
+            await loadConnectors()
+            await refresh()
+            return true
+        } catch {
+            connectorsError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t cancel that connector sign-in. Try again."
+            return false
+        }
+    }
+
+    @discardableResult
+    func decideChannelDraft(id: String, approve: Bool, conversationId: String? = nil, threadId: String? = nil) async -> Bool {
+        guard let client else { return false }
+        do {
+            if approve {
+                try await client.approveChannelDraft(id: id)
+            } else {
+                try await client.discardChannelDraft(id: id)
+            }
+            errorMessage = nil
+            resolveEntityTranscriptActions(
+                kind: "sendConfirmation",
+                identifiers: [id],
+                payloadKeys: ["draftId", "channelDraftId", "draft", "channelDraft", "requestId", "id"],
+                status: approve ? "approved" : "denied",
+                conversationId: conversationId,
+                threadId: threadId
+            )
+            await refresh()
+            return true
+        } catch {
+            presentError(error)
+            return false
+        }
+    }
+
+    // MARK: - Browser sign-in handoffs
+
+    @Published private(set) var browserProfiles: [MarbleBrowserProfile] = []
+    @Published private(set) var signInHandoffs: [MarbleSignInHandoff] = []
+    @Published private(set) var signInHandoffsLoaded = false
+    @Published private(set) var signInHandoffsLoading = false
+    @Published var signInHandoffsError: String?
+    private var signInLoadGeneration = 0
+
+    func loadSignInHandoffs() async {
+        guard let client else {
+            browserProfiles = []
+            signInHandoffs = []
+            signInLoadGeneration += 1
+            signInHandoffsLoading = false
+            signInHandoffsLoaded = false
+            signInHandoffsError = "Connect to your host to see sign-in handoffs."
+            return
+        }
+        signInLoadGeneration += 1
+        let generation = signInLoadGeneration
+        signInHandoffsLoading = true
+        defer {
+            if generation == signInLoadGeneration { signInHandoffsLoading = false }
+        }
+        async let activeHandoffsResponse = client.signInHandoffs(status: "active")
+        async let pendingHandoffsResponse = client.signInHandoffs(status: "pending")
+        async let profilesResponse = client.browserProfiles()
+        var activeHandoffs: [MarbleSignInHandoff]?
+        var pendingHandoffs: [MarbleSignInHandoff]?
+        var fetchedProfiles: [MarbleBrowserProfile]?
+        var activeHandoffsError: Error?
+        var pendingHandoffsError: Error?
+        var profilesError: Error?
+        do {
+            activeHandoffs = try await activeHandoffsResponse
+        } catch {
+            activeHandoffsError = error
+        }
+        do {
+            pendingHandoffs = try await pendingHandoffsResponse
+        } catch {
+            pendingHandoffsError = error
+        }
+        do {
+            fetchedProfiles = try await profilesResponse.sorted {
+                $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+        } catch {
+            profilesError = error
+        }
+        guard generation == signInLoadGeneration else { return }
+        if let activeHandoffs {
+            var seen: Set<String> = []
+            var merged = (activeHandoffs + (pendingHandoffs ?? [])).filter {
+                seen.insert($0.id).inserted
+            }
+            for existing in signInHandoffs
+            where !existing.isCurrentlyOpen && !merged.contains(where: { $0.id == existing.id }) {
+                merged.append(existing)
+            }
+            signInHandoffs = merged.sorted { $0.createdAt > $1.createdAt }
+            signInHandoffsLoaded = true
+        }
+        if let fetchedProfiles { browserProfiles = fetchedProfiles }
+        if activeHandoffs == nil, let handoffsError = activeHandoffsError ?? pendingHandoffsError {
+            signInHandoffsLoaded = false
+            signInHandoffsError = MarbleErrorPresenter.message(for: handoffsError)
+                ?? "Couldn’t load sign-in handoffs. Try again."
+        } else if let profilesError {
+            signInHandoffsError = MarbleErrorPresenter.message(for: profilesError)
+                ?? "Couldn’t load browser profiles. Try again."
+        } else {
+            signInHandoffsError = nil
+        }
+    }
+
+    @discardableResult
+    func createBrowserProfile(marbleId: String, name: String) async -> MarbleBrowserProfile? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let client, !trimmed.isEmpty else {
+            signInHandoffsError = "Enter a browser profile name."
+            return nil
+        }
+        do {
+            let profile = try await client.createBrowserProfile(marbleId: marbleId, name: trimmed)
+            if let index = browserProfiles.firstIndex(where: { $0.id == profile.id }) {
+                browserProfiles[index] = profile
+            } else {
+                browserProfiles.append(profile)
+            }
+            browserProfiles.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            signInHandoffsError = nil
+            return profile
+        } catch {
+            signInHandoffsError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t create that browser profile. Try again."
+            return nil
+        }
+    }
+
+    @discardableResult
+    func deleteBrowserProfile(_ profile: MarbleBrowserProfile) async -> Bool {
+        guard let client else { return false }
+        do {
+            try await client.deleteBrowserProfile(id: profile.id)
+            browserProfiles.removeAll { $0.id == profile.id }
+            signInHandoffsError = nil
+            return true
+        } catch {
+            signInHandoffsError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t delete that browser profile. Try again."
+            return false
+        }
+    }
+
+    private func replaceSignInHandoff(_ handoff: MarbleSignInHandoff) {
+        if let index = signInHandoffs.firstIndex(where: { $0.id == handoff.id }) {
+            signInHandoffs[index] = handoff
+        } else {
+            signInHandoffs.insert(handoff, at: 0)
+        }
+    }
+
+    func signInHandoff(id: String) -> MarbleSignInHandoff? {
+        signInHandoffs.first { $0.id == id }
+    }
+
+    @discardableResult
+    func createSignInHandoff(marbleId: String, profileId: String, origin: String) async -> MarbleSignInHandoff? {
+        guard let client else {
+            signInHandoffsError = "Connect to your host before starting a sign-in."
+            return nil
+        }
+        do {
+            let handoff = try await client.createSignInHandoff(marbleId: marbleId, profileId: profileId, origin: origin)
+            replaceSignInHandoff(handoff)
+            signInHandoffsError = nil
+            await refresh()
+            return handoff
+        } catch {
+            signInHandoffsError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t start that sign-in. Try again."
+            return nil
+        }
+    }
+
+    @discardableResult
+    func completeSignInHandoff(id: String) async -> Bool {
+        guard let client else {
+            signInHandoffsError = "Connect to your host before completing a sign-in."
+            return false
+        }
+        do {
+            replaceSignInHandoff(try await client.completeSignInHandoff(id: id))
+            signInHandoffsError = nil
+            resolveSignInHandoffTranscriptAction(id: id, status: "approved")
+            await loadSignInHandoffs()
+            await refresh()
+            return true
+        } catch {
+            signInHandoffsError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t complete that sign-in. Try again."
+            return false
+        }
+    }
+
+    @discardableResult
+    func cancelSignInHandoff(id: String) async -> Bool {
+        guard let client else {
+            signInHandoffsError = "Connect to your host before cancelling a sign-in."
+            return false
+        }
+        do {
+            replaceSignInHandoff(try await client.cancelSignInHandoff(id: id))
+            signInHandoffsError = nil
+            resolveSignInHandoffTranscriptAction(id: id, status: "cancelled")
+            await loadSignInHandoffs()
+            await refresh()
+            return true
+        } catch {
+            signInHandoffsError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t cancel that sign-in. Try again."
+            return false
+        }
+    }
+
+    // MARK: - Task board
+
+    @Published private(set) var boardTasks: [MarbleTask] = []
+    @Published private(set) var boardWorkers: [MarbleWorker] = []
+    @Published private(set) var boardLoading = false
+    @Published var boardError: String?
+    private var boardEventsReloadTask: Task<Void, Never>?
+    private var signInEventsReloadTask: Task<Void, Never>?
+    private var boardLoadGeneration = 0
+
+    private func scheduleTaskBoardReload() {
+        boardEventsReloadTask?.cancel()
+        boardEventsReloadTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self else { return }
+            await self.loadTaskBoard()
+        }
+    }
+
+    private func scheduleSignInHandoffsReload() {
+        signInEventsReloadTask?.cancel()
+        signInEventsReloadTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled, let self else { return }
+            await self.loadSignInHandoffs()
+        }
+    }
+
+    func loadTaskBoard() async {
+        guard let client else {
+            boardLoadGeneration += 1
+            boardTasks = []
+            boardWorkers = []
+            boardLoading = false
+            boardError = "Connect to your host to see tasks."
+            return
+        }
+        boardLoadGeneration += 1
+        let generation = boardLoadGeneration
+        boardLoading = true
+        defer {
+            if generation == boardLoadGeneration { boardLoading = false }
+        }
+        async let tasksResponse = client.tasks()
+        async let workersResponse = client.workers()
+        var fetchedTasks: [MarbleTask]?
+        var fetchedWorkers: [MarbleWorker]?
+        var tasksError: Error?
+        var workersError: Error?
+        do {
+            fetchedTasks = try await tasksResponse.sorted { $0.sortDate > $1.sortDate }
+        } catch {
+            tasksError = error
+        }
+        do {
+            fetchedWorkers = try await workersResponse.sorted { $0.updatedAt > $1.updatedAt }
+        } catch {
+            workersError = error
+        }
+        guard generation == boardLoadGeneration else { return }
+        if let fetchedTasks { boardTasks = fetchedTasks }
+        if let fetchedWorkers { boardWorkers = fetchedWorkers }
+        if let tasksError {
+            boardError = MarbleErrorPresenter.message(for: tasksError)
+                ?? "Couldn’t load tasks. Try again."
+        } else if let workersError {
+            boardError = MarbleErrorPresenter.message(for: workersError)
+                ?? "Couldn’t load workers. Try again."
+        } else {
+            boardError = nil
+        }
+    }
+
+    private func replaceBoardTask(_ task: MarbleTask) {
+        if let index = boardTasks.firstIndex(where: { $0.id == task.id }) {
+            boardTasks[index] = task
+        } else {
+            boardTasks.insert(task, at: 0)
+        }
+        boardTasks.sort { $0.sortDate > $1.sortDate }
+    }
+
+    private func replaceBoardWorker(_ worker: MarbleWorker) {
+        if let index = boardWorkers.firstIndex(where: { $0.id == worker.id }) {
+            boardWorkers[index] = worker
+        } else {
+            boardWorkers.insert(worker, at: 0)
+        }
+        boardWorkers.sort { $0.updatedAt > $1.updatedAt }
+    }
+
+    @discardableResult
+    func createBoardTask(marbleId: String, conversationId: String, title: String, prompt: String, kind: String? = nil) async -> MarbleTask? {
+        guard let client else {
+            boardError = "Connect to your host before creating a task."
+            return nil
+        }
+        do {
+            let task = try await client.createTask(
+                marbleId: marbleId,
+                conversationId: conversationId,
+                title: title,
+                prompt: prompt,
+                kind: kind
+            )
+            replaceBoardTask(task)
+            boardError = nil
+            await refresh()
+            return task
+        } catch {
+            boardError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t create that task. Try again."
+            return nil
+        }
+    }
+
+    @discardableResult
+    func cancelBoardTask(_ task: MarbleTask) async -> Bool {
+        guard let client else { return false }
+        do {
+            replaceBoardTask(try await client.cancelBoardTask(id: task.id))
+            boardError = nil
+            await refresh()
+            return true
+        } catch {
+            boardError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t cancel that task. Try again."
+            return false
+        }
+    }
+
+    @discardableResult
+    func retryBoardTask(_ task: MarbleTask) async -> Bool {
+        guard let client else { return false }
+        do {
+            replaceBoardTask(try await client.retryBoardTask(id: task.id))
+            boardError = nil
+            await refresh()
+            return true
+        } catch {
+            boardError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t retry that task. Try again."
+            return false
+        }
+    }
+
+    @discardableResult
+    func steerBoardTask(_ task: MarbleTask, message: String) async -> Bool {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let client, !trimmed.isEmpty else { return false }
+        do {
+            replaceBoardTask(try await client.steerBoardTask(id: task.id, message: trimmed))
+            boardError = nil
+            await refresh()
+            return true
+        } catch {
+            boardError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t send that instruction. Try again."
+            return false
+        }
+    }
+
+    @discardableResult
+    func steerBoardWorker(_ worker: MarbleWorker, message: String) async -> Bool {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let client, !trimmed.isEmpty else { return false }
+        do {
+            replaceBoardWorker(try await client.steerWorker(id: worker.id, message: trimmed))
+            boardError = nil
+            await refresh()
+            return true
+        } catch {
+            boardError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t send that instruction. Try again."
+            return false
+        }
+    }
+
+    @discardableResult
+    func stopBoardWorker(_ worker: MarbleWorker) async -> Bool {
+        guard let client else { return false }
+        do {
+            replaceBoardWorker(try await client.stopWorker(id: worker.id))
+            boardError = nil
+            await refresh()
+            return true
+        } catch {
+            boardError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t stop that worker. Try again."
+            return false
+        }
+    }
 
     func commands() async -> [MarbleCommand] {
         guard let client else { return [] }
@@ -2437,9 +2999,14 @@ final class MarbleStore: ObservableObject {
         _ request: MarbleHumanInputRequest, secret: String?, answers: [[String]]? = nil
     ) async -> String? {
         guard let client else { return "Marble isn't connected to your host." }
+        let resolutionStatus = secret == nil && answers == nil ? "declined" : "answered"
         do {
             try await client.answerHumanInput(ticket: request.ticket, secret: secret, answers: answers)
             humanInputRequests.removeAll { $0.ticket == request.ticket }
+            resolveHumanInputTranscriptActions(
+                request: request,
+                status: resolutionStatus
+            )
             // The host publishes `human_input_closed` immediately after taking
             // the answer; waiting on a second foreground GET here can hold the
             // question card and composer hostage for the full network timeout.
@@ -2448,10 +3015,225 @@ final class MarbleStore: ObservableObject {
         } catch {
             if (error as? MarbleHumanInputError)?.reason == "unknown_request" {
                 humanInputRequests.removeAll { $0.ticket == request.ticket }
+                resolveHumanInputTranscriptActions(request: request, status: resolutionStatus)
                 scheduleEventRefresh()
                 return nil
             }
             return error.localizedDescription
+        }
+    }
+
+    private func resolveHumanInputTranscriptActions(request: MarbleHumanInputRequest, status: String) {
+        let keys = ["ticket", "humanInputRequestId", "humanInputId", "humanInput", "requestId", "request", "id"]
+        var matched = false
+        resolveTranscriptHumanActions(status: status) { action in
+            guard ["question", "secret"].contains(action.kind) else { return false }
+            let exact = action.id == request.ticket || keys.contains { action.payload?.string([$0]) == request.ticket }
+            if exact { matched = true }
+            return exact
+        }
+        guard !matched else { return }
+        let kind = request.isQuestion ? "question" : "secret"
+        guard let fallback = fallbackTranscriptAction(
+            kinds: [kind],
+            conversationId: request.conversationId ?? request.engineConversationId,
+            threadId: request.threadId,
+            payloadIdentifierKeys: keys
+        ) else { return }
+        resolveTranscriptHumanActions(status: status) { $0.id == fallback.id }
+    }
+
+    private func resolveApprovalTranscriptActions(approval: MarbleApproval, status: String) {
+        let keys = ["requestId", "approvalId", "approval", "request", "callId", "toolCallId", "toolCall", "id"]
+        let payloadIdentifierKeys = keys + [
+            "handoffId", "signInHandoffId", "handoff", "signInHandoff", "handoff_id",
+            "draftId", "channelDraftId", "draft", "channelDraft", "draft_id",
+        ]
+        var identifiers = [approval.requestId, approval.callId]
+        for key in payloadIdentifierKeys {
+            if let value = approval.arguments.string([key]), !identifiers.contains(value) {
+                identifiers.append(value)
+            }
+        }
+        identifiers = identifiers.filter { !$0.isEmpty }
+        guard !identifiers.isEmpty else { return }
+        var matched = false
+        resolveTranscriptHumanActions(status: status) { action in
+            guard ["approval", "sendConfirmation", "signInHandoff"].contains(action.kind) else { return false }
+            let exact = identifiers.contains(action.id) || payloadIdentifierKeys.contains { key in
+                guard let value = action.payload?.string([key]) else { return false }
+                return identifiers.contains(value)
+            }
+            if exact { matched = true }
+            return exact
+        }
+        guard !matched else { return }
+        let isSend = approval.tool == "glass.channel.send" || approval.tool.hasSuffix(".channel.send")
+        let kinds: [String]
+        if approval.signIn != nil {
+            kinds = ["signInHandoff", "approval"]
+        } else if isSend {
+            kinds = ["sendConfirmation", "approval"]
+        } else {
+            kinds = ["approval"]
+        }
+        guard let fallback = fallbackTranscriptAction(
+            kinds: kinds,
+            conversationId: approval.conversationId ?? approval.engineConversationId,
+            threadId: approval.threadId,
+            payloadIdentifierKeys: payloadIdentifierKeys
+        ) else { return }
+        resolveTranscriptHumanActions(status: status) { $0.id == fallback.id }
+    }
+
+    private func resolveEntityTranscriptActions(
+        kind: String,
+        identifiers: [String],
+        payloadKeys: [String],
+        status: String,
+        conversationId: String? = nil,
+        threadId: String? = nil,
+        allowScopedFallback: Bool = true
+    ) {
+        let identifiers = identifiers.filter { !$0.isEmpty }
+        guard !identifiers.isEmpty else { return }
+        var matched = false
+        resolveTranscriptHumanActions(status: status) { action in
+            guard action.kind == kind else { return false }
+            let exact = identifiers.contains(action.id) || payloadKeys.contains { key in
+                guard let value = action.payload?.string([key]) else { return false }
+                return identifiers.contains(value)
+            }
+            if exact { matched = true }
+            return exact
+        }
+        guard !matched, allowScopedFallback else { return }
+        guard let fallback = fallbackTranscriptAction(
+            kinds: [kind],
+            conversationId: conversationId,
+            threadId: threadId,
+            payloadIdentifierKeys: payloadKeys
+        ) else { return }
+        resolveTranscriptHumanActions(status: status) { $0.id == fallback.id }
+    }
+
+    /// OAuth payloads can name either the flow or only its connector. A flow
+    /// match is exact; a connector-only legacy payload is broader because it
+    /// has no narrower identity to compare. Never let the connector id erase
+    /// another pending flow that does carry its own oauth id.
+    private func resolveConnectorOAuthTranscriptActions(connectorId: String, oauthId: String, status: String) {
+        resolveTranscriptHumanActions(status: status) { action in
+            guard action.kind == "connectorOAuth" else { return false }
+            if action.id == oauthId { return true }
+            let actionOAuthId = action.connectorOAuthId ?? action.connectorOAuthFlow?.oauthId
+            if let actionOAuthId, !actionOAuthId.isEmpty {
+                return actionOAuthId == oauthId
+            }
+            let actionConnectorId = action.connectorId ?? action.connectorOAuthFlow?.connectorId
+            return actionConnectorId == connectorId
+        }
+    }
+
+    private func resolveSignInHandoffTranscriptAction(id: String, status: String) {
+        let handoff = signInHandoff(id: id)
+        resolveEntityTranscriptActions(
+            kind: "signInHandoff",
+            identifiers: [id],
+            payloadKeys: ["handoffId", "signInHandoffId", "handoff", "signInHandoff", "requestId", "id"],
+            status: status,
+            conversationId: handoff?.conversationId,
+            threadId: nil
+        )
+    }
+
+    private func resolveMemoryConsentTranscriptAction(consent: MarbleMemoryConsent?, id: String, status: String) {
+        resolveEntityTranscriptActions(
+            kind: "memoryConsent",
+            identifiers: [id],
+            payloadKeys: ["consentId", "memoryConsentId", "memoryConsent", "requestId", "request", "id"],
+            status: status,
+            conversationId: consent?.conversationId,
+            threadId: consent?.threadId
+        )
+    }
+
+    private func fallbackTranscriptAction(
+        kinds: [String],
+        conversationId: String?,
+        threadId: String?,
+        payloadIdentifierKeys: [String],
+        allowPayloadIdentifiers: Bool = false
+    ) -> MarbleHumanAction? {
+        guard conversationId?.isEmpty == false || threadId?.isEmpty == false else { return nil }
+        let entries = state.transcript + everyoneTimeline
+            + marbleTranscripts.values.flatMap { $0 }
+            + threadPages.values.flatMap(\.entries)
+            + liveEntries.values.flatMap { $0 }
+        let conversationsByTask = Dictionary(
+            state.tasks.map { ($0.id, $0.conversationId) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        for entry in entries {
+            guard let action = entry.humanAction,
+                  action.isPending,
+                  kinds.contains(action.kind) else { continue }
+            let hasIdentifier = payloadIdentifierKeys.contains {
+                action.payload?.string([$0])?.isEmpty == false
+            }
+            guard allowPayloadIdentifiers || !hasIdentifier else { continue }
+            let taskIds = [action.turnId, action.taskId, entry.taskId.isEmpty ? nil : entry.taskId]
+            let entryConversation = !entry.conversationId.isEmpty ? entry.conversationId : taskIds
+                .compactMap { $0.flatMap { conversationsByTask[$0] } }
+                .first { !$0.isEmpty } ?? ""
+            guard !entryConversation.isEmpty || entry.threadId?.isEmpty == false else { continue }
+            if MarbleChatActionMatching.matches(
+                itemConversation: entryConversation,
+                itemThread: entry.threadId,
+                surfaceConversation: conversationId,
+                surfaceThread: threadId
+            ) {
+                return action
+            }
+        }
+        return nil
+    }
+
+    private func resolveTranscriptHumanActions(
+        status: String,
+        matching predicate: (MarbleHumanAction) -> Bool
+    ) {
+        let resolvedAt = UInt64(Date().timeIntervalSince1970 * 1_000)
+        func update(_ entries: [MarbleEntry]) -> [MarbleEntry] {
+            var rows = entries
+            for index in rows.indices {
+                guard var action = rows[index].humanAction, action.isPending, predicate(action) else { continue }
+                action.status = status
+                if action.resolvedAt == 0 { action.resolvedAt = resolvedAt }
+                rows[index].humanAction = action
+            }
+            return rows
+        }
+        let stateRows = update(state.transcript)
+        if stateRows != state.transcript { state.transcript = stateRows }
+        let everyoneRows = update(everyoneTimeline)
+        if everyoneRows != everyoneTimeline { everyoneTimeline = everyoneRows }
+        for conversationId in marbleTranscripts.keys {
+            guard let rows = marbleTranscripts[conversationId] else { continue }
+            let updated = update(rows)
+            if updated != rows { marbleTranscripts[conversationId] = updated }
+        }
+        for threadId in threadPages.keys {
+            guard var page = threadPages[threadId] else { continue }
+            let updated = update(page.entries)
+            if updated != page.entries {
+                page.entries = updated
+                threadPages[threadId] = page
+            }
+        }
+        for conversationId in liveEntries.keys {
+            guard let rows = liveEntries[conversationId] else { continue }
+            let updated = update(rows)
+            if updated != rows { liveEntries[conversationId] = updated }
         }
     }
 
@@ -2557,10 +3339,58 @@ final class MarbleStore: ObservableObject {
 
     // MARK: - Remembering
 
-    func remember(_ text: String, owner: String = "") async {
+    @discardableResult
+    func remember(
+        _ text: String,
+        owner: String = "",
+        kind: String? = nil,
+        metadata: MarbleJSON? = nil
+    ) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let client, !trimmed.isEmpty else { return }
-        await perform { _ = try await client.remember(text: trimmed, owner: owner) }
+        guard let client, !trimmed.isEmpty else { return false }
+        return await perform { _ = try await client.remember(text: trimmed, owner: owner, kind: kind, metadata: metadata) }
+    }
+
+    @Published private(set) var memorySearchHits: [MarbleMemorySearchHit] = []
+    @Published private(set) var memorySearchLoading = false
+    @Published var memorySearchError: String?
+    private var memorySearchTask: Task<Void, Never>?
+
+    func searchMemory(query: String, kind: String? = nil, owner: String? = nil) {
+        memorySearchTask?.cancel()
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let client, !trimmed.isEmpty else {
+            memorySearchHits = []
+            memorySearchLoading = false
+            memorySearchError = nil
+            return
+        }
+        memorySearchLoading = true
+        memorySearchError = nil
+        memorySearchTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled, let self else { return }
+            do {
+                let hits = try await client.searchMemory(query: trimmed, kind: kind, owner: owner)
+                guard !Task.isCancelled else { return }
+                memorySearchHits = hits
+                memorySearchLoading = false
+                memorySearchError = nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                memorySearchHits = []
+                memorySearchLoading = false
+                memorySearchError = MarbleErrorPresenter.message(for: error)
+                    ?? "Couldn’t search memory. Try again."
+            }
+        }
+    }
+
+    func clearMemorySearch() {
+        memorySearchTask?.cancel()
+        memorySearchHits = []
+        memorySearchLoading = false
+        memorySearchError = nil
     }
 
     /// The facts one marble keeps, plus the shared ones every marble gets.
@@ -2592,7 +3422,15 @@ final class MarbleStore: ObservableObject {
         id: String, _ action: MarbleClient.KnowledgeAction, _ input: MarbleClient.KnowledgeInput = .init()
     ) async {
         guard let client else { return }
-        await perform { state.memory = try await client.updateKnowledge(id: id, action, input) }
+        let consent = memory.consentRequests?.first { $0.id == id }
+        let succeeded = await perform { state.memory = try await client.updateKnowledge(id: id, action, input) }
+        if succeeded, action == .resolveConsent {
+            resolveMemoryConsentTranscriptAction(
+                consent: consent,
+                id: id,
+                status: input.factId?.isEmpty == false ? "approved" : "declined"
+            )
+        }
     }
 
     func createConversation(marbleId: String? = nil) async throws -> MarbleConversation {
@@ -3388,8 +4226,10 @@ final class MarbleStore: ObservableObject {
     }
 
     private func handle(_ event: MarbleEvent, liveAfter: UInt64? = nil) {
-        guard event.sequence > sequence else { return }
-        sequence = event.sequence
+        if event.sequence > 0 {
+            guard event.sequence > sequence else { return }
+            sequence = event.sequence
+        }
         if event.kind == "conversation", event.data.restored != nil {
             scheduleEventRefresh()
             return
@@ -3428,7 +4268,7 @@ final class MarbleStore: ObservableObject {
             workingLines.removeValue(forKey: taskId)
             if let threadId = event.data.threadId {
                 threadPages[threadId]?.entries.removeAll { $0.id == id }
-                threadEventSequences[threadId] = event.sequence
+                if event.sequence > 0 { threadEventSequences[threadId] = event.sequence }
             }
             saveCache()
             saveCursor()
@@ -3436,17 +4276,51 @@ final class MarbleStore: ObservableObject {
             return
         }
         if event.kind == "entry" {
-            if let entry = event.entryUpdate, entry.kind == "pending" || entry.kind == "system",
+            if var entry = event.entryUpdate,
+               entry.kind == "pending" || entry.kind == "system" || entry.humanAction != nil,
                liveAfter.map({ event.sequence > $0 }) == true {
+                if entry.conversationId.isEmpty { entry.conversationId = event.conversationId }
+                if entry.conversationId.isEmpty {
+                    let taskIds = [
+                        event.taskId.isEmpty ? nil : event.taskId,
+                        entry.humanAction?.turnId,
+                        entry.humanAction?.taskId,
+                        entry.taskId.isEmpty ? nil : entry.taskId,
+                    ]
+                    entry.conversationId = taskIds.compactMap { id in
+                        id.flatMap { taskId in state.tasks.first { $0.id == taskId }?.conversationId }
+                    }.first ?? ""
+                }
+                if entry.threadId == nil { entry.threadId = event.data.threadId }
                 presentEntry(entry)
                 if entry.kind == "system" {
                     automaticRetries.remove(entry.taskId)
                 }
             }
             if let entry = event.userEntry { presentOutgoingEntry(entry) }
-            if let threadId = event.entryUpdate?.threadId { threadEventSequences[threadId] = event.sequence }
+            if let threadId = event.entryUpdate?.threadId ?? event.data.threadId, event.sequence > 0 {
+                threadEventSequences[threadId] = event.sequence
+            }
+            switch event.entryUpdate?.humanAction?.kind {
+            case "signInHandoff": scheduleSignInHandoffsReload()
+            case "connectorOAuth": Task { await loadConnectors() }
+            default: break
+            }
             scheduleEventRefresh()
             return
+        }
+        if ["task.created", "task.updated", "task.settled", "worker.updated"].contains(event.kind) {
+            scheduleTaskBoardReload()
+        }
+        if event.kind.hasPrefix("human_action") || event.kind.hasPrefix("humanAction") {
+            scheduleEventRefresh()
+        }
+        if event.kind.hasPrefix("sign_in_handoff") || event.kind.hasPrefix("signInHandoff") {
+            scheduleSignInHandoffsReload()
+        }
+        if event.kind.hasPrefix("connector.oauth") || event.kind.hasPrefix("connectorOAuth")
+            || event.kind == "connector.updated" {
+            Task { await loadConnectors() }
         }
         if event.kind == "human_input" || event.kind == "human_input_closed" {
             scheduleEventRefresh()
@@ -3457,7 +4331,7 @@ final class MarbleStore: ObservableObject {
             if selectedConversationId == event.conversationId { syncLive() }
             handleReply(event, liveAfter: liveAfter)
             saveCursor()
-            if let threadId = event.data.threadId {
+            if let threadId = event.data.threadId, event.sequence > 0 {
                 threadEventSequences[threadId] = event.sequence
             }
             scheduleEventRefresh()
@@ -3469,7 +4343,7 @@ final class MarbleStore: ObservableObject {
                 live.removeValue(forKey: event.conversationId)
                 if selectedConversationId == event.conversationId { syncLive() }
             }
-            if ["everyone", "settled"].contains(event.kind) {
+            if ["everyone", "settled"].contains(event.kind), event.sequence > 0 {
                 threadEventSequences[threadId] = event.sequence
             }
             if [
@@ -3525,7 +4399,7 @@ final class MarbleStore: ObservableObject {
         case "thread":
             if let thread = event.data.thread {
                 threadUpdates[thread.id] = thread
-                threadEventSequences[thread.id] = event.sequence
+                if event.sequence > 0 { threadEventSequences[thread.id] = event.sequence }
             }
         case "settled":
             guard buffers.taskId == nil || event.taskId.isEmpty || buffers.taskId == event.taskId else { break }

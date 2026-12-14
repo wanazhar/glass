@@ -122,6 +122,7 @@ struct MarbleToolActivity: Identifiable, Equatable {
     var isWebSearch: Bool { ["web_search", "web.search", "glass.web.search", "glass.browser.search"].contains(name) }
     var isBrowser: Bool { ["browser", "web_fetch", "web.fetch", "glass.web.fetch"].contains(name) }
     var isShell: Bool { ["bash", "shell", "exec", "terminal", "process"].contains(name) }
+    var isSubagent: Bool { ["subagent", "run_subagent", "run_subagents"].contains(name) }
 
     var title: String {
         if status == .failed { return failureTitle }
@@ -210,14 +211,36 @@ struct MarbleToolActivity: Identifiable, Equatable {
     }
 
     static func pebbleTasks(from arguments: MarbleJSON?) -> [String] {
-        guard case let .object(values)? = arguments,
-              case let .array(tasks)? = values["tasks"] else { return [] }
-        return tasks.compactMap { item in
-            guard case let .object(fields) = item,
-                  case let .string(task)? = fields["task"] else { return nil }
-            let trimmed = task.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
+        guard case let .object(values)? = arguments else { return [] }
+        for key in ["tasks", "items", "subtasks", "runs"] {
+            guard case let .array(tasks)? = values[key] else { continue }
+            let titles = tasks.compactMap { item -> String? in
+                if case let .string(task) = item {
+                    let trimmed = task.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return trimmed.isEmpty ? nil : trimmed
+                }
+                guard case let .object(fields) = item else { return nil }
+                for field in ["task", "title", "prompt", "instruction"] {
+                    guard case let .string(task)? = fields[field] else { continue }
+                    let trimmed = task.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty { return trimmed }
+                }
+                return nil
+            }
+            if !titles.isEmpty { return titles }
         }
+        for key in ["input", "arguments", "request", "params"] {
+            if case let .object(nested)? = values[key] {
+                let titles = pebbleTasks(from: .object(nested))
+                if !titles.isEmpty { return titles }
+            } else if case let .string(text)? = values[key],
+                      let data = text.data(using: .utf8),
+                      let json = try? JSONDecoder().decode(MarbleJSON.self, from: data) {
+                let titles = pebbleTasks(from: json)
+                if !titles.isEmpty { return titles }
+            }
+        }
+        return []
     }
 
     private static func pebbleTasks(from command: String?) -> [String] {
@@ -254,7 +277,7 @@ struct MarbleToolActivity: Identifiable, Equatable {
         switch event.kind {
         case "tool_start":
             if calls[row].started == nil { calls[row].started = Date() }
-            if name == "subagent" {
+            if calls[row].isSubagent {
                 calls[row].pebbleTasks = pebbleTasks(from: event.data.arguments)
             }
             if case let .object(arguments) = event.data.arguments,
@@ -357,6 +380,82 @@ struct MarbleToolActivity: Identifiable, Equatable {
     }
 }
 
+enum MarblePebblePresentation {
+    static func items(for tool: MarbleToolActivity, tasks: [MarbleTask]) -> [MarbleTaskItem] {
+        func ordered(_ rows: [MarbleTask]) -> [MarbleTask] {
+            rows.sorted {
+                let left = $0.createdAt > 0 ? $0.createdAt : $0.at
+                let right = $1.createdAt > 0 ? $1.createdAt : $1.at
+                return left == right ? $0.id < $1.id : left < right
+            }
+        }
+        func normalized(_ text: String) -> String {
+            text.lowercased()
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+        }
+        func titlesMatch(_ left: String, _ right: String) -> Bool {
+            let left = normalized(left)
+            let right = normalized(right)
+            guard !left.isEmpty, !right.isEmpty else { return false }
+            return left == right
+                || (left.count >= 12 && right.hasPrefix(left))
+                || (right.count >= 12 && left.hasPrefix(right))
+        }
+        func matchingToolItems(_ items: [MarbleTaskItem]) -> [MarbleTaskItem] {
+            guard !tool.pebbleTasks.isEmpty, !items.isEmpty else { return items }
+            var remaining = items
+            var matched: [MarbleTaskItem] = []
+            for title in tool.pebbleTasks {
+                guard let index = remaining.firstIndex(where: { titlesMatch($0.title, title) }) else { continue }
+                matched.append(remaining.remove(at: index))
+            }
+            return matched.count == tool.pebbleTasks.count ? matched : items
+        }
+        guard tool.isSubagent else { return [] }
+        if let taskID = tool.taskID, !taskID.isEmpty {
+            if let items = tasks.first(where: { $0.id == taskID })?.items, !items.isEmpty {
+                return matchingToolItems(items)
+            }
+            let childTasks = ordered(tasks.filter { $0.parentId == taskID })
+            if !childTasks.isEmpty {
+                func leafTasks(for task: MarbleTask, visiting: Set<String> = []) -> [MarbleTask] {
+                    guard !visiting.contains(task.id) else { return [] }
+                    let children = ordered(tasks.filter { $0.parentId == task.id })
+                    guard !children.isEmpty else { return [task] }
+                    var visiting = visiting
+                    visiting.insert(task.id)
+                    return children.flatMap { leafTasks(for: $0, visiting: visiting) }
+                }
+                let leaves = childTasks.flatMap { leafTasks(for: $0) }
+                var itemIDs: Set<String> = []
+                let nestedItems = (childTasks + leaves).flatMap(\.items).filter {
+                    itemIDs.insert($0.id).inserted
+                }
+                if !nestedItems.isEmpty { return matchingToolItems(nestedItems) }
+                let itemTasks = leaves.isEmpty ? childTasks : leaves
+                return matchingToolItems(itemTasks.map {
+                    MarbleTaskItem(id: $0.id, title: $0.displayTitle, status: $0.status, message: $0.error)
+                })
+            }
+        }
+        return tool.pebbleTasks.enumerated().map { index, title in
+            MarbleTaskItem(id: "pebble-\(index)", title: title, status: fallbackStatus(for: tool.status), message: "")
+        }
+    }
+
+    static func fallbackStatus(for status: MarbleToolActivity.Status) -> String {
+        switch status {
+        case .running: return "running"
+        case .completed, .finished: return "completed"
+        case .failed: return "failed"
+        case .denied, .stopped: return "cancelled"
+        case .refused: return "blocked"
+        }
+    }
+}
+
 struct MarbleFailureInfo: Codable, Equatable {
     let category: String
     let retryable: Bool
@@ -408,7 +507,10 @@ struct MarbleReasoningAssociation {
     let timestamps: [String: String]
 
     init(_ entries: [MarbleEntry], keepVisible entryId: String? = nil) {
-        let ordered = Self.normalizeToolOrdering(MarbleEveryoneTimeline.floatingPendingToTail(entries))
+        let visibleEntries = MarbleEveryoneTimeline.floatingPendingToTail(entries).filter {
+            $0.humanAction?.isPending != true
+        }
+        let ordered = Self.normalizeToolOrdering(visibleEntries)
         let outcomes = Dictionary((ordered.filter { ["assistant", "failure", "error"].contains($0.kind) }
             + ordered.filter { $0.kind == "pending" }).compactMap { entry -> (String, String)? in
                 guard !entry.taskId.isEmpty else { return nil }

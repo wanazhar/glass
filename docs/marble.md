@@ -499,7 +499,9 @@ accessibility values, screenshots, localStorage, and error strings can echo what
 was typed. The narrow exception is a failure from a lifecycle-only tool such as
 navigate, launch_app, status, windows, wait, tabs, history navigation, or download:
 the first 300 characters of that error remain after generic secret redaction so
-startup and integration failures stay debuggable. Content-returning tools and
+startup and integration failures stay debuggable. Application-launch errors keep
+that lifecycle prefix, while child stderr is represented by byte length because
+it can echo the typed command. Content-returning tools and
 all input tools keep metadata even when they fail. Freeform diagnostic copy
 such as titles, bodies, summaries, instructions, prompts, answers, previews,
 and other text is represented by length metadata. Existing host and Core

@@ -468,6 +468,44 @@ fn is_content_surface_tool(tool_name: &str) -> bool {
     )
 }
 
+fn bounded_launch_error_text(result: &str) -> Option<String> {
+    let mut sanitized = result.to_string();
+    for marker in ["; launcher stderr: ", " Launcher stderr: "] {
+        if let Some(index) = sanitized.find(marker) {
+            let stderr_start = index + marker.len();
+            let stderr_len = sanitized[stderr_start..].len();
+            sanitized.truncate(stderr_start);
+            sanitized.push_str(&format!("<redacted {stderr_len} bytes>"));
+            break;
+        }
+    }
+    let body = sanitized.strip_prefix("error: ").unwrap_or(&sanitized);
+    const SAFE_PREFIXES: &[&str] = &[
+        "command must be one non-empty command line",
+        "Managed desktop app launch requires gtk-launch and timeout",
+        "Creating managed application directory:",
+        "Securing managed application directory:",
+        "Writing managed command launcher:",
+        "Securing managed command launcher:",
+        "Installing managed command launcher:",
+        "Creating managed application entry:",
+        "Writing managed application entry:",
+        "Securing managed application entry:",
+        "Installing managed application entry:",
+        "Opening private app-launch diagnostic:",
+        "Securing private app-launch diagnostic:",
+        "Starting managed browser process",
+        "Starting installed desktop application:",
+        "The installed desktop application launcher returned an error or exceeded its 8 second limit",
+        "The launcher exited successfully but no window of the application appeared within 20 seconds",
+        "The browser process was started but no window of the application appeared within 20 seconds",
+    ];
+    SAFE_PREFIXES
+        .iter()
+        .any(|prefix| body.starts_with(prefix))
+        .then(|| bounded_error_text(&sanitized))
+}
+
 fn bounded_error_text(result: &str) -> String {
     let mut bounded = result.chars().take(300).collect::<String>();
     if result.chars().count() > 300 {
@@ -483,23 +521,28 @@ fn bounded_error_text(result: &str) -> String {
 /// tools keep a short generically redacted message so launch and navigation
 /// failures remain debuggable.
 pub fn redact_tool_result(tool_name: &str, result: &str, is_error: bool) -> Value {
-    // Application-launch arguments are input because their command line is
-    // typed text. Their failures are lifecycle diagnostics, though: process
-    // spawn and launcher errors are exactly the rows needed to debug desktop
-    // startup, so the result privacy rule treats them like navigation/status
-    // rather than like a keystroke batch.
-    let sensitive_input =
-        is_sensitive_input_tool(tool_name) && surface_leaf_name(tool_name) != "launchapp";
-    if sensitive_input || is_private_surface_tool(tool_name) {
+    let input_tool = is_sensitive_input_tool(tool_name);
+    if input_tool || is_private_surface_tool(tool_name) {
         if let Ok(value @ Value::Object(_)) = serde_json::from_str::<Value>(result)
             && value.get("redacted") == Some(&Value::Bool(true))
         {
             return value;
         }
-        if is_error && !sensitive_input && !is_content_surface_tool(tool_name) {
-            return Value::String(bounded_error_text(result));
+        if is_error {
+            // Application-launch arguments are typed command lines, but launch
+            // failures are also the lifecycle evidence needed to debug desktop
+            // startup. Keep only errors whose fixed launcher prefix identifies
+            // them as product-generated lifecycle diagnostics; arbitrary text,
+            // including child stderr that may echo the command, stays metadata.
+            if surface_leaf_name(tool_name) == "launchapp" {
+                if let Some(error) = bounded_launch_error_text(result) {
+                    return Value::String(error);
+                }
+            } else if !input_tool && !is_content_surface_tool(tool_name) {
+                return Value::String(bounded_error_text(result));
+            }
         }
-        let kind = if sensitive_input {
+        let kind = if input_tool {
             "inputToolResult"
         } else {
             "surfaceToolResult"
@@ -1211,8 +1254,24 @@ mod tests {
             r#"{"command":"rm -rf ~/private","verified":true}"#,
             false,
         );
-        assert_eq!(launch_success["kind"], "surfaceToolResult");
+        assert_eq!(launch_success["kind"], "inputToolResult");
         assert!(!launch_success.to_string().contains("rm -rf"));
+        let launcher_stderr = redact_tool_result(
+            "desktop_launch_app",
+            "error: The launcher exited successfully but no window of the application appeared within 20 seconds; the application very likely failed to start. Launcher stderr: sh: typed-launch-secret: not found",
+            true,
+        );
+        assert_eq!(
+            launcher_stderr,
+            Value::String(
+                "error: The launcher exited successfully but no window of the application appeared within 20 seconds; the application very likely failed to start. Launcher stderr: <redacted 34 bytes>".into()
+            )
+        );
+        assert!(!launcher_stderr.to_string().contains("typed-launch-secret"));
+        let arbitrary =
+            redact_tool_result("desktop_launch_app", "error: typed-launch-secret", true);
+        assert_eq!(arbitrary["kind"], "inputToolResult");
+        assert!(!arbitrary.to_string().contains("typed-launch-secret"));
 
         let success = redact_tool_result("browser_navigate", "navigated", false);
         assert_eq!(success["kind"], "surfaceToolResult");

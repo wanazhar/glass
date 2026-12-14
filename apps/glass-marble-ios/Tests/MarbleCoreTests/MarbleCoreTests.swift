@@ -2064,7 +2064,7 @@ final class MarbleParityWaveOneTests: XCTestCase {
         )
     }
 
-    func testContractRoutineDecodesScheduleDeliveryOwnershipAndTrigger() throws {
+    func testContractRoutineDecodesWithoutWaveOneTriggers() throws {
         let json = """
         {
           "id":"routine-1",
@@ -2076,7 +2076,6 @@ final class MarbleParityWaveOneTests: XCTestCase {
           "enabled":true,
           "catchUp":true,
           "delivery":{"mode":"on_result","messageWhenNoResult":false},
-          "triggers":[{"id":"trigger-1","type":"email","enabled":true,"config":{"from":"ci@example.com"}}],
           "createdAt":1,
           "updatedAt":2,
           "lastRunAt":3,
@@ -2095,8 +2094,6 @@ final class MarbleParityWaveOneTests: XCTestCase {
         XCTAssertEqual(routine.conversationId, "conversation-1")
         XCTAssertEqual(routine.schedule, .cron(expression: "*/15 * * * *", timezone: "local"))
         XCTAssertEqual(routine.delivery, .onResult)
-        XCTAssertEqual(routine.triggers.count, 1)
-        XCTAssertEqual(routine.triggers[0].type, "email")
         XCTAssertEqual(routine.catchUp, true)
         XCTAssertEqual(routine.missedRuns, 2)
         XCTAssertEqual(routine.lastMissedAt, 5)

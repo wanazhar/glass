@@ -1865,8 +1865,8 @@ struct MarbleRoutineDelivery: Codable, Equatable {
     }
 }
 
-/// Durable trigger metadata attached to a routine. Wave 1 preserves this
-/// metadata while editing; the trigger editor arrives with the trigger wave.
+/// Object-shaped trigger metadata kept for the trigger wave. Wave 1 routine
+/// objects omit triggers entirely and do not expose this type in their surface.
 struct MarbleTrigger: Decodable, Equatable, Identifiable {
     var id: String
     var routineId: String
@@ -1906,7 +1906,6 @@ struct MarbleRoutine: Decodable, Identifiable, Equatable {
     var conversationId: String?
     var enabled: Bool
     var delivery: MarbleRoutineDelivery
-    var triggers: [MarbleTrigger]
     var createdAt: UInt64
     var updatedAt: UInt64
     var lastRunAt: UInt64
@@ -1921,7 +1920,7 @@ struct MarbleRoutine: Decodable, Identifiable, Equatable {
     var catchUp: Bool?
 
     private enum CodingKeys: String, CodingKey {
-        case id, marbleId, title, prompt, schedule, conversationId, enabled, delivery, triggers
+        case id, marbleId, title, prompt, schedule, conversationId, enabled, delivery
         case createdAt, updatedAt, lastRunAt, nextRunAt, expiresAt, runs, lastTaskId, lastStatus
         case missedRuns, missedLastGap, lastMissedAt, catchUp
     }
@@ -1935,7 +1934,6 @@ struct MarbleRoutine: Decodable, Identifiable, Equatable {
         conversationId: String?,
         enabled: Bool,
         delivery: MarbleRoutineDelivery = .always,
-        triggers: [MarbleTrigger] = [],
         createdAt: UInt64,
         updatedAt: UInt64 = 0,
         lastRunAt: UInt64,
@@ -1957,7 +1955,6 @@ struct MarbleRoutine: Decodable, Identifiable, Equatable {
         self.conversationId = conversationId
         self.enabled = enabled
         self.delivery = delivery
-        self.triggers = triggers
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.lastRunAt = lastRunAt
@@ -1982,7 +1979,6 @@ struct MarbleRoutine: Decodable, Identifiable, Equatable {
         conversationId = try container.decodeIfPresent(String.self, forKey: .conversationId)
         enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         delivery = try container.decodeIfPresent(MarbleRoutineDelivery.self, forKey: .delivery) ?? .always
-        triggers = try container.decodeIfPresent([MarbleTrigger].self, forKey: .triggers) ?? []
         createdAt = try container.decodeIfPresent(UInt64.self, forKey: .createdAt) ?? 0
         updatedAt = try container.decodeIfPresent(UInt64.self, forKey: .updatedAt) ?? 0
         lastRunAt = try container.decodeIfPresent(UInt64.self, forKey: .lastRunAt) ?? 0

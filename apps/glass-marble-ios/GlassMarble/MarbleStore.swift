@@ -1192,7 +1192,7 @@ final class MarbleStore: ObservableObject {
         }
         let liveRows = conversationId.flatMap { liveEntries[$0] } ?? []
         let visible = MarbleEveryoneTimeline.applying(liveRows.filter { $0.threadId == target.threadId }, to: entries)
-        return MarbleOutgoingPresentation(durable: visible, outgoing: messages,
+        return MarbleOutgoingPresentation(durable: MarbleHumanActionReceipts.deduplicating(visible), outgoing: messages,
                                           conversationId: conversationId ?? "")
     }
 
@@ -2127,8 +2127,8 @@ final class MarbleStore: ObservableObject {
 
     func setDesktopControl(_ action: MarbleDesktopControlAction, conversationId: String? = nil, threadId: String? = nil) async throws {
         guard let client else { throw URLError(.notConnectedToInternet) }
-        try await client.setDesktopControl(action)
         let surfaceConversationId = conversationId ?? selectedConversationId
+        try await client.setDesktopControl(action)
         if action == .take,
            let fallback = fallbackTranscriptAction(
                kinds: ["desktopControl"],
@@ -2245,10 +2245,13 @@ final class MarbleStore: ObservableObject {
             state.approvals.removeAll {
                 $0.id == approval.id || $0.requestId == approval.requestId
             }
-            resolveApprovalTranscriptActions(
+            let resolvedTranscriptAction = resolveApprovalTranscriptActions(
                 approval: approval,
                 status: allow ? "approved" : "denied"
             )
+            if !resolvedTranscriptAction {
+                insertApprovalReceipt(approval: approval, status: allow ? "approved" : "denied")
+            }
         } catch {
             presentError(error)
         }
@@ -3003,10 +3006,13 @@ final class MarbleStore: ObservableObject {
         do {
             try await client.answerHumanInput(ticket: request.ticket, secret: secret, answers: answers)
             humanInputRequests.removeAll { $0.ticket == request.ticket }
-            resolveHumanInputTranscriptActions(
+            let resolvedTranscriptAction = resolveHumanInputTranscriptActions(
                 request: request,
                 status: resolutionStatus
             )
+            if !resolvedTranscriptAction {
+                insertHumanInputReceipt(request: request, status: resolutionStatus)
+            }
             // The host publishes `human_input_closed` immediately after taking
             // the answer; waiting on a second foreground GET here can hold the
             // question card and composer hostage for the full network timeout.
@@ -3015,7 +3021,10 @@ final class MarbleStore: ObservableObject {
         } catch {
             if (error as? MarbleHumanInputError)?.reason == "unknown_request" {
                 humanInputRequests.removeAll { $0.ticket == request.ticket }
-                resolveHumanInputTranscriptActions(request: request, status: resolutionStatus)
+                let resolvedTranscriptAction = resolveHumanInputTranscriptActions(request: request, status: resolutionStatus)
+                if !resolvedTranscriptAction {
+                    insertHumanInputReceipt(request: request, status: resolutionStatus)
+                }
                 scheduleEventRefresh()
                 return nil
             }
@@ -3023,7 +3032,33 @@ final class MarbleStore: ObservableObject {
         }
     }
 
-    private func resolveHumanInputTranscriptActions(request: MarbleHumanInputRequest, status: String) {
+    private func insertHumanInputReceipt(request: MarbleHumanInputRequest, status: String) {
+        let question = request.questions?.first
+        let kind = request.isQuestion ? "question" : "secret"
+        let header = question?.header ?? ""
+        let questionText = question?.question ?? ""
+        let title = request.isQuestion && !header.isEmpty ? header : (request.isQuestion ? "Question" : "Secret request")
+        let body: String
+        if request.isQuestion {
+            body = question?.isSecret == true ? "" : (questionText.isEmpty ? request.purpose : questionText)
+        } else {
+            body = request.purpose
+        }
+        insertLegacyHumanActionReceipt(
+            id: request.ticket,
+            kind: kind,
+            status: status,
+            title: title,
+            body: body,
+            conversationId: request.conversationId ?? request.engineConversationId,
+            threadId: request.threadId,
+            speaker: request.agentId ?? "",
+            speakerName: request.agentName ?? ""
+        )
+    }
+
+    @discardableResult
+    private func resolveHumanInputTranscriptActions(request: MarbleHumanInputRequest, status: String) -> Bool {
         let keys = ["ticket", "humanInputRequestId", "humanInputId", "humanInput", "requestId", "request", "id"]
         var matched = false
         resolveTranscriptHumanActions(status: status) { action in
@@ -3032,18 +3067,58 @@ final class MarbleStore: ObservableObject {
             if exact { matched = true }
             return exact
         }
-        guard !matched else { return }
+        guard !matched else { return true }
         let kind = request.isQuestion ? "question" : "secret"
         guard let fallback = fallbackTranscriptAction(
             kinds: [kind],
             conversationId: request.conversationId ?? request.engineConversationId,
             threadId: request.threadId,
             payloadIdentifierKeys: keys
-        ) else { return }
-        resolveTranscriptHumanActions(status: status) { $0.id == fallback.id }
+        ) else { return false }
+        return resolveTranscriptHumanActions(status: status) { $0.id == fallback.id }
     }
 
-    private func resolveApprovalTranscriptActions(approval: MarbleApproval, status: String) {
+    private func insertApprovalReceipt(approval: MarbleApproval, status: String) {
+        let isSend = approval.tool == "glass.channel.send" || approval.tool.hasSuffix(".channel.send")
+        let kind: String
+        if approval.signIn != nil {
+            kind = "signInHandoff"
+        } else if isSend {
+            kind = "sendConfirmation"
+        } else if approval.category == .desktopControl {
+            kind = "desktopControl"
+        } else {
+            kind = "approval"
+        }
+        let title: String
+        switch kind {
+        case "signInHandoff": title = "Sign in"
+        case "sendConfirmation": title = "Send confirmation"
+        case "desktopControl": title = "Desktop control"
+        default: title = "Approval"
+        }
+        var payload = ["approvalId": approval.id]
+        if !approval.requestId.isEmpty { payload["requestId"] = approval.requestId }
+        if !approval.callId.isEmpty { payload["callId"] = approval.callId }
+        let receiptSourceId = [approval.requestId, approval.id, approval.callId].first { !$0.isEmpty } ?? approval.id
+        insertLegacyHumanActionReceipt(
+            id: receiptSourceId,
+            kind: kind,
+            status: status,
+            title: title,
+            body: approval.detail ?? approval.reason ?? "",
+            conversationId: approval.conversationId ?? approval.engineConversationId,
+            threadId: approval.threadId,
+            turnId: approval.taskId,
+            taskId: approval.taskId,
+            payload: payload,
+            speaker: approval.agentId ?? "",
+            speakerName: approval.agentName ?? ""
+        )
+    }
+
+    @discardableResult
+    private func resolveApprovalTranscriptActions(approval: MarbleApproval, status: String) -> Bool {
         let keys = ["requestId", "approvalId", "approval", "request", "callId", "toolCallId", "toolCall", "id"]
         let payloadIdentifierKeys = keys + [
             "handoffId", "signInHandoffId", "handoff", "signInHandoff", "handoff_id",
@@ -3056,7 +3131,7 @@ final class MarbleStore: ObservableObject {
             }
         }
         identifiers = identifiers.filter { !$0.isEmpty }
-        guard !identifiers.isEmpty else { return }
+        guard !identifiers.isEmpty else { return false }
         var matched = false
         resolveTranscriptHumanActions(status: status) { action in
             guard ["approval", "sendConfirmation", "signInHandoff"].contains(action.kind) else { return false }
@@ -3067,7 +3142,7 @@ final class MarbleStore: ObservableObject {
             if exact { matched = true }
             return exact
         }
-        guard !matched else { return }
+        guard !matched else { return true }
         let isSend = approval.tool == "glass.channel.send" || approval.tool.hasSuffix(".channel.send")
         let kinds: [String]
         if approval.signIn != nil {
@@ -3082,10 +3157,11 @@ final class MarbleStore: ObservableObject {
             conversationId: approval.conversationId ?? approval.engineConversationId,
             threadId: approval.threadId,
             payloadIdentifierKeys: payloadIdentifierKeys
-        ) else { return }
-        resolveTranscriptHumanActions(status: status) { $0.id == fallback.id }
+        ) else { return false }
+        return resolveTranscriptHumanActions(status: status) { $0.id == fallback.id }
     }
 
+    @discardableResult
     private func resolveEntityTranscriptActions(
         kind: String,
         identifiers: [String],
@@ -3094,9 +3170,9 @@ final class MarbleStore: ObservableObject {
         conversationId: String? = nil,
         threadId: String? = nil,
         allowScopedFallback: Bool = true
-    ) {
+    ) -> Bool {
         let identifiers = identifiers.filter { !$0.isEmpty }
-        guard !identifiers.isEmpty else { return }
+        guard !identifiers.isEmpty else { return false }
         var matched = false
         resolveTranscriptHumanActions(status: status) { action in
             guard action.kind == kind else { return false }
@@ -3107,14 +3183,14 @@ final class MarbleStore: ObservableObject {
             if exact { matched = true }
             return exact
         }
-        guard !matched, allowScopedFallback else { return }
+        guard !matched, allowScopedFallback else { return matched }
         guard let fallback = fallbackTranscriptAction(
             kinds: [kind],
             conversationId: conversationId,
             threadId: threadId,
             payloadIdentifierKeys: payloadKeys
-        ) else { return }
-        resolveTranscriptHumanActions(status: status) { $0.id == fallback.id }
+        ) else { return false }
+        return resolveTranscriptHumanActions(status: status) { $0.id == fallback.id }
     }
 
     /// OAuth payloads can name either the flow or only its connector. A flow
@@ -3146,7 +3222,8 @@ final class MarbleStore: ObservableObject {
         )
     }
 
-    private func resolveMemoryConsentTranscriptAction(consent: MarbleMemoryConsent?, id: String, status: String) {
+    @discardableResult
+    private func resolveMemoryConsentTranscriptAction(consent: MarbleMemoryConsent?, id: String, status: String) -> Bool {
         resolveEntityTranscriptActions(
             kind: "memoryConsent",
             identifiers: [id],
@@ -3198,15 +3275,20 @@ final class MarbleStore: ObservableObject {
         return nil
     }
 
+    @discardableResult
     private func resolveTranscriptHumanActions(
         status: String,
         matching predicate: (MarbleHumanAction) -> Bool
-    ) {
+    ) -> Bool {
+        var matched = false
         let resolvedAt = UInt64(Date().timeIntervalSince1970 * 1_000)
         func update(_ entries: [MarbleEntry]) -> [MarbleEntry] {
             var rows = entries
             for index in rows.indices {
-                guard var action = rows[index].humanAction, action.isPending, predicate(action) else { continue }
+                guard let existing = rows[index].humanAction, predicate(existing) else { continue }
+                matched = true
+                guard existing.isPending else { continue }
+                var action = existing
                 action.status = status
                 if action.resolvedAt == 0 { action.resolvedAt = resolvedAt }
                 rows[index].humanAction = action
@@ -3235,6 +3317,114 @@ final class MarbleStore: ObservableObject {
             let updated = update(rows)
             if updated != rows { liveEntries[conversationId] = updated }
         }
+        return matched
+    }
+
+    /// Older hosts close backing approval/question objects without persisting a
+    /// contract human-action row. Keep a local, non-secret receipt in the same
+    /// surface so the finished step does not vanish; contract hosts never take
+    /// this path because their durable row was resolved instead.
+    private func insertLegacyHumanActionReceipt(
+        id: String,
+        kind: String,
+        status: String,
+        title: String,
+        body: String = "",
+        conversationId: String?,
+        threadId: String?,
+        turnId: String? = nil,
+        taskId: String? = nil,
+        payload: [String: String] = [:],
+        speaker: String = "",
+        speakerName: String = ""
+    ) {
+        guard !id.isEmpty, let requestedConversationId = conversationId, !requestedConversationId.isEmpty else { return }
+        var conversationId = requestedConversationId
+        let rawThreadId = threadId ?? ""
+        let explicitThreadId = rawThreadId.isEmpty ? nil : rawThreadId
+        let effectiveThreadId = explicitThreadId ?? MarbleState.scopedThreadId(in: requestedConversationId)
+        if let effectiveThreadId {
+            let parentConversationId = threadPages[effectiveThreadId]?.thread.conversationId
+                ?? state.threads?.first(where: { $0.id == effectiveThreadId })?.conversationId
+            if let parentConversationId, !parentConversationId.isEmpty {
+                conversationId = parentConversationId
+            } else if effectiveThreadId.hasPrefix("group-thread-") {
+                conversationId = marbleGroupConversationId
+            } else if requestedConversationId.hasPrefix("everyone-session-") {
+                conversationId = everyoneConversationId
+            }
+        } else if requestedConversationId == everyoneConversationId
+            || requestedConversationId.hasPrefix("everyone-session-") {
+            conversationId = everyoneConversationId
+        }
+        let receiptId = MarbleHumanActionReceipts.receiptId(kind: kind, id: id)
+        var receiptPayload = payload
+        if receiptPayload["requestId"] == nil { receiptPayload["requestId"] = id }
+        let existingRows = historyEntries(conversationId) + (liveEntries[conversationId] ?? [])
+        guard !existingRows.contains(where: { $0.serverID == receiptId || $0.humanAction?.id == receiptId }) else { return }
+        let now = UInt64(Date().timeIntervalSince1970 * 1_000)
+        let owningTurnId = receiptTurnId(
+            conversationId: conversationId,
+            threadId: effectiveThreadId,
+            explicitTaskId: turnId
+        )
+        var entry = MarbleEntry(
+            conversationId: conversationId,
+            kind: "human_action",
+            text: body,
+            taskId: owningTurnId,
+            at: now,
+            speaker: speaker,
+            speakerName: speakerName
+        )
+        entry.serverID = receiptId
+        entry.threadId = effectiveThreadId
+        let explicitTaskId = taskId ?? ""
+        entry.humanAction = MarbleHumanAction(
+            id: receiptId,
+            kind: kind,
+            status: status,
+            title: title,
+            body: body,
+            createdAt: now,
+            resolvedAt: now,
+            turnId: owningTurnId.isEmpty ? nil : owningTurnId,
+            taskId: explicitTaskId.isEmpty ? (owningTurnId.isEmpty ? nil : owningTurnId) : explicitTaskId,
+            payload: .object(receiptPayload.mapValues { .string($0) })
+        )
+        presentEntry(entry)
+    }
+
+    private func receiptTurnId(conversationId: String, threadId: String?, explicitTaskId: String?) -> String {
+        if let explicitTaskId, !explicitTaskId.isEmpty { return explicitTaskId }
+        if let threadId, !threadId.isEmpty {
+            let threadTasks = state.tasks.filter {
+                state.taskThreads?[$0.id] == threadId
+                    || $0.conversationId.hasPrefix("everyone-session-\(threadId)__")
+                    || $0.conversationId.hasPrefix("ticket-session-\(threadId)__")
+            }
+            if let active = threadTasks.filter(\.isActive).max(by: { $0.sortDate < $1.sortDate }) {
+                return active.id
+            }
+            if let latest = threadTasks.max(by: { $0.sortDate < $1.sortDate }) {
+                return latest.id
+            }
+        }
+        let conversationTasks = state.tasks.filter { $0.conversationId == conversationId }
+        if let active = conversationTasks.filter(\.isActive).max(by: { $0.sortDate < $1.sortDate }) {
+            return active.id
+        }
+        if let latest = conversationTasks.max(by: { $0.sortDate < $1.sortDate }) {
+            return latest.id
+        }
+        let rows = historyEntries(conversationId) + (liveEntries[conversationId] ?? [])
+        let scoped = rows.filter { entry in
+            guard !entry.taskId.isEmpty else { return false }
+            if let threadId, !threadId.isEmpty { return entry.threadId == threadId }
+            return entry.threadId == nil
+        }
+        let candidates = scoped.isEmpty ? rows.filter { !$0.taskId.isEmpty } : scoped
+        return candidates.max(by: { $0.at < $1.at })?.taskId ?? ""
     }
 
     func runCommand(_ name: String, conversationId: String) async -> String {
@@ -3425,11 +3615,26 @@ final class MarbleStore: ObservableObject {
         let consent = memory.consentRequests?.first { $0.id == id }
         let succeeded = await perform { state.memory = try await client.updateKnowledge(id: id, action, input) }
         if succeeded, action == .resolveConsent {
-            resolveMemoryConsentTranscriptAction(
+            let status = input.factId?.isEmpty == false ? "approved" : "declined"
+            let resolvedTranscriptAction = resolveMemoryConsentTranscriptAction(
                 consent: consent,
                 id: id,
-                status: input.factId?.isEmpty == false ? "approved" : "declined"
+                status: status
             )
+            if !resolvedTranscriptAction, let consent {
+                insertLegacyHumanActionReceipt(
+                    id: id,
+                    kind: "memoryConsent",
+                    status: status,
+                    title: "Memory permission",
+                    conversationId: consent.conversationId,
+                    threadId: consent.threadId,
+                    turnId: consent.taskId,
+                    taskId: consent.taskId,
+                    speaker: consent.agentId ?? "",
+                    speakerName: consent.agentName ?? ""
+                )
+            }
         }
     }
 

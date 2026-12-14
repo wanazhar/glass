@@ -222,6 +222,11 @@ pub struct Skill {
     pub learned_from: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<SkillFile>,
+    /// Operator CLIs this skill says it needs (gh, devin, codex, herdr, …).
+    /// A run keeps only the intersection with the operator's own allowance:
+    /// an undeclared skill never sees the credentials at all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cli: Vec<String>,
     #[serde(default)]
     pub built_in: bool,
 }
@@ -734,6 +739,7 @@ impl MemoryState {
                     shared_with: Vec::new(),
                     learned_from: None,
                     files: Vec::new(),
+                    cli: Vec::new(),
                     built_in: false,
                 });
             }
@@ -1619,6 +1625,7 @@ mod tests {
                     shared_with: vec![],
                     learned_from: None,
                     files: Vec::new(),
+                    cli: Vec::new(),
                     built_in: false,
                 })
                 .unwrap();
@@ -1691,6 +1698,7 @@ mod tests {
                 source_entry_id: None,
                 learned_from: None,
                 files: Vec::new(),
+                cli: Vec::new(),
                 built_in: false,
             })
             .unwrap();
@@ -1736,6 +1744,7 @@ mod tests {
                     shared_with: vec!["dietrich".into()],
                     learned_from: None,
                     files: Vec::new(),
+                    cli: Vec::new(),
                     built_in: false,
                 })
                 .unwrap();
@@ -1812,6 +1821,7 @@ mod tests {
                 source_entry_id: None,
                 learned_from: None,
                 files: Vec::new(),
+                cli: Vec::new(),
                 built_in: false,
             })
             .unwrap();

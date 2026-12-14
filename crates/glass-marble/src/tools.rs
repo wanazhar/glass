@@ -1208,7 +1208,9 @@ impl ToolRouter {
         if let Some(browser) = browser {
             tools.extend(browser.definitions());
         }
-        tools.extend(crate::desktop::DesktopProxy::definitions());
+        if cfg!(target_os = "linux") {
+            tools.extend(crate::desktop::DesktopProxy::definitions());
+        }
         tools
     }
 

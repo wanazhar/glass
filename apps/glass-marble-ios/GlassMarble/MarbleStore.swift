@@ -2503,15 +2503,18 @@ final class MarbleStore: ObservableObject {
 
     func setModel(_ model: String?) async {
         guard let client else { return }
+        var saveError: String?
         do {
             try await client.setModel(model ?? "")
             modelError = nil
         } catch {
-            modelError = MarbleErrorPresenter.message(for: error)
+            saveError = MarbleErrorPresenter.message(for: error)
                 ?? "Couldn’t save that model. Try again."
+            modelError = saveError
         }
         await refresh()
         await loadModels()
+        if let saveError { modelError = saveError }
     }
 
     /// Download an export document to a temp file for sharing.

@@ -67,7 +67,17 @@ fn redact_tool_event(event: &mut RuntimeEvent) {
     if let Some(object) = event.data.as_object_mut() {
         if let Some(omission) = omission {
             if object.contains_key("text") {
-                object.insert("text".into(), value!(omission));
+                let rejected_before_running = object["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with(REJECTED_BEFORE_RUNNING));
+                object.insert(
+                    "text".into(),
+                    value!(if rejected_before_running {
+                        REJECTED_BEFORE_RUNNING
+                    } else {
+                        omission
+                    }),
+                );
             }
             object.remove("content");
             object.remove("result");
@@ -6167,6 +6177,29 @@ mod tests {
                 data: value!({"callId": id, "isError": true, "text": "error: tool call validation failed: $.todo: expected \"object\". No calls in this batch executed."}),
             }));
         }
+        assert!(tools.rows.is_empty() && tools.details.is_empty());
+    }
+
+    #[test]
+    fn rejected_browser_input_calls_still_leave_no_row_after_redaction() {
+        let mut tools = ToolRows::default();
+        assert!(tools.observe(&RuntimeEvent {
+            session_id: "s".into(),
+            turn_id: "t".into(),
+            kind: "tool_start".into(),
+            data: value!({"callId":"type", "tool":"browser_type", "arguments":{"text":"typed-secret"}}),
+        }));
+        assert_eq!(tools.rows.len(), 1);
+
+        let mut end = RuntimeEvent {
+            session_id: "s".into(),
+            turn_id: "t".into(),
+            kind: "tool_end".into(),
+            data: value!({"callId":"type", "tool":"browser_type", "isError":true, "text":"error: tool call validation failed: $.text: expected string. No calls in this batch executed."}),
+        };
+        super::redact_tool_event(&mut end);
+        assert_eq!(end.data["text"], super::REJECTED_BEFORE_RUNNING);
+        assert!(tools.observe(&end));
         assert!(tools.rows.is_empty() && tools.details.is_empty());
     }
 

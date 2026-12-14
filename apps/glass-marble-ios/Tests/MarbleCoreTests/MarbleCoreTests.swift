@@ -2387,6 +2387,19 @@ final class MarbleParityWaveTwoTests: XCTestCase {
         XCTAssertEqual(rules.map(\.memory.id), ["ada-rule"])
     }
 
+    func testMemorySaveKindsFollowHostAdvertisement() {
+        XCTAssertEqual(MarbleMemoryCapabilities.saveKinds(advertised: nil), ["fact"])
+        XCTAssertEqual(MarbleMemoryCapabilities.saveKinds(advertised: []), ["fact"])
+        XCTAssertEqual(
+            MarbleMemoryCapabilities.saveKinds(advertised: ["person", "behaviorRule", "workstream"]),
+            ["behaviorRule", "workstream", "person"]
+        )
+        XCTAssertEqual(
+            MarbleMemoryCapabilities.saveKinds(advertised: MarbleMemoryCapabilities.saveKindOrder),
+            MarbleMemoryCapabilities.saveKindOrder
+        )
+    }
+
     func testNestedInlineHumanActionDecodesOnTranscriptEntry() throws {
         let json = """
         {

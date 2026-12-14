@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -107,6 +107,7 @@ fn append_jsonl_batch(path: &Path, values: &[Value]) -> std::io::Result<()> {
         permissions.set_mode(0o600);
         let _ = file.set_permissions(permissions);
     }
+    let _ = glass_redaction::mark_jsonl_journal_scrubbed(path);
     Ok(())
 }
 
@@ -127,89 +128,66 @@ fn redacted_journal_row(row: &Value) -> Value {
     glass_redaction::redact_value(&contextual)
 }
 
-fn redacted_journal_line(line: &str) -> String {
-    match serde_json::from_str::<Value>(line) {
+fn redacted_journal_line(line: &[u8]) -> String {
+    let text = String::from_utf8_lossy(line);
+    match serde_json::from_str::<Value>(&text) {
         Ok(row) if row.is_object() => redacted_journal_row(&row).to_string(),
-        _ => json!({
-            "kind": "unreadable_diagnostic",
-            "redacted": true,
-            "lengthBytes": line.len(),
-            "lengthChars": line.chars().count(),
-        })
-        .to_string(),
+        _ => glass_redaction::unreadable_journal_line(line),
     }
 }
 
-fn scrub_file(path: &Path) -> std::io::Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.file_type().is_file() {
-        return Ok(());
-    }
-    let mut input_options = fs::OpenOptions::new();
-    input_options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        input_options.custom_flags(libc::O_NOFOLLOW);
-    }
-    let input = input_options.open(path)?;
-    let mut reader = BufReader::new(input);
-    let temporary = path.with_file_name(format!(
-        ".{}.scrub-{}-{}",
-        path.file_name()
-            .map(|name| name.to_string_lossy())
-            .unwrap_or_else(|| "diagnostics".into()),
-        std::process::id(),
-        unix_millis()
-    ));
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    let mut output = match options.open(&temporary) {
-        Ok(output) => output,
-        Err(error) => {
-            let _ = fs::remove_file(&temporary);
-            return Err(error);
+fn core_journal_name(name: &str) -> bool {
+    (name.contains(".tool-calls.jsonl")
+        || name.contains(".model-requests.jsonl")
+        || name.contains(".requests.jsonl"))
+        && !name.contains(".scrub-")
+        && !name.ends_with(".scrubbed-v1")
+}
+
+/// Scrub dormant Core diagnostic journals anywhere beneath the product data
+/// directory. Core normally rewrites a journal when that session appends
+/// again, but sessions that are never resumed would otherwise keep pre-fix
+/// typed input forever. Directory symlinks are not followed; a hard cap keeps
+/// even a pathological nested data tree bounded at startup.
+pub fn sweep_core_journals(data_dir: &Path) {
+    const MAX_DIRECTORIES: usize = 8192;
+    const MAX_DEPTH: usize = 32;
+    let mut stack = vec![(data_dir.to_path_buf(), 0usize)];
+    let mut directories = 0usize;
+    while let Some((dir, depth)) = stack.pop() {
+        if directories >= MAX_DIRECTORIES {
+            tracing::warn!(dir = %data_dir.display(), "diagnostic journal sweep reached its directory limit");
+            break;
         }
-    };
-    let result = (|| {
-        let mut line = String::new();
-        loop {
-            line.clear();
-            if reader.read_line(&mut line)? == 0 {
-                break;
+        directories += 1;
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                tracing::warn!(%error, dir = %dir.display(), "could not inspect a directory for Core diagnostic journals");
+                continue;
             }
-            let content = line.strip_suffix('\n').unwrap_or(&line);
-            let content = content.strip_suffix('\r').unwrap_or(content);
-            if content.trim().is_empty() {
-                output.write_all(line.as_bytes())?;
-            } else {
-                output.write_all(redacted_journal_line(content).as_bytes())?;
-                output.write_all(b"\n")?;
+        };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() && depth < MAX_DEPTH {
+                stack.push((entry.path(), depth + 1));
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            let journal = entry
+                .file_name()
+                .to_str()
+                .map(core_journal_name)
+                .unwrap_or(false);
+            if journal && let Err(error) = glass_redaction::scrub_core_journal_file(&entry.path()) {
+                tracing::warn!(%error, path = %entry.path().display(), "could not scrub a Core diagnostic journal");
             }
         }
-        output.sync_all()
-    })();
-    drop(reader);
-    drop(output);
-    if let Err(error) = result {
-        let _ = fs::remove_file(&temporary);
-        return Err(error);
     }
-    if let Err(error) = fs::rename(&temporary, path) {
-        let _ = fs::remove_file(&temporary);
-        return Err(error);
-    }
-    if let Some(parent) = path.parent()
-        && let Ok(directory) = fs::File::open(parent)
-    {
-        let _ = directory.sync_all();
-    }
-    Ok(())
 }
 
 fn scrub_existing(dir: &Path) {
@@ -226,10 +204,15 @@ fn scrub_existing(dir: &Path) {
             .file_name()
             .map(|name| {
                 let name = name.to_string_lossy();
-                name.contains(".jsonl") && !name.contains(".scrub-")
+                name.contains(".jsonl")
+                    && !name.contains(".scrub-")
+                    && !name.ends_with(".scrubbed-v1")
             })
             .unwrap_or(false);
-        if journal && let Err(error) = scrub_file(&path) {
+        if journal
+            && let Err(error) =
+                glass_redaction::scrub_jsonl_journal_file(&path, redacted_journal_line)
+        {
             tracing::warn!(%error, path = %path.display(), "could not scrub an existing diagnostic journal");
         }
     }
@@ -260,6 +243,13 @@ fn redact_freeform_input_detail(object: &mut serde_json::Map<String, Value>, key
 fn redacted_fields(fields: &Value) -> Value {
     let mut contextual = fields.clone();
     if let Some(object) = contextual.as_object_mut() {
+        if let Some(env) = object.get_mut("env") {
+            *env = glass_redaction::redacted_environment_journal_value(env);
+        }
+        if let Some(path_env) = object.get_mut("pathEnv") {
+            let present = path_env.as_bool().unwrap_or(!path_env.is_null());
+            *path_env = Value::Bool(present);
+        }
         let notification_tool = object
             .get("body")
             .and_then(Value::as_str)
@@ -276,9 +266,23 @@ fn redacted_fields(fields: &Value) -> Value {
             }
             let sensitive_input = glass_redaction::is_sensitive_input_tool(&tool);
             let private_result = sensitive_input || glass_redaction::is_private_surface_tool(&tool);
+            let result_is_error = object.get("result").and_then(Value::as_str).map(|text| {
+                object
+                    .get("isError")
+                    .and_then(Value::as_bool)
+                    .unwrap_or_else(|| {
+                        object.get("status").and_then(Value::as_str) == Some("failed")
+                            || text.starts_with("error:")
+                            || text.starts_with("cancelled:")
+                    })
+            });
             if let Some(result) = object.get_mut("result") {
                 if let Some(text) = result.as_str() {
-                    *result = glass_redaction::redact_tool_result(&tool, text);
+                    *result = glass_redaction::redact_tool_result(
+                        &tool,
+                        text,
+                        result_is_error.unwrap_or(false),
+                    );
                 } else if private_result && result.get("redacted") != Some(&Value::Bool(true)) {
                     let kind = if sensitive_input {
                         "inputToolResult"
@@ -613,5 +617,145 @@ mod tests {
         assert_eq!(ordinary["arguments"]["command"], "printf hello");
         assert_eq!(ordinary["result"], "hello");
         assert_eq!(ordinary["detail"], "printf hello");
+    }
+
+    #[test]
+    fn launch_app_rows_redact_commands_but_keep_safe_approval_shape() {
+        let row = redacted_fields(&json!({
+            "tool": "glass.desktop.launch_app",
+            "arguments": {
+                "command": "sh -c 'echo typed-launch-secret'",
+                "app": "Terminal",
+                "timeoutMs": 5000
+            },
+            "result": "error: Starting installed desktop application: resource temporarily unavailable (os error 11)",
+            "isError": true,
+            "safeCardText": "run a command in Terminal",
+        }));
+        let encoded = row.to_string();
+        assert!(!encoded.contains("typed-launch-secret"), "{encoded}");
+        assert_eq!(row["arguments"]["app"], "Terminal");
+        assert_eq!(row["arguments"]["timeoutMs"], 5000);
+        assert_eq!(row["arguments"]["command"]["kind"], "command");
+        assert!(row["arguments"]["command"]["redacted"].as_bool().unwrap());
+        assert_eq!(
+            row["result"],
+            "error: Starting installed desktop application: resource temporarily unavailable (os error 11)"
+        );
+        assert_eq!(row["safeCardText"], "run a command in Terminal");
+    }
+
+    #[test]
+    fn invalid_utf8_does_not_stop_host_journal_scrubbing() {
+        let unique = format!(
+            "marble-diagnostic-invalid-utf8-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(HOST_LOG);
+        let mut bytes = br#"{"kind":"tool_execution","fields":{"tool":"glass.desktop.input","arguments":{"action":"text","text":"typed-secret"},"result":"could not type typed-secret","isError":true}}"#.to_vec();
+        bytes.push(b'\n');
+        bytes.extend_from_slice(b"{broken-\xff typed-secret}\n");
+        bytes.extend_from_slice(br#"{"kind":"tool_execution","fields":{"tool":"glass.browser.navigate","arguments":{"url":"https://example.test"},"result":"error: os error 11","isError":true}}"#);
+        bytes.push(b'\n');
+        fs::write(&path, bytes).unwrap();
+
+        scrub_existing(&dir);
+        let scrubbed = fs::read_to_string(&path).unwrap();
+        assert!(!scrubbed.contains("typed-secret"), "{scrubbed}");
+        assert!(scrubbed.contains("unreadable_diagnostic"), "{scrubbed}");
+        assert!(scrubbed.contains("os error 11"), "{scrubbed}");
+        assert!(!dir.join(".host.jsonl.scrubbed-v1.scrubbed-v1").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dormant_core_journals_are_scrubbed_by_the_startup_sweep() {
+        let unique = format!(
+            "marble-core-startup-sweep-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        let nested = dir.join("sessions/conversation-sessions/old");
+        fs::create_dir_all(&nested).unwrap();
+        let tool = nested.join("old.tool-calls.jsonl");
+        fs::write(
+            &tool,
+            concat!(
+                "{\"kind\":\"tool_call\",\"tool\":\"desktop_input\",\"arguments\":{\"action\":\"text\",\"text\":\"typed-secret\"},\"result\":\"could not type typed-secret\",\"env\":{\"FOO\":\"sk-live-secret-value\",\"HOME\":\"/private/owner\"},\"pathEnv\":\"/private/owner/bin\"}\n",
+                "{\"kind\":\"tool_call\",\"tool\":\"desktop_launch_app\",\"arguments\":{\"command\":\"sh -c 'echo typed-launch-secret'\",\"app\":\"Terminal\"},\"result\":\"error: typed-launch-secret\",\"exitCode\":null}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            nested.join("old.tool-calls.jsonl.1"),
+            "{\"kind\":\"tool_call\",\"tool\":\"desktop_input\",\"arguments\":{\"action\":\"text\",\"text\":\"rotated-secret\"}}\n",
+        )
+        .unwrap();
+        fs::write(
+            nested.join("old.model-requests.jsonl"),
+            "{\"kind\":\"model_request\",\"messages\":[{\"role\":\"assistant\",\"type\":\"tool_call\",\"name\":\"desktop_input\",\"arguments\":\"{\\\"action\\\":\\\"text\\\",\\\"text\\\":\\\"model-secret\\\"}\"}]}\n",
+        )
+        .unwrap();
+        fs::write(
+            nested.join("old.requests.jsonl"),
+            "{\"kind\":\"request\",\"access_token\":\"access-secret\"}\n",
+        )
+        .unwrap();
+        let canonical = nested.join("old.jsonl");
+        let canonical_bytes = "{\"record\":\"canonical typed-secret\"}\n";
+        fs::write(&canonical, canonical_bytes).unwrap();
+
+        sweep_core_journals(&dir);
+
+        let tool_journal = fs::read_to_string(&tool).unwrap();
+        for hidden in [
+            "typed-secret",
+            "typed-launch-secret",
+            "sk-live-secret-value",
+            "/private/owner",
+        ] {
+            assert!(
+                !tool_journal.contains(hidden),
+                "{hidden} reached {tool_journal}"
+            );
+        }
+        assert!(tool_journal.contains("inputToolResult"), "{tool_journal}");
+        assert!(tool_journal.contains("\"command\":{"), "{tool_journal}");
+        assert!(tool_journal.contains("\"FOO\""), "{tool_journal}");
+        assert!(tool_journal.contains("\"pathEnv\":true"), "{tool_journal}");
+        let rotated = fs::read_to_string(nested.join("old.tool-calls.jsonl.1")).unwrap();
+        assert!(!rotated.contains("rotated-secret"), "{rotated}");
+        let model = fs::read_to_string(nested.join("old.model-requests.jsonl")).unwrap();
+        assert!(!model.contains("model-secret"), "{model}");
+        let requests = fs::read_to_string(nested.join("old.requests.jsonl")).unwrap();
+        assert!(!requests.contains("access-secret"), "{requests}");
+        assert_eq!(fs::read_to_string(&canonical).unwrap(), canonical_bytes);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&tool).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let _ = fs::remove_dir_all(dir);
     }
 }

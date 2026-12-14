@@ -486,7 +486,32 @@ records host startup, governed tool execution, approval requests and decisions,
 routing and follow-up choices, stop/resume handling, notification delivery, and
 accepted phone diagnostic batches. Core runtimes also write redacted full model
 requests and exact tool lists beside their sessions, plus per-tool-call rows
-with arguments, result, duration, working directory, PATH, and environment.
+with arguments, result metadata, duration, working directory, whether PATH was
+present, and environment-variable names/counts rather than values.
+
+Desktop and browser input tools (typing, fills, clipboard writes, key sequences,
+evaluation source, workflows, and application-launch commands) keep only
+non-content shape in diagnostic arguments: action, target, coordinates,
+application, counts, timing, and payload length. Typed text, key identities,
+clipboard contents, selected values, and command lines are never written.
+Desktop/browser surface results are length metadata because page text,
+accessibility values, screenshots, localStorage, and error strings can echo what
+was typed. The narrow exception is a failure from a lifecycle-only tool such as
+navigate, launch_app, status, windows, wait, tabs, history navigation, or download:
+the first 300 characters of that error remain after generic secret redaction so
+startup and integration failures stay debuggable. Content-returning tools and
+all input tools keep metadata even when they fail. Freeform diagnostic copy
+such as titles, bodies, summaries, instructions, prompts, answers, previews,
+and other text is represented by length metadata. Existing host and Core
+diagnostic journals, including rotations and dormant session journals under the
+data directory, are scrubbed atomically at host startup; malformed or invalid
+UTF-8 rows become size metadata instead of stopping the sweep.
+
+Canonical Core session transcripts and turn journals are product crash-recovery
+state rather than diagnostics. They remain exact owner-only (`0600`) files so a
+resume reconstructs the real conversation; the redaction boundary applies to
+diagnostic copies such as `*.model-requests.jsonl`, `*.tool-calls.jsonl`, and
+`*.requests.jsonl`.
 
 The iOS app keeps the same kind of redacted JSONL journal on device, logging
 stream lifecycle, local notification posts, and every Live Activity update with

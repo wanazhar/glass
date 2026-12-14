@@ -541,7 +541,7 @@ final class MarbleStore: ObservableObject {
                 startedAt: now,
                 needsYouReason: MarbleNeedsYouPresentation.liveActivityReason(
                     category: category,
-                    detail: approval.detail,
+                    detail: approval.notificationDetail,
                     origin: approval.signIn?.origin
                 ),
                 conversationId: conversationId,
@@ -2962,7 +2962,7 @@ final class MarbleStore: ObservableObject {
                 ?? prism.marbles.first(where: \.isDefault)
             let reason = MarbleNeedsYouPresentation.liveActivityReason(
                 category: approval.category ?? .irreversible,
-                detail: approval.detail,
+                detail: approval.notificationDetail,
                 origin: approval.signIn?.origin
             )
             if postNeedsYouNotification(

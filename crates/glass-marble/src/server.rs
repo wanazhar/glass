@@ -9775,6 +9775,7 @@ mod tests {
             engine_conversation_id: None,
             category: None,
             detail: None,
+            notification_detail: None,
             reason: None,
             rememberable: false,
             sign_in: None,
@@ -9813,8 +9814,9 @@ mod tests {
             agent_id: None,
             agent_name: None,
             engine_conversation_id: None,
-            category: None,
-            detail: None,
+            category: Some("delete".into()),
+            detail: Some("run a destructive command in Terminal: rm -rf ~".into()),
+            notification_detail: Some("type text in Terminal".into()),
             reason: None,
             rememberable: false,
             sign_in: None,
@@ -9832,6 +9834,14 @@ mod tests {
             normalized[0].arguments["text"]["redacted"]
                 .as_bool()
                 .unwrap()
+        );
+        assert_eq!(
+            normalized[0].detail.as_deref(),
+            Some("run a destructive command in Terminal: rm -rf ~")
+        );
+        assert_eq!(
+            normalized[0].notification_detail.as_deref(),
+            Some("type text in Terminal")
         );
     }
 
@@ -9941,6 +9951,7 @@ mod tests {
                     detail: "Sign in to the site.".into(),
                     sign_in_mode: Some(crate::control::BrowserSignInMode::Credentials),
                 }),
+                notification_detail: None,
                 reason: "approval fixture".into(),
                 rememberable: false,
                 sign_in: Some(sign_in.clone()),
@@ -10084,6 +10095,7 @@ mod tests {
                     detail: "Sign in to login.example".into(),
                     sign_in_mode: Some(crate::control::BrowserSignInMode::Credentials),
                 }),
+                notification_detail: None,
                 reason: "approval fixture".into(),
                 rememberable: false,
                 sign_in: Some(crate::state::ApprovalSignIn::Browser {

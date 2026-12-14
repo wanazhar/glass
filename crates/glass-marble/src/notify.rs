@@ -441,7 +441,7 @@ fn approval_notification(event: &crate::events::TurnEvent) -> Notification {
         .unwrap_or("a governed tool");
     let detail = event
         .data
-        .get("detail")
+        .get("notificationDetail")
         .and_then(Value::as_str)
         .filter(|detail| !detail.is_empty());
     let category = event
@@ -1388,10 +1388,11 @@ mod tests {
             kind: "approval_pending".into(),
             data: json!({
                 "requestId": "approval-1",
-                "tool": "glass.browser.type",
-                "category": "sign_in",
-                "detail": "Sign in to example.com.",
-                "arguments": {"text": "typed-secret"}
+                "tool": "glass.desktop.input",
+                "category": "delete",
+                "detail": "run a destructive command in Terminal: rm -rf ~",
+                "notificationDetail": "type text in Terminal",
+                "arguments": {"text": "rm -rf ~"}
             }),
         };
         let notification = approval_notification(&event);
@@ -1403,8 +1404,32 @@ mod tests {
         );
         assert_eq!(
             payload["body"],
-            json!("glass.browser.type needs your approval (sign_in): Sign in to example.com.")
+            json!("glass.desktop.input needs your approval (delete): type text in Terminal")
         );
+        assert!(!payload["body"].as_str().unwrap().contains("rm -rf"));
+    }
+
+    #[test]
+    fn approval_notification_omits_detail_when_no_privacy_safe_copy_is_present() {
+        let event = crate::events::TurnEvent {
+            sequence: 3,
+            conversation_id: "chat".into(),
+            task_id: "task".into(),
+            kind: "approval_pending".into(),
+            data: json!({
+                "requestId": "approval-raw",
+                "tool": "glass.desktop.input",
+                "category": "delete",
+                "detail": "run a destructive command in Terminal: rm -rf ~"
+            }),
+        };
+        let notification = approval_notification(&event);
+        let body = notification.webhook_payload()["body"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(body, "glass.desktop.input needs your approval (delete).");
+        assert!(!body.contains("rm -rf"));
     }
 
     #[test]

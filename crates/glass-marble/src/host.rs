@@ -180,7 +180,11 @@ pub fn answer_tool(
                 "approval": format!("{approval:?}"),
                 "note": note,
                 "status": status,
-                "result": glass_redaction::redact_tool_result(&call.name, &outcome.text),
+                "result": glass_redaction::redact_tool_result(
+                    &call.name,
+                    &outcome.text,
+                    outcome.is_error,
+                ),
                 "resultBytes": outcome.text.len(),
                 "isError": outcome.is_error,
                 "refused": outcome.refused,
@@ -189,8 +193,8 @@ pub fn answer_tool(
                 "cwd": router.root(),
                 "conversationId": &scope.conversation_id,
                 "taskId": &scope.task_id,
-                "pathEnv": std::env::var("PATH").ok().map(|value| glass_redaction::redact_text(&value)),
-                "env": glass_redaction::environment_names(),
+                "pathEnv": std::env::var_os("PATH").is_some(),
+                "env": glass_redaction::redacted_environment(),
             }),
         );
     };

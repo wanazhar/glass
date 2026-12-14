@@ -561,6 +561,7 @@ pub struct ApprovalInbox {
 #[derive(Debug, Clone, Default)]
 pub struct ApprovalContext {
     pub risk: Option<crate::control::BrowserActionRisk>,
+    pub notification_detail: Option<String>,
     pub reason: String,
     pub rememberable: bool,
     pub sign_in: Option<ApprovalSignIn>,
@@ -608,6 +609,7 @@ impl ApprovalInbox {
                 engine_conversation_id: None,
                 category: context.risk.as_ref().map(|risk| risk.category.clone()),
                 detail: context.risk.map(|risk| risk.detail),
+                notification_detail: context.notification_detail,
                 reason: Some(context.reason),
                 rememberable: context.rememberable,
                 sign_in: context.sign_in,
@@ -4341,10 +4343,12 @@ impl Conversation {
                         sign_in.as_ref(),
                         desktop_app.as_deref(),
                     );
-                    let card_detail = risk.as_ref().map(|risk| {
-                        approval_card_detail_for_event(
+                    let card_detail = risk
+                        .as_ref()
+                        .map(|risk| approval_card_detail_for_event(&call.name, &path, risk));
+                    let notification_detail = risk.as_ref().map(|risk| {
+                        privacy_safe_approval_detail(
                             &call.name,
-                            &path,
                             risk,
                             &call.arguments,
                             desktop_app.as_deref(),
@@ -4405,6 +4409,7 @@ impl Conversation {
                         "arguments": event_arguments,
                         "category": risk.as_ref().map(|risk| risk.category.as_str()),
                         "detail": card_detail.as_deref(),
+                        "notificationDetail": notification_detail.as_deref(),
                         "reason": approval_reason,
                         "signIn": sign_in.clone(),
                         "rememberable": rememberable,
@@ -4421,7 +4426,7 @@ impl Conversation {
                             "arguments": event_arguments,
                             "reason": approval_reason,
                             "category": risk.as_ref().map(|risk| risk.category.as_str()),
-                            "cardText": card_detail.as_deref(),
+                            "safeCardText": notification_detail.as_deref(),
                             "rememberable": rememberable,
                             "conflict": conflict_note,
                             "conversationId": scope.conversation_id,
@@ -4436,6 +4441,7 @@ impl Conversation {
                         conflict_note,
                         ApprovalContext {
                             risk: card_risk,
+                            notification_detail,
                             reason: approval_reason.to_owned(),
                             rememberable,
                             sign_in,
@@ -4850,6 +4856,22 @@ fn privacy_safe_desktop_approval_detail(
     detail: &str,
     desktop_app: Option<&str>,
 ) -> String {
+    if tool == crate::desktop::DESKTOP_LAUNCH_APP {
+        let command = arguments["command"].as_str().unwrap_or_default();
+        let app = arguments["app"]
+            .as_str()
+            .or_else(|| arguments["desktopEntryId"].as_str())
+            .filter(|app| !app.trim().is_empty())
+            .map(str::to_owned);
+        let location = app
+            .map(|app| format!(" in {app}"))
+            .unwrap_or_else(|| " on the computer".into());
+        return if command.trim().is_empty() {
+            format!("open an application{location}")
+        } else {
+            format!("run a command{location}")
+        };
+    }
     if !matches!(
         tool,
         crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
@@ -4960,14 +4982,36 @@ fn approval_card_detail_for_event(
     tool: &str,
     path: &str,
     risk: &crate::control::BrowserActionRisk,
+) -> String {
+    approval_card_detail(tool, path, risk)
+}
+
+/// Detail safe to copy into diagnostics and external notifications. It keeps
+/// the action verb and application metadata but never the command, typed text,
+/// key sequence, recipient, or page content that the owner-facing card must
+/// show for an informed decision.
+fn privacy_safe_approval_detail(
+    tool: &str,
+    risk: &crate::control::BrowserActionRisk,
     arguments: &Value,
     desktop_app: Option<&str>,
 ) -> String {
-    let detail = approval_card_detail(tool, path, risk);
     if risk.category == "sign_in" {
-        detail
-    } else {
-        privacy_safe_desktop_approval_detail(tool, arguments, &detail, desktop_app)
+        return if crate::desktop::DESKTOP_TOOLS.contains(&tool) {
+            "Sign in on the computer".into()
+        } else {
+            "Sign in".into()
+        };
+    }
+    if crate::desktop::DESKTOP_TOOLS.contains(&tool) {
+        return privacy_safe_desktop_approval_detail(tool, arguments, &risk.detail, desktop_app);
+    }
+    match risk.category.as_str() {
+        "payment" => "make a payment or purchase".into(),
+        "send_as_user" => "send or publish something as you".into(),
+        "delete" => "delete data".into(),
+        "irreversible" => "make an irreversible change".into(),
+        _ => String::new(),
     }
 }
 
@@ -5390,20 +5434,103 @@ mod tests {
             "type text on the computer"
         );
 
+        let launch = serde_json::json!({
+            "command":"sh -c 'echo typed-launch-secret'",
+            "app":"Terminal",
+        });
+        assert_eq!(
+            super::privacy_safe_desktop_approval_detail(
+                crate::desktop::DESKTOP_LAUNCH_APP,
+                &launch,
+                "run a destructive command in Terminal: sh -c 'echo typed-launch-secret'",
+                Some("Terminal"),
+            ),
+            "run a command in Terminal"
+        );
+
         let risk = crate::control::BrowserActionRisk {
             category: "sign_in".into(),
             detail: "type typed secret in Terminal".into(),
             sign_in_mode: None,
         };
         assert_eq!(
-            super::approval_card_detail_for_event(
-                crate::desktop::DESKTOP_INPUT,
-                "Terminal",
-                &risk,
-                &arguments,
-                Some("Terminal"),
-            ),
+            super::approval_card_detail_for_event(crate::desktop::DESKTOP_INPUT, "Terminal", &risk,),
             "Sign in on the computer"
+        );
+    }
+
+    #[test]
+    fn destructive_desktop_cards_keep_the_command_while_external_copy_does_not() {
+        let arguments = serde_json::json!({
+            "action":"text",
+            "text":"rm -rf ~",
+            "app":"Terminal",
+        });
+        let risk = crate::control::classify_desktop_action_with_target(
+            crate::desktop::DESKTOP_INPUT,
+            &arguments,
+            None,
+        )
+        .expect("destructive desktop input is classified");
+        assert_eq!(risk.category, "delete");
+
+        let card =
+            super::approval_card_detail_for_event(crate::desktop::DESKTOP_INPUT, "Terminal", &risk);
+        assert!(card.contains("rm -rf ~"), "{card}");
+        let external = super::privacy_safe_approval_detail(
+            crate::desktop::DESKTOP_INPUT,
+            &risk,
+            &arguments,
+            Some("Terminal"),
+        );
+        assert_eq!(external, "type text in Terminal");
+        assert!(!external.contains("rm -rf"), "{external}");
+    }
+
+    #[test]
+    fn launch_app_rows_redact_the_command_before_product_rows() {
+        let mut event = glass_runtime_client::RuntimeEvent {
+            session_id: "session".into(),
+            turn_id: "turn".into(),
+            kind: "tool_start".into(),
+            data: serde_json::json!({
+                "tool":"glass.desktop.launch_app",
+                "arguments":{"command":"sh -c 'echo typed-launch-secret'","app":"Terminal"},
+                "callId":"launch-call-1"
+            }),
+        };
+        super::redact_tool_event(&mut event);
+        assert!(!event.data.to_string().contains("typed-launch-secret"));
+
+        let mut rows = super::ToolRows::default();
+        assert!(rows.observe(&event));
+        let (_, details) = rows.details.get("launch-call-1").expect("tool details");
+        assert!(
+            !details.command.contains("typed-launch-secret"),
+            "{details:?}"
+        );
+        assert!(
+            details.command.contains("\"kind\":\"command\""),
+            "{details:?}"
+        );
+        assert!(details.command.contains("Terminal"), "{details:?}");
+
+        let mut end = glass_runtime_client::RuntimeEvent {
+            session_id: "session".into(),
+            turn_id: "turn".into(),
+            kind: "tool_end".into(),
+            data: serde_json::json!({
+                "tool":"glass.desktop.launch_app",
+                "text":"error: could not run typed-launch-secret",
+                "callId":"launch-call-1"
+            }),
+        };
+        super::redact_tool_event(&mut end);
+        assert!(rows.observe(&end));
+        let (_, details) = rows.details.get("launch-call-1").expect("tool details");
+        assert!(
+            !details.output.contains("typed-launch-secret"),
+            "{details:?}"
         );
     }
 
@@ -6377,6 +6504,7 @@ mod tests {
             None,
             ApprovalContext {
                 risk: None,
+                notification_detail: Some("metadata-only external copy".into()),
                 reason: "approval fixture".into(),
                 rememberable: true,
                 sign_in: None,
@@ -6385,6 +6513,10 @@ mod tests {
             },
         );
         assert_eq!(inbox.pending().len(), 1);
+        assert_eq!(
+            inbox.pending()[0].notification_detail.as_deref(),
+            Some("metadata-only external copy")
+        );
         assert!(inbox.resolve("host:1", Approval::Approve));
         assert_eq!(receiver.recv().unwrap(), Approval::Approve);
         assert!(inbox.pending().is_empty());
@@ -6484,6 +6616,7 @@ mod tests {
                     detail: "Sign in to the site.".into(),
                     sign_in_mode: Some(crate::control::BrowserSignInMode::Credentials),
                 }),
+                notification_detail: None,
                 reason: "approval fixture".into(),
                 rememberable: false,
                 sign_in: Some(browser),
@@ -6518,6 +6651,7 @@ mod tests {
                     detail: "Restore the saved login.".into(),
                     sign_in_mode: Some(crate::control::BrowserSignInMode::Approve),
                 }),
+                notification_detail: None,
                 reason: "approval fixture".into(),
                 rememberable: false,
                 sign_in: Some(approve_metadata),

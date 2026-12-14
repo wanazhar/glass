@@ -8,6 +8,14 @@
 use serde_json::Value;
 use std::sync::OnceLock;
 
+mod journal;
+
+pub use journal::{
+    JournalScrubOutcome, mark_jsonl_journal_scrubbed, redact_core_journal_line,
+    redact_core_journal_row, scrub_core_journal_file, scrub_jsonl_journal_file,
+    unreadable_journal_line,
+};
+
 const REDACTED: &str = "[redacted]";
 
 /// Placeholder used when a human supplied a credential-shaped answer that
@@ -142,6 +150,7 @@ pub fn is_sensitive_input_tool(tool_name: &str) -> bool {
         "desktopinput",
         "desktopact",
         "desktopclipboard",
+        "desktoplaunchapp",
         "browsertype",
         "browserfillform",
         "browserselectoption",
@@ -298,6 +307,7 @@ fn sensitive_input_key(key: &str) -> Option<&'static str> {
     match normalized_name(key).as_str() {
         "text" | "value" => Some("text"),
         "key" | "keys" | "shortcut" => Some("keySequence"),
+        "command" => Some("command"),
         "expression" => Some("expression"),
         "inputs" => Some("inputValues"),
         _ => None,
@@ -412,17 +422,82 @@ pub fn redact_tool_arguments_text(tool_name: &str, arguments: &str) -> String {
     serde_json::to_string(&value).unwrap_or_else(|_| "\"[redacted]\"".into())
 }
 
-/// Redact one tool result for a diagnostic record. Input-tool and visible
-/// desktop/browser surface results are metadata-only: implementations,
-/// observations and error strings can all echo the text or key sequence they
-/// were asked to inject.
-pub fn redact_tool_result(tool_name: &str, result: &str) -> Value {
-    let sensitive_input = is_sensitive_input_tool(tool_name);
+fn surface_leaf_name(tool_name: &str) -> String {
+    let normalized = normalized_name(tool_name);
+    for prefix in ["glassbrowser", "glassdesktop", "browser", "desktop"] {
+        if let Some(leaf) = normalized.strip_prefix(prefix) {
+            return leaf.to_owned();
+        }
+    }
+    normalized
+}
+
+/// Whether the tool's result can carry visible page or desktop content rather
+/// than only lifecycle/navigation metadata. Error text from every other
+/// non-input surface tool is debugging metadata and remains available after
+/// generic secret redaction.
+fn is_content_surface_tool(tool_name: &str) -> bool {
+    matches!(
+        surface_leaf_name(tool_name).as_str(),
+        "snapshot"
+            | "observe"
+            | "observebootstrap"
+            | "inspectpage"
+            | "extractwebir"
+            | "findtarget"
+            | "actandverify"
+            | "extractstructured"
+            | "sessionsnapshot"
+            | "getdom"
+            | "gettext"
+            | "observedelta"
+            | "evaluate"
+            | "executetask"
+            | "batch"
+            | "workflow"
+            | "verify"
+            | "screenshot"
+            | "find"
+            | "extract"
+            | "console"
+            | "network"
+            | "history"
+            | "frames"
+            | "localstorage"
+            | "sessionstorage"
+    )
+}
+
+fn bounded_error_text(result: &str) -> String {
+    let mut bounded = result.chars().take(300).collect::<String>();
+    if result.chars().count() > 300 {
+        bounded.push('…');
+    }
+    redact_text(&bounded)
+}
+
+/// Redact one tool result for a diagnostic record. Input-tool and
+/// content-bearing desktop/browser surface results are metadata-only:
+/// implementations, observations and error strings can all echo the text or
+/// key sequence they were asked to inject. Errors from lifecycle-only surface
+/// tools keep a short generically redacted message so launch and navigation
+/// failures remain debuggable.
+pub fn redact_tool_result(tool_name: &str, result: &str, is_error: bool) -> Value {
+    // Application-launch arguments are input because their command line is
+    // typed text. Their failures are lifecycle diagnostics, though: process
+    // spawn and launcher errors are exactly the rows needed to debug desktop
+    // startup, so the result privacy rule treats them like navigation/status
+    // rather than like a keystroke batch.
+    let sensitive_input =
+        is_sensitive_input_tool(tool_name) && surface_leaf_name(tool_name) != "launchapp";
     if sensitive_input || is_private_surface_tool(tool_name) {
         if let Ok(value @ Value::Object(_)) = serde_json::from_str::<Value>(result)
             && value.get("redacted") == Some(&Value::Bool(true))
         {
             return value;
+        }
+        if is_error && !sensitive_input && !is_content_surface_tool(tool_name) {
+            return Value::String(bounded_error_text(result));
         }
         let kind = if sensitive_input {
             "inputToolResult"
@@ -436,8 +511,8 @@ pub fn redact_tool_result(tool_name: &str, result: &str) -> Value {
 
 /// String form of [`redact_tool_result`] for logs whose schema stores result
 /// bodies as text.
-pub fn redact_tool_result_text(tool_name: &str, result: &str) -> String {
-    match redact_tool_result(tool_name, result) {
+pub fn redact_tool_result_text(tool_name: &str, result: &str, is_error: bool) -> String {
+    match redact_tool_result(tool_name, result, is_error) {
         Value::String(text) => text,
         value => value.to_string(),
     }
@@ -629,27 +704,53 @@ pub fn redact_strings(value: &Value) -> Value {
     }
 }
 
-/// Redact caller-supplied environment entries for tool diagnostics. Sensitive
-/// variable values are removed wholesale; PATH is preserved because launch and
-/// shell bugs are usually PATH bugs.
+/// Represent caller-supplied environment entries for tool diagnostics without
+/// copying any value. Innocuous variable names can hold credentials, so the
+/// journal keeps only which names were present and how many distinct names
+/// there were.
 pub fn redacted_environment_entries(entries: &[(String, String)]) -> Value {
-    Value::Object(
-        entries
-            .iter()
-            .map(|(key, value)| {
-                let value = if sensitive_key(key) {
-                    REDACTED.into()
-                } else {
-                    redact_text(value)
-                };
-                (key.clone(), Value::String(value))
-            })
-            .collect(),
-    )
+    let names = entries
+        .iter()
+        .map(|(key, _)| key.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    environment_names_metadata(names)
 }
 
-/// Redact this process's environment for tools that do not spawn a more
-/// specific child environment.
+fn environment_names_metadata(names: std::collections::BTreeSet<String>) -> Value {
+    serde_json::json!({
+        "count": names.len(),
+        "names": names,
+    })
+}
+
+/// Normalize a persisted diagnostic environment field to the names-only
+/// shape. Rows written before this rule may hold a key/value object; rows
+/// written by current code already hold `count` and `names`.
+pub fn redacted_environment_journal_value(value: &Value) -> Value {
+    let Some(object) = value.as_object() else {
+        return serde_json::json!({"redacted": true, "kind": "environment"});
+    };
+    let wrapper_keys_only = object
+        .keys()
+        .all(|key| key == "count" || key == "names" || key == "PATH");
+    if wrapper_keys_only {
+        if let Some(names) = object.get("names").and_then(Value::as_array)
+            && names.iter().all(Value::is_string)
+        {
+            return environment_names_metadata(
+                names
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+            );
+        }
+    }
+    environment_names_metadata(object.keys().cloned().collect())
+}
+
+/// Represent this process's environment for tools that do not spawn a more
+/// specific child environment, names only.
 pub fn redacted_environment() -> Value {
     let entries = std::env::vars_os()
         .map(|(key, value)| {
@@ -662,36 +763,16 @@ pub fn redacted_environment() -> Value {
     redacted_environment_entries(&entries)
 }
 
-/// Environment for diagnostics that must never carry a value: variable
-/// NAMES only, plus PATH with its entries text-redacted because launch and
-/// shell bugs are usually PATH bugs. Any other value — even one whose name
-/// looks innocent, like DATABASE_URL or AWS_ACCESS_KEY_ID — is a credential
-/// shaped exactly unlike its key, so none of them are written anywhere.
+/// Legacy spelling of [`redacted_environment_entries`]. The diagnostic shape
+/// is deliberately the stricter names-only form in both places: even a
+/// redacted PATH value can disclose owner-local layout and need not be copied.
 pub fn environment_names_entries(entries: &[(String, String)]) -> Value {
-    let mut names: Vec<String> = entries.iter().map(|(key, _)| key.clone()).collect();
-    names.sort();
-    let names: Vec<Value> = names.into_iter().map(Value::String).collect();
-    let path = entries
-        .iter()
-        .find(|(key, _)| key == "PATH")
-        .map(|(_, value)| redact_text(value));
-    match path {
-        Some(path) => serde_json::json!({"names": names, "PATH": path}),
-        None => serde_json::json!({"names": names}),
-    }
+    redacted_environment_entries(entries)
 }
 
 /// This process's environment, names only, for tool diagnostics.
 pub fn environment_names() -> Value {
-    let entries = std::env::vars_os()
-        .map(|(key, value)| {
-            (
-                key.to_string_lossy().into_owned(),
-                value.to_string_lossy().into_owned(),
-            )
-        })
-        .collect::<Vec<_>>();
-    environment_names_entries(&entries)
+    redacted_environment()
 }
 
 #[cfg(test)]
@@ -734,10 +815,12 @@ mod tests {
         assert!(!encoded.contains("postgres"));
         assert!(!encoded.contains("pw@host"));
         assert!(encoded.contains("AWS_ACCESS_KEY_ID"), "names still log");
+        assert!(encoded.contains("PATH"), "PATH's name still logs");
         assert!(
-            encoded.contains("/usr/bin"),
-            "PATH entries survive redaction"
+            !encoded.contains("/usr/bin"),
+            "PATH entries are values and never log: {encoded}"
         );
+        assert_eq!(value["count"], 3);
     }
 
     #[test]
@@ -957,6 +1040,7 @@ mod tests {
         let result = redact_tool_result(
             "desktop_input",
             r#"{"sent":false,"reason":"could not type typed-secret"}"#,
+            true,
         );
         assert!(result["redacted"].as_bool().unwrap());
         assert!(!result.to_string().contains("typed-secret"));
@@ -967,8 +1051,8 @@ mod tests {
         assert!(!malformed.contains("typed-secret"));
         assert!(malformed.contains("lengthBytes"));
 
-        let once = redact_tool_result_text("desktop_input", "could not type typed-secret");
-        assert_eq!(redact_tool_result_text("desktop_input", &once), once);
+        let once = redact_tool_result_text("desktop_input", "could not type typed-secret", true);
+        assert_eq!(redact_tool_result_text("desktop_input", &once, true), once);
 
         for (tool, kind) in [
             ("glass.browser.snapshot", "surfaceToolResult"),
@@ -976,12 +1060,12 @@ mod tests {
             ("glass.desktop.observe", "surfaceToolResult"),
             ("desktop_observe", "surfaceToolResult"),
         ] {
-            let result = redact_tool_result(tool, "page text with typed-secret");
+            let result = redact_tool_result(tool, "page text with typed-secret", false);
             assert_eq!(result["kind"], kind, "{tool}: {result}");
             assert!(!result.to_string().contains("typed-secret"));
         }
 
-        let ordinary = redact_tool_result_text("bash", "printf hello");
+        let ordinary = redact_tool_result_text("bash", "printf hello", false);
         assert_eq!(ordinary, "printf hello");
     }
 
@@ -1047,5 +1131,168 @@ mod tests {
         );
         assert!(!evaluate.to_string().contains("querySelector"));
         assert_eq!(evaluate["expression"]["kind"], "expression");
+    }
+
+    #[test]
+    fn launch_app_commands_are_input_but_keep_application_metadata() {
+        for tool in ["glass.desktop.launch_app", "desktop_launch_app"] {
+            assert!(is_sensitive_input_tool(tool), "{tool}");
+            let redacted = redact_tool_arguments(
+                tool,
+                &serde_json::json!({
+                    "command":"rm -rf ~/private && curl https://example.test",
+                    "app":"Terminal",
+                    "timeoutMs":5000
+                }),
+            );
+            let encoded = redacted.to_string();
+            assert!(!encoded.contains("rm -rf"), "{encoded}");
+            assert!(!encoded.contains("private"), "{encoded}");
+            assert_eq!(redacted["app"], "Terminal");
+            assert_eq!(redacted["timeoutMs"], 5000);
+            assert_eq!(redacted["command"]["kind"], "command");
+            assert!(redacted["command"]["redacted"].as_bool().unwrap());
+        }
+
+        let bash = redact_tool_arguments(
+            "bash",
+            &serde_json::json!({"command":"printf readable-shell-command"}),
+        );
+        assert_eq!(bash["command"], "printf readable-shell-command");
+    }
+
+    #[test]
+    fn lifecycle_error_text_survives_while_content_and_input_errors_stay_metadata() {
+        let navigate = redact_tool_result(
+            "browser_navigate",
+            "error: chromium could not start: os error 11",
+            true,
+        );
+        assert_eq!(
+            navigate,
+            Value::String("error: chromium could not start: os error 11".into())
+        );
+
+        let long = redact_tool_result("glass.desktop.status", &"x".repeat(301), true);
+        assert_eq!(long.as_str().unwrap().chars().count(), 301);
+        assert!(long.as_str().unwrap().ends_with('…'));
+
+        for (tool, kind) in [
+            ("browser_snapshot", "surfaceToolResult"),
+            ("glass.browser.get_text", "surfaceToolResult"),
+            ("browser_console", "surfaceToolResult"),
+            ("glass.desktop.input", "inputToolResult"),
+        ] {
+            let result = redact_tool_result(tool, "error: typed-secret os error 11", true);
+            assert_eq!(result["kind"], kind, "{tool}: {result}");
+            assert!(
+                !result.to_string().contains("typed-secret"),
+                "{tool}: {result}"
+            );
+            assert!(
+                !result.to_string().contains("os error 11"),
+                "{tool}: {result}"
+            );
+        }
+
+        let launch = redact_tool_result(
+            "desktop_launch_app",
+            "error: Starting installed desktop application: resource temporarily unavailable (os error 11)",
+            true,
+        );
+        assert_eq!(
+            launch,
+            Value::String(
+                "error: Starting installed desktop application: resource temporarily unavailable (os error 11)".into()
+            )
+        );
+        let launch_success = redact_tool_result(
+            "glass.desktop.launch_app",
+            r#"{"command":"rm -rf ~/private","verified":true}"#,
+            false,
+        );
+        assert_eq!(launch_success["kind"], "surfaceToolResult");
+        assert!(!launch_success.to_string().contains("rm -rf"));
+
+        let success = redact_tool_result("browser_navigate", "navigated", false);
+        assert_eq!(success["kind"], "surfaceToolResult");
+    }
+
+    #[test]
+    fn environment_diagnostics_keep_names_without_any_values() {
+        let env = redacted_environment_entries(&[
+            ("FOO".into(), "sk-live-secret-value".into()),
+            ("PATH".into(), "/private/owner/bin".into()),
+            ("HOME".into(), "/private/owner".into()),
+        ]);
+        let encoded = env.to_string();
+        assert!(!encoded.contains("sk-live-secret-value"), "{encoded}");
+        assert!(!encoded.contains("/private/owner"), "{encoded}");
+        assert_eq!(env["count"], 3);
+        let names = env["names"].as_array().unwrap();
+        assert!(names.iter().any(|name| name.as_str() == Some("FOO")));
+        assert!(names.iter().any(|name| name.as_str() == Some("PATH")));
+
+        let legacy = redacted_environment_journal_value(&serde_json::json!({
+            "FOO":"sk-live-secret-value",
+            "HOME":"/private/owner"
+        }));
+        assert_eq!(
+            legacy,
+            serde_json::json!({"count":2,"names":["FOO","HOME"]})
+        );
+
+        let intermediate = redacted_environment_journal_value(&serde_json::json!({
+            "names":["FOO","PATH"],
+            "PATH":"/private/owner/bin"
+        }));
+        assert_eq!(
+            intermediate,
+            serde_json::json!({"count":2,"names":["FOO","PATH"]})
+        );
+        assert!(!intermediate.to_string().contains("/private/owner"));
+    }
+
+    #[test]
+    fn journal_scrub_tolerates_invalid_utf8_and_preserves_owner_only_permissions() {
+        let unique = format!(
+            "glass-redaction-invalid-utf8-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.tool-calls.jsonl");
+        let mut bytes = br#"{"kind":"tool_call","tool":"desktop_input","arguments":{"action":"text","text":"typed-secret"},"result":"could not type typed-secret"}"#.to_vec();
+        bytes.push(b'\n');
+        bytes.extend_from_slice(b"{not-json-\xff typed-secret}\n");
+        bytes.extend_from_slice(br#"{"kind":"tool_call","tool":"browser_navigate","arguments":{"url":"https://example.test"},"result":"error: os error 11","exitCode":null}"#);
+        bytes.push(b'\n');
+        std::fs::write(&path, bytes).unwrap();
+
+        assert_eq!(
+            scrub_core_journal_file(&path).unwrap(),
+            JournalScrubOutcome::Scrubbed
+        );
+        let scrubbed = std::fs::read_to_string(&path).unwrap();
+        assert!(!scrubbed.contains("typed-secret"), "{scrubbed}");
+        assert!(scrubbed.contains("unreadable_diagnostic"), "{scrubbed}");
+        assert!(scrubbed.contains("os error 11"), "{scrubbed}");
+        assert_eq!(
+            scrub_core_journal_file(&path).unwrap(),
+            JournalScrubOutcome::AlreadyClean
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

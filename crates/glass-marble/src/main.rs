@@ -458,6 +458,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         }
     }
     glass_marble::diagnostics::configure(data_dir);
+    glass_marble::diagnostics::sweep_core_journals(data_dir);
     glass_marble::diagnostics::log(
         "host_start",
         serde_json::json!({

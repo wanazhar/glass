@@ -2426,6 +2426,9 @@ final class MarbleParityWaveTwoTests: XCTestCase {
     func testMemoryDuplicateMatchCollapsesWhitespaceAndScopesOwner() {
         XCTAssertEqual(MarbleMemoryCapabilities.normalizedKey(" A\tZ "), "a z")
         XCTAssertEqual(MarbleMemoryCapabilities.normalizedKey("İSTANBUL"), "İstanbul")
+        XCTAssertEqual(MarbleMemoryCapabilities.normalizedCharacterCount(" x   y\n"), 3)
+        XCTAssertEqual(MarbleMemoryCapabilities.normalizedCharacterCount("e\u{0301}"), 2)
+        XCTAssertEqual(MarbleMemoryCapabilities.normalizedKey(" \u{0301} x"), "\u{0301} x")
         let facts = [
             MarbleMemoryFact(id: "shared", text: "Keep status\n updates short", kind: "fact", createdAt: 1, uses: 0),
             MarbleMemoryFact(id: "ada", text: "Keep status updates short", kind: "fact", createdAt: 1, uses: 0, owner: "ada"),
@@ -2454,6 +2457,23 @@ final class MarbleParityWaveTwoTests: XCTestCase {
                 owner: "",
                 kind: "fact",
                 in: facts
+            )
+        )
+
+        let accented = [
+            MarbleMemoryFact(
+                id: "precomposed",
+                text: "Caf\u{00e9} opens at nine",
+                kind: "fact",
+                createdAt: 1,
+                uses: 0
+            )
+        ]
+        XCTAssertNil(
+            MarbleMemoryCapabilities.fact(
+                matching: "Cafe\u{0301} opens at nine",
+                owner: "",
+                in: accented
             )
         )
     }

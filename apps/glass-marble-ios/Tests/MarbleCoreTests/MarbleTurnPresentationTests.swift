@@ -312,6 +312,57 @@ final class MarbleTurnPresentationTests: XCTestCase {
         XCTAssertEqual(MarbleEveryoneTimeline.applying([update], to: finished), finished)
     }
 
+    func testResolvedHumanActionLiveRowInsertsChronologically() {
+        let first = MarbleEntry(conversationId: "chat", kind: "user", text: "Question", taskId: "first", at: 1)
+        let next = MarbleEntry(conversationId: "chat", kind: "user", text: "Next", taskId: "next", at: 3)
+        var receipt = MarbleEntry(conversationId: "chat", kind: "human_action", text: "", taskId: "first", at: 2)
+        receipt.serverID = "local-receipt"
+        receipt.humanAction = MarbleHumanAction(
+            id: "local-receipt",
+            kind: "question",
+            status: "answered",
+            title: "Question",
+            createdAt: 2,
+            resolvedAt: 2,
+            turnId: "first",
+            taskId: "first"
+        )
+        let rows = MarbleEveryoneTimeline.applying([receipt], to: [first, next])
+        XCTAssertEqual(rows.map(\.id), [first.id, receipt.id, next.id])
+    }
+
+    func testLocalHumanActionReceiptIsHiddenWhenDurableRowArrives() {
+        let receiptId = MarbleHumanActionReceipts.receiptId(kind: "question", id: "ticket-1")
+        var local = MarbleEntry(conversationId: "chat", kind: "human_action", text: "", taskId: "turn", at: 2)
+        local.serverID = receiptId
+        local.humanAction = MarbleHumanAction(
+            id: receiptId,
+            kind: "question",
+            status: "answered",
+            title: "Question",
+            createdAt: 2,
+            resolvedAt: 2,
+            turnId: "turn",
+            taskId: "turn",
+            payload: .object(["requestId": .string("ticket-1")])
+        )
+        var durable = MarbleEntry(conversationId: "chat", kind: "human_action", text: "", taskId: "turn", at: 1)
+        durable.serverID = "entry-human-1"
+        durable.humanAction = MarbleHumanAction(
+            id: "human-1",
+            kind: "question",
+            status: "answered",
+            title: "Question",
+            createdAt: 1,
+            resolvedAt: 2,
+            turnId: "turn",
+            taskId: "turn",
+            payload: .object(["ticket": .string("ticket-1")])
+        )
+        XCTAssertEqual(MarbleHumanActionReceipts.deduplicating([local]).map(\.id), [local.id])
+        XCTAssertEqual(MarbleHumanActionReceipts.deduplicating([local, durable]).map(\.id), [durable.id])
+    }
+
     private func toolEvent(_ kind: String, data: String) throws -> MarbleEvent {
         let json = """
         {"sequence":1,"conversationId":"chat","taskId":"turn","kind":"\(kind)","data":\(data)}

@@ -1809,6 +1809,8 @@ struct MarbleState: Decodable, Equatable {
     var tasks: [MarbleTask]
     var approvals: [MarbleApproval]
     var transcript: [MarbleEntry]
+    var threads: [MarbleThread]? = nil
+    var taskThreads: [String: String]? = nil
     var control: MarbleControl?
     var presence: MarblePresence?
     var memory: MarbleMemory?
@@ -1859,7 +1861,8 @@ struct MarbleState: Decodable, Equatable {
 
     /// Inline human actions in the contract are scoped by turn rather than by
     /// repeating the transcript route's conversation id. Recover that missing
-    /// routing metadata from the task list carried in the same state snapshot.
+    /// routing metadata from the task and thread maps carried in the same state
+    /// snapshot; thread-scoped engine session ids are implementation details.
     mutating func scopeInlineActionsUsingTasks() {
         let conversationsByTask = Dictionary(tasks.map { ($0.id, $0.conversationId) }, uniquingKeysWith: { first, _ in first })
         for index in transcript.indices where transcript[index].conversationId.isEmpty {
@@ -1869,10 +1872,34 @@ struct MarbleState: Decodable, Equatable {
                 entry.humanAction?.taskId,
                 entry.taskId.isEmpty ? nil : entry.taskId,
             ]
-            guard let conversationId = candidates.compactMap({ $0.flatMap { conversationsByTask[$0] } })
-                .first(where: { !$0.isEmpty }) else { continue }
-            transcript[index].conversationId = conversationId
+            guard let taskId = candidates.compactMap({ $0 }).first(where: { conversationsByTask[$0]?.isEmpty == false }),
+                  let taskConversationId = conversationsByTask[taskId], !taskConversationId.isEmpty else { continue }
+            let threadId = taskThreads?[taskId] ?? Self.scopedThreadId(in: taskConversationId)
+            let parentConversationId = threadId.flatMap { id in
+                threads?.first(where: { $0.id == id })?.conversationId
+            }
+            if let parentConversationId, !parentConversationId.isEmpty {
+                transcript[index].conversationId = parentConversationId
+            } else if threadId?.hasPrefix("group-thread-") == true {
+                transcript[index].conversationId = marbleGroupConversationId
+            } else if taskConversationId == everyoneConversationId || taskConversationId.hasPrefix("everyone-session-") {
+                transcript[index].conversationId = everyoneConversationId
+            } else {
+                transcript[index].conversationId = taskConversationId
+            }
+            if transcript[index].threadId == nil { transcript[index].threadId = threadId }
         }
+    }
+
+    static func scopedThreadId(in conversationId: String) -> String? {
+        for prefix in ["everyone-session-", "ticket-session-"] {
+            guard conversationId.hasPrefix(prefix) else { continue }
+            let rest = conversationId.dropFirst(prefix.count)
+            guard let separator = rest.range(of: "__") else { continue }
+            let threadId = String(rest[..<separator.lowerBound])
+            if !threadId.isEmpty && threadId != "lobby" { return threadId }
+        }
+        return nil
     }
 
     var runningTask: MarbleTask? { tasks.first(where: \.isRunning) }

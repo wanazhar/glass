@@ -139,6 +139,92 @@ fn add_connector(server: &MarbleServer, root: &Path, credential_id: &str) -> Val
 }
 
 #[test]
+fn connector_status_starts_untested_and_follows_the_update_path() {
+    let harness = harness("status");
+    let credential = add_credential(&harness.server, "fixture-secret-token");
+    let connector = add_connector(
+        &harness.server,
+        &harness.root,
+        credential["id"].as_str().unwrap(),
+    );
+
+    // A plain mcp connector without a credential reference has nothing to
+    // authenticate against before the first test run.
+    assert_eq!(
+        connector["auth"]["status"].as_str().unwrap(),
+        "not_required",
+        "a credential-free connector starts not_required: {connector}"
+    );
+
+    // The update path recomputes the pre-test state from the new shape:
+    // attaching a credential reference makes authentication required.
+    let connector_id = connector["id"].as_str().unwrap();
+    let credential_id = credential["id"].as_str().unwrap();
+    let (status, body) = harness.server.handle(
+        "POST",
+        &format!("/api/connectors/{connector_id}/update"),
+        &json!({"credentialRef": format!("marble-vault://credentials/{credential_id}")})
+            .to_string(),
+    );
+    assert_eq!(status, 200, "update is accepted: {body}");
+    let outcome = body_json(&body);
+    assert_eq!(
+        outcome["connector"]["auth"]["status"].as_str().unwrap(),
+        "required",
+        "a connector carrying a credential needs authentication: {outcome}"
+    );
+
+    // And clearing the reference relaxes it again.
+    let (status, body) = harness.server.handle(
+        "POST",
+        &format!("/api/connectors/{connector_id}/update"),
+        &json!({"credentialRef": null}).to_string(),
+    );
+    assert_eq!(status, 200, "second update is accepted: {body}");
+    let outcome = body_json(&body);
+    assert_eq!(
+        outcome["connector"]["auth"]["status"].as_str().unwrap(),
+        "not_required",
+        "a credential-free connector needs nothing: {outcome}"
+    );
+}
+
+#[test]
+fn read_is_not_a_grantable_connector_scope() {
+    let harness = harness("read-scope");
+    let credential = add_credential(&harness.server, "fixture-secret-token");
+    let connector = add_connector(
+        &harness.server,
+        &harness.root,
+        credential["id"].as_str().unwrap(),
+    );
+    let connector_id = connector["id"].as_str().unwrap();
+
+    // Classification never produces read — the floor is write — so a read
+    // grant would authorize nothing. The API refuses the placebo outright.
+    let (status, body) = harness.server.handle(
+        "POST",
+        &format!("/api/connectors/{connector_id}/grants"),
+        &json!({"scope": "read"}).to_string(),
+    );
+    assert_eq!(status, 400, "read is refused: {body}");
+    assert_eq!(
+        body_json(&body)["error"].as_str().unwrap(),
+        "invalid_connector_scope"
+    );
+
+    // The scopes classification actually produces remain grantable.
+    for scope in ["write", "send", "delete"] {
+        let (status, body) = harness.server.handle(
+            "POST",
+            &format!("/api/connectors/{connector_id}/grants"),
+            &json!({"scope": scope}).to_string(),
+        );
+        assert_eq!(status, 200, "{scope} is grantable: {body}");
+    }
+}
+
+#[test]
 fn credential_round_trip_never_returns_secret_bytes() {
     let harness = harness("crud");
     let credential = add_credential(&harness.server, "fixture-secret-token");

@@ -745,16 +745,13 @@ struct MarbleAutonomy: Codable, Equatable {
     }
 
     init(
-        signIn: Bool = true,
-        payment: Bool = true,
-        sendAsUser: Bool = true,
         delete: Bool = true,
         irreversible: Bool = true,
         askBeforeEverything: Bool = false
     ) {
         self.signIn = true
         self.payment = true
-        self.sendAsUser = sendAsUser
+        self.sendAsUser = true
         self.delete = delete
         self.irreversible = irreversible
         self.askBeforeEverything = askBeforeEverything
@@ -764,7 +761,7 @@ struct MarbleAutonomy: Codable, Equatable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         signIn = true
         payment = true
-        sendAsUser = try container.decodeIfPresent(Bool.self, forKey: .sendAsUser) ?? true
+        sendAsUser = true
         delete = try container.decodeIfPresent(Bool.self, forKey: .delete) ?? true
         irreversible = try container.decodeIfPresent(Bool.self, forKey: .irreversible) ?? true
         askBeforeEverything = try container.decodeIfPresent(Bool.self, forKey: .askBeforeEverything) ?? false

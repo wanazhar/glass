@@ -933,9 +933,15 @@ impl RoutineState {
             routine.delivery = delivery;
         }
         if let Some(enabled) = patch.enabled {
-            routine.enabled = enabled;
-            routine.last_status = if enabled { "scheduled" } else { "paused" }.into();
-            schedule_changed = true;
+            // Surfaces send the full object on every save, enabled included.
+            // Only a real flip reschedules: an edit that leaves the state
+            // untouched must not throw away the cadence the routine already
+            // settled into.
+            if enabled != routine.enabled {
+                routine.enabled = enabled;
+                routine.last_status = if enabled { "scheduled" } else { "paused" }.into();
+                schedule_changed = true;
+            }
         }
         if schedule_changed {
             routine.next_run_at = if routine.enabled {
@@ -1401,6 +1407,64 @@ mod tests {
             updated.next_run_at, settled_next,
             "an unchanged schedule must not reset next_run_at"
         );
+    }
+
+    #[test]
+    fn resending_an_unchanged_enabled_state_keeps_the_settled_next_run() {
+        let mut routines = RoutineState::default();
+        let routine = routines.add("Tidy", "tidy", "every:1h", None).unwrap();
+        // The routine settled into a cadence, then an edit arrives carrying
+        // the same enabled=true the routine already has — surfaces always
+        // send the full object. The cadence must survive.
+        let settled_next = routine.next_run_at + 42_000;
+        routines
+            .routines
+            .iter_mut()
+            .find(|entry| entry.id == routine.id)
+            .unwrap()
+            .next_run_at = settled_next;
+        let updated = routines
+            .update(
+                &routine.id,
+                RoutinePatch {
+                    enabled: Some(true),
+                    ..RoutinePatch::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            updated.next_run_at, settled_next,
+            "re-saving the same enabled state must not reset next_run_at"
+        );
+
+        // A genuine flip pauses the routine and keeps next_run_at frozen —
+        // and re-enabling recomputes the next run from now.
+        let paused = routines
+            .update(
+                &routine.id,
+                RoutinePatch {
+                    enabled: Some(false),
+                    ..RoutinePatch::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(paused.next_run_at, settled_next);
+        assert_eq!(paused.last_status, "paused");
+        let resumed = routines
+            .update(
+                &routine.id,
+                RoutinePatch {
+                    enabled: Some(true),
+                    ..RoutinePatch::default()
+                },
+            )
+            .unwrap();
+        assert_ne!(
+            resumed.next_run_at, settled_next,
+            "a real enable re-computes the next run"
+        );
+        assert!(resumed.next_run_at >= crate::routine::now_millis());
+        assert_eq!(resumed.last_status, "scheduled");
     }
 
     #[test]

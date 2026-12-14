@@ -887,9 +887,15 @@ impl RoutineState {
         }
         if let Some(schedule) = patch.schedule {
             schedule.validate()?;
-            routine.expires_at = schedule.expiry();
-            routine.schedule = schedule;
-            schedule_changed = true;
+            // Surfaces send the full object on every save, so an edit that
+            // never touched the schedule still carries one. Resetting
+            // next_run_at for an unchanged schedule would throw away the
+            // cadence the routine already settled into.
+            if schedule != routine.schedule {
+                routine.expires_at = schedule.expiry();
+                routine.schedule = schedule;
+                schedule_changed = true;
+            }
         }
         if let Some(conversation_id) = patch.conversation_id {
             routine.conversation_id = conversation_id;
@@ -1319,8 +1325,59 @@ mod tests {
             .unwrap();
         assert_eq!(updated.title, "PR watch");
         assert!(updated.delivery.posts_only_results());
-        assert!(updated.next_run_at > routine.next_run_at || updated.next_run_at > 0);
         assert!(routines.update("missing", RoutinePatch::default()).is_err());
+    }
+
+    #[test]
+    fn update_recomputes_next_run_exactly_when_the_schedule_changes() {
+        let mut routines = RoutineState::default();
+        let routine = routines.add("Tidy", "tidy", "every:1h", None).unwrap();
+        let run_at = crate::routine::now_millis() + 3_600_000;
+        let updated = routines
+            .update(
+                &routine.id,
+                RoutinePatch {
+                    schedule: parse_schedule_value(&json!({
+                        "kind":"once","runAt":run_at,"expiresAt":run_at + 60_000
+                    })),
+                    ..RoutinePatch::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            updated.next_run_at, run_at,
+            "a one-off schedule's next run is exactly its runAt"
+        );
+    }
+
+    #[test]
+    fn update_with_an_unchanged_schedule_keeps_the_settled_next_run() {
+        let mut routines = RoutineState::default();
+        let routine = routines.add("Tidy", "tidy", "every:1h", None).unwrap();
+        // The routine has already fired once and advanced its cadence; a save
+        // that posts the same schedule back must not throw that cadence away.
+        let settled_next = routine.next_run_at + 42_000;
+        routines
+            .routines
+            .iter_mut()
+            .find(|entry| entry.id == routine.id)
+            .unwrap()
+            .next_run_at = settled_next;
+        let same_schedule = serde_json::to_value(&routine.schedule).unwrap();
+        let updated = routines
+            .update(
+                &routine.id,
+                RoutinePatch {
+                    title: Some("Renamed".into()),
+                    schedule: parse_schedule_value(&same_schedule),
+                    ..RoutinePatch::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            updated.next_run_at, settled_next,
+            "an unchanged schedule must not reset next_run_at"
+        );
     }
 
     #[test]

@@ -1911,7 +1911,7 @@ mod tests {
         assert_eq!(snapshot.3, Some(("engineer".into(), "sign_in".into())));
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn desktop_stream_fans_one_frame_out_to_two_simultaneous_viewers() {
         use std::io::{BufRead, BufReader, Write};

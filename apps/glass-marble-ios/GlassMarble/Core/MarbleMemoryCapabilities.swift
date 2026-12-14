@@ -21,4 +21,40 @@ enum MarbleMemoryCapabilities {
         if let configured = limits?.factChars, configured > 0 { return configured }
         return advertisedKinds == nil ? 280 : 2_000
     }
+
+    /// Matches the host's duplicate-memory comparison: whitespace is
+    /// collapsed and ASCII letter case is ignored within one owner's memories.
+    static func normalizedKey(_ text: String) -> String {
+        asciiLowercased(text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
+    }
+
+    private static func asciiLowercased(_ text: String) -> String {
+        var result = ""
+        for scalar in text.unicodeScalars {
+            if (65...90).contains(scalar.value), let lowered = Unicode.Scalar(scalar.value + 32) {
+                result.unicodeScalars.append(lowered)
+            } else {
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
+    }
+
+    static func fact(matching text: String, owner: String, in facts: [MarbleMemoryFact]) -> MarbleMemoryFact? {
+        let key = normalizedKey(text)
+        guard !key.isEmpty else { return nil }
+        return facts.first { $0.owner == owner && normalizedKey($0.text) == key }
+    }
+
+    static func conflictingKind(
+        for text: String,
+        owner: String,
+        kind: String?,
+        in facts: [MarbleMemoryFact]
+    ) -> MarbleMemoryFact? {
+        guard let kind,
+              let existing = fact(matching: text, owner: owner, in: facts),
+              existing.kind != kind else { return nil }
+        return existing
+    }
 }

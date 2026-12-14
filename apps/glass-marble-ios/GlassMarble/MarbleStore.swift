@@ -3600,7 +3600,33 @@ final class MarbleStore: ObservableObject {
     ) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let client, !trimmed.isEmpty else { return false }
-        return await perform { _ = try await client.remember(text: trimmed, owner: owner, kind: kind, metadata: metadata) }
+        if let existing = MarbleMemoryCapabilities.conflictingKind(for: trimmed, owner: owner, kind: kind, in: memory.facts) {
+            errorMessage = "This memory is already saved as \(existing.kindLabel). Edit the existing memory to change its kind."
+            return false
+        }
+        var rememberedFact: MarbleMemoryFact?
+        do {
+            let reply = try await client.remember(text: trimmed, owner: owner, kind: kind, metadata: metadata)
+            state.memory = reply.memory
+            rememberedFact = reply.remembered
+            errorMessage = nil
+        } catch {
+            presentError(error)
+            let operationMessage = errorMessage
+            await refresh()
+            if operationMessage != nil { errorMessage = operationMessage }
+            return false
+        }
+        await refresh()
+        if let kind, let rememberedFact, rememberedFact.kind != kind {
+            errorMessage = "This memory is already saved as \(rememberedFact.kindLabel). Edit the existing memory to change its kind."
+            return false
+        }
+        if let existing = MarbleMemoryCapabilities.conflictingKind(for: trimmed, owner: owner, kind: kind, in: memory.facts) {
+            errorMessage = "This memory is already saved as \(existing.kindLabel). Edit the existing memory to change its kind."
+            return false
+        }
+        return true
     }
 
     @Published private(set) var memorySearchHits: [MarbleMemorySearchHit] = []
@@ -3847,11 +3873,11 @@ final class MarbleStore: ObservableObject {
         saveCache(discardOnFailure: true)
     }
 
-    func update(_ fact: MarbleMemoryFact, text: String) async {
+    func update(_ fact: MarbleMemoryFact, text: String, kind: String? = nil) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let client, !trimmed.isEmpty else { return }
         await perform {
-            _ = try await client.updateMemory(id: fact.id, text: trimmed, kind: fact.kind)
+            _ = try await client.updateMemory(id: fact.id, text: trimmed, kind: kind ?? fact.kind)
         }
     }
 

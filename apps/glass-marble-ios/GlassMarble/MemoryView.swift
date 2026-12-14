@@ -413,6 +413,7 @@ struct SavedKnowledgeView: View {
     var readOnly = false
     var titleOverride: String? = nil
     @State private var text = ""
+    @State private var kind = "fact"
     @State private var name = ""
     @State private var use = ""
     @State private var steps = ""
@@ -427,6 +428,7 @@ struct SavedKnowledgeView: View {
         switch item {
         case let .memory(fact):
             _text = State(initialValue: fact.text)
+            _kind = State(initialValue: fact.kind)
             _shared = State(initialValue: fact.shared)
         case let .skill(skill):
             _name = State(initialValue: skill.name)
@@ -451,7 +453,11 @@ struct SavedKnowledgeView: View {
                         }
                         Text(store.knowledgeSource(conversationId: fact.conversationId, threadId: fact.threadId, date: fact.createdAt))
                             .font(.caption).foregroundStyle(MarbleTheme.muted)
-                        LabeledContent("Kind", value: fact.kindLabel)
+                        Picker("Kind", selection: $kind) {
+                            ForEach(kindOptions, id: \.self) { option in
+                                Text(MarbleMemoryKindFilter.title(for: option)).tag(option)
+                            }
+                        }
                         if !fact.confidence.isEmpty {
                             LabeledContent("Confidence", value: fact.confidence.capitalized)
                         }
@@ -578,6 +584,12 @@ struct SavedKnowledgeView: View {
         )
     }
 
+    private var kindOptions: [String] {
+        var options = MarbleMemoryCapabilities.saveKinds(advertised: store.memory.kinds)
+        if !options.contains(kind) { options.append(kind) }
+        return options
+    }
+
     private var canSave: Bool {
         if case .memory = item {
             return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -589,7 +601,9 @@ struct SavedKnowledgeView: View {
     private func save() async {
         switch item {
         case let .memory(fact):
-            if text != fact.text { await store.update(fact, text: text) }
+            if text != fact.text || kind != fact.kind {
+                await store.update(fact, text: text, kind: kind)
+            }
             if store.errorMessage == nil && shared != fact.shared {
                 await store.updateKnowledge(id: fact.id, .shareMemory, .init(shared: shared))
             }

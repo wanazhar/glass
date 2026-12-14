@@ -67,6 +67,10 @@ jobs:
         run: |
           cargo build -p glass-browser --bin glass-browser --locked
           test -x target/debug/glass-browser
+      - name: Build the Core binary for the sandbox and connector tests
+        run: |
+          cargo build -p glass-core --bin glass-core --locked
+          test -x target/debug/glass-core
       - name: Test against the offline fake Core
         env:
           GC_BROWSER_BIN: ${{ github.workspace }}/target/debug/glass-browser

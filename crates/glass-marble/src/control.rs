@@ -296,6 +296,8 @@ pub enum GrantScopeKind {
     Path,
     Origin,
     App,
+    Routine,
+    Connector,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -344,6 +346,7 @@ impl ControlGrant {
                 normalize_origin(path).is_ok_and(|origin| origin == self.scope_value)
             }
             GrantScopeKind::App => same_desktop_app(path, &self.scope_value),
+            GrantScopeKind::Routine | GrantScopeKind::Connector => path == self.scope_value,
         }
     }
 
@@ -362,7 +365,10 @@ impl ControlGrant {
                     prefix.to_string()
                 }
             }
-            GrantScopeKind::Origin | GrantScopeKind::App => self.scope_value.clone(),
+            GrantScopeKind::Origin
+            | GrantScopeKind::App
+            | GrantScopeKind::Routine
+            | GrantScopeKind::Connector => self.scope_value.clone(),
         }
     }
 }
@@ -2213,6 +2219,9 @@ pub struct QueuedTurn {
     /// surface can say which routine is waiting and why.
     #[serde(default)]
     pub routine_id: Option<String>,
+    /// Marble identity a routine firing runs as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine_marble_id: Option<String>,
     /// Set when a person ran the routine by hand while it was disabled. The
     /// schedule is paused, but this firing was asked for, so it still runs.
     #[serde(default)]
@@ -2361,6 +2370,12 @@ impl ControlState {
         // depth, and count live in the pool, not on an approval card.
         if crate::tools::MARBLE_TOOLS.contains(&tool)
             && !crate::desktop::DESKTOP_TOOLS.contains(&tool)
+            && !matches!(
+                tool,
+                crate::tools::ROUTINE_CREATE
+                    | crate::tools::ROUTINE_UPDATE
+                    | crate::tools::ROUTINE_DELETE
+            )
         {
             return Verdict::Allow {
                 reason: "Marble answers its own tools without an approval card".into(),
@@ -2502,6 +2517,35 @@ impl ControlState {
                 }
                 app.to_string()
             }
+            GrantScopeKind::Routine => {
+                if !tool.starts_with("glass.routine.") {
+                    return Err("routine grants are only valid for routine tools".into());
+                }
+                let marble = scope_value.trim();
+                if marble.is_empty() || marble.len() > 80 || marble.contains(['/', '\\']) {
+                    return Err("a routine grant must name one Marble".into());
+                }
+                marble.to_string()
+            }
+            GrantScopeKind::Connector => {
+                if !tool.starts_with("glass.connector.") {
+                    return Err("connector grants are only valid for connector tools".into());
+                }
+                let scope = scope_value.trim();
+                let valid = !scope.is_empty()
+                    && scope.len() <= 160
+                    && scope.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':' | b'.')
+                    })
+                    && scope
+                        .split(':')
+                        .next()
+                        .is_some_and(|part| part.starts_with("connector-"));
+                if !valid {
+                    return Err("a connector grant must be connector-<id>:<scope>".into());
+                }
+                scope.to_string()
+            }
         };
         if value.len() > 256 {
             return Err("a grant scope is too long".into());
@@ -2579,17 +2623,23 @@ impl ControlState {
     pub fn enqueue_routine(
         &mut self,
         routine_id: impl Into<String>,
+        marble_id: impl Into<String>,
         conversation_id: Option<String>,
         text: impl Into<String>,
         override_pause: bool,
     ) -> Result<QueuedTurn, String> {
-        self.enqueue_turn(
+        let mut entry = self.enqueue_turn(
             conversation_id,
             Some(routine_id.into()),
             override_pause,
             text,
             None,
-        )
+        )?;
+        entry.routine_marble_id = Some(marble_id.into());
+        if let Some(stored) = self.queue.iter_mut().find(|queued| queued.id == entry.id) {
+            stored.routine_marble_id = entry.routine_marble_id.clone();
+        }
+        Ok(entry)
     }
 
     fn enqueue_turn(
@@ -2616,6 +2666,7 @@ impl ControlState {
             text: text.into(),
             at: now_millis(),
             routine_id,
+            routine_marble_id: None,
             routine_override,
             attachments: Vec::new(),
         };

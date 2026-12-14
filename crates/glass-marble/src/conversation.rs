@@ -781,6 +781,16 @@ fn call_path(call: &ToolRequest, browser_origin: Option<&str>) -> String {
             .unwrap_or_default()
             .to_owned();
     }
+    // Routine and connector grants are scoped by their object, not by a
+    // workspace path. The caller-specific Marble is applied in `decide`.
+    if call.name.starts_with("glass.connector.") {
+        return call
+            .arguments
+            .get("connector")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+    }
     call.arguments
         .get("path")
         .and_then(Value::as_str)
@@ -798,6 +808,10 @@ fn approval_scope_kind(tool: &str) -> crate::control::GrantScopeKind {
             | crate::desktop::DESKTOP_LAUNCH_APP
     ) {
         crate::control::GrantScopeKind::App
+    } else if tool.starts_with("glass.routine.") {
+        crate::control::GrantScopeKind::Routine
+    } else if tool.starts_with("glass.connector.") {
+        crate::control::GrantScopeKind::Connector
     } else {
         crate::control::GrantScopeKind::Path
     }
@@ -898,6 +912,9 @@ pub struct Conversation {
     /// Instructions computed per conversation, so an edited persona reaches
     /// the next conversation on a shared lane.
     instructions_fn: Option<Instructions>,
+    /// Scoped runtimes kept alive because their conversation owns watched
+    /// background processes. Keyed by product conversation id.
+    scoped_runtimes: HashMap<String, Conversation>,
 }
 
 type Instructions = Arc<dyn Fn(&Path) -> String + Send + Sync>;
@@ -909,7 +926,7 @@ impl Drop for Conversation {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 struct ScopedCoreConfig(PathBuf);
 
 fn requires_scoped_credentials(command: &Command) -> bool {
@@ -927,14 +944,14 @@ fn require_scoped_credentials(expected: bool, init: &Value) -> Result<(), Marble
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 impl Drop for ScopedCoreConfig {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 fn command_env(command: &Command, name: &str) -> Option<std::ffi::OsString> {
     command
         .get_envs()
@@ -946,7 +963,7 @@ fn command_env(command: &Command, name: &str) -> Option<std::ffi::OsString> {
         .filter(|value| !value.is_empty())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 fn core_config_source(command: &Command, workspace: &Path) -> PathBuf {
     command_env(command, "XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -957,7 +974,7 @@ fn core_config_source(command: &Command, workspace: &Path) -> PathBuf {
         )
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 fn scoped_core_config(source: &Path, session: &Path) -> std::io::Result<ScopedCoreConfig> {
     let config = match std::fs::read_to_string(source.join("config.toml")) {
         Ok(config) => config,
@@ -990,6 +1007,18 @@ fn scoped_core_config(source: &Path, session: &Path) -> std::io::Result<ScopedCo
     }
     if matches!(setting(&config, "sandbox_env").as_deref(), None | Some("")) {
         config["sandbox_env"] = toml_edit::value("scrub");
+    }
+    if setting(&config, "permission_profile").as_deref() != Some("read-only") {
+        config["permission_profile"] = toml_edit::value("workspace-edit");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // Marble chats are multi-tenant agent workspaces. Strict confinement
+        // and environment scrubbing are part of the host security boundary,
+        // not a user preference inherited from the operator's Core config.
+        config["sandbox"] = toml_edit::value("strict");
+        config["sandbox_env"] = toml_edit::value("scrub");
+        config["extensions"] = toml_edit::value(toml_edit::Array::new());
     }
     let root = ScopedCoreConfig(session.join(format!(".core-config-{}", crate::next_request_id())));
     let destination = root.0.join("glass-core");
@@ -1323,18 +1352,7 @@ fn sandbox_profile_with_credential_denies(profile: &str) -> String {
 /// The file where Core keeps a private chat's saved memories (neuralnets):
 /// Core's data home, keyed by the chat workspace's path.
 pub(crate) fn chat_memory_file(conversation_root: &Path, cwd: &Path) -> Option<PathBuf> {
-    let home = if cfg!(target_os = "macos") {
-        Some(conversation_root.join(".core-data"))
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .filter(|home| !home.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .filter(|home| !home.is_empty())
-                    .map(|home| PathBuf::from(home).join(".local/share"))
-            })
-    }?;
+    let home = conversation_root.join(".core-data");
     let cwd = cwd.canonicalize().ok()?;
     let digest = ring::digest::digest(&ring::digest::SHA256, cwd.as_os_str().as_encoded_bytes());
     let name: String = digest
@@ -1347,6 +1365,54 @@ pub(crate) fn chat_memory_file(conversation_root: &Path, cwd: &Path) -> Option<P
             .join(format!("{name}.json")),
     )
 }
+
+#[cfg(target_os = "linux")]
+fn legacy_shared_chat_memory_file(cwd: &Path) -> Option<PathBuf> {
+    let home = std::env::var_os("XDG_DATA_HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|home| !home.is_empty())
+                .map(|home| PathBuf::from(home).join(".local/share"))
+        })?;
+    let cwd = cwd.canonicalize().ok()?;
+    let digest = ring::digest::digest(&ring::digest::SHA256, cwd.as_os_str().as_encoded_bytes());
+    let name: String = digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Some(
+        home.join("glass-core/neuralnets")
+            .join(format!("{name}.json")),
+    )
+}
+
+/// Carry memories written before Linux chats received scoped Core data homes
+/// into the chat-private location exactly once. Existing scoped memory wins.
+#[cfg(target_os = "linux")]
+fn migrate_shared_chat_memory(conversation_root: &Path, cwd: &Path) {
+    let (Some(scoped), Some(legacy)) = (
+        chat_memory_file(conversation_root, cwd),
+        legacy_shared_chat_memory_file(cwd),
+    ) else {
+        return;
+    };
+    if scoped.exists() || !legacy.is_file() {
+        return;
+    }
+    let copied = scoped
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::copy(&legacy, &scoped).map(drop));
+    if let Err(error) = copied {
+        tracing::warn!(%error, "could not migrate this chat's saved memories");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn migrate_shared_chat_memory(_: &Path, _: &Path) {}
 
 /// Keep the chat's memories as they were before the turn at `checkpoint`, so
 /// a rewind or fork to that point does not bring back what later turns saved.
@@ -1402,13 +1468,19 @@ fn restore_file_at(file: &Path, dir: &Path, checkpoint: impl std::fmt::Display) 
         .is_ok()
 }
 
-/// Marble turns default to provider-supported low/no reasoning. A positive
-/// card budget is explicit operator intent and is preserved exactly.
+/// Marble turns keep fast reasoning available. Adaptive Core scheduling skips
+/// it on clean tool-result rounds, while this bounded budget caps the rounds
+/// that do deliberate planning or recovery.
+const DEFAULT_REASONING_BUDGET: u32 = 1_024;
+const MAX_REASONING_BUDGET: u32 = 2_048;
+
 fn marble_reasoning_budget(configured: Option<u32>) -> Option<u32> {
-    Some(match configured {
-        Some(budget) if budget > 0 => budget,
-        _ => 0,
-    })
+    Some(
+        configured
+            .filter(|budget| *budget > 0)
+            .unwrap_or(DEFAULT_REASONING_BUDGET)
+            .min(MAX_REASONING_BUDGET),
+    )
 }
 
 impl Conversation {
@@ -1539,6 +1611,7 @@ impl Conversation {
             restarts: 0,
             instructions: None,
             instructions_fn: None,
+            scoped_runtimes: HashMap::new(),
             outstanding: Vec::new(),
             buffered: VecDeque::new(),
             engine_id: {
@@ -1615,6 +1688,36 @@ impl Conversation {
         self
     }
 
+    /// Refresh lane-owned settings on a cached scoped runtime before reusing it.
+    fn refresh_scoped_runtime(
+        &mut self,
+        parent: &Self,
+        cwd: &Path,
+        zone: Option<&str>,
+    ) -> Result<(), MarbleError> {
+        self.router = parent.router.in_workspace(cwd)?;
+        self.host = parent.host;
+        self.approvals = parent.approvals.clone();
+        self.events = parent.events.clone();
+        self.model = parent.model.clone();
+        self.card_model.clone_from(&parent.card_model);
+        self.max_tokens = parent.max_tokens;
+        self.reasoning_budget = parent.reasoning_budget;
+        self.image_input = parent.image_input;
+        self.speaker.clone_from(&parent.speaker);
+        self.knowledge_owner.clone_from(&parent.knowledge_owner);
+        self.agent_tools.clone_from(&parent.agent_tools);
+        self.autonomy.clone_from(&parent.autonomy);
+        self.roster.clone_from(&parent.roster);
+        self.is_lead = parent.is_lead;
+        self.read_only_posture = parent.read_only_posture;
+        self.approval_timeout = parent.approval_timeout;
+        self.instructions = parent.instructions.clone();
+        self.instructions_fn = parent.instructions_fn.clone();
+        self.device_time_zone = zone.map(str::to_owned);
+        Ok(())
+    }
+
     pub(crate) fn scoped_runtime(
         &mut self,
         id: &str,
@@ -1661,6 +1764,19 @@ impl Conversation {
         let cwd = cwd.canonicalize().map_err(MarbleError::Io)?;
         std::fs::create_dir_all(&root).map_err(MarbleError::Io)?;
         let root = root.canonicalize().map_err(MarbleError::Io)?;
+        migrate_shared_chat_memory(&root, &cwd);
+        if let Some(mut cached) = self.scoped_runtimes.remove(id)
+            && !cached.transport_failed
+            && !cached.stopped
+            && !cached.stale_runtime
+        {
+            cached.refresh_scoped_runtime(self, &cwd, zone)?;
+            cached.product = self.product.clone();
+            cached.store = self.store.clone();
+            cached.shutdown_requested = Arc::clone(&self.shutdown_requested);
+            cached.steering = self.steering.take();
+            return Ok(Some(cached));
+        }
         #[cfg(target_os = "macos")]
         let factory: RuntimeFactory = {
             std::fs::create_dir_all(root.join(".tmp")).map_err(MarbleError::Io)?;
@@ -1679,6 +1795,29 @@ impl Conversation {
                     Ok(_) => connect_core_auth_broker(&engine, &mut command, &host_cwd)?,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error),
+                }
+                Ok(command)
+            })
+        };
+        #[cfg(target_os = "linux")]
+        let factory: RuntimeFactory = {
+            std::fs::create_dir_all(root.join(".tmp")).map_err(MarbleError::Io)?;
+            let factory = factory.clone();
+            let root = root.clone();
+            let host_cwd = self.cwd.clone();
+            let source = core_config_source(&factory().map_err(MarbleError::Io)?, &host_cwd);
+            let config = scoped_core_config(&source, &root).map_err(MarbleError::Io)?;
+            std::sync::Arc::new(move || {
+                let mut command = factory()?;
+                let ScopedCoreConfig(path) = &config;
+                command.env("XDG_CONFIG_HOME", path);
+                command.env("XDG_DATA_HOME", root.join(".core-data"));
+                command.env("XDG_CACHE_HOME", root.join(".browser-cache"));
+                command.env("GLASS_CACHE_HOME", root.join(".browser-cache"));
+                command.env("GLASS_CONFIG_HOME", root.join(".browser-config"));
+                command.env("PYTHONPYCACHEPREFIX", root.join(".tmp").join("pycache"));
+                for key in ["TMPDIR", "TMP", "TEMP"] {
+                    command.env(key, root.join(".tmp"));
                 }
                 Ok(command)
             })
@@ -1709,11 +1848,11 @@ impl Conversation {
         scoped.is_lead = self.is_lead;
         scoped.read_only_posture = self.read_only_posture;
         scoped.steering = self.steering.take();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             scoped.respawn = Some(factory);
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             scoped.respawn = self.respawn.clone();
         }
@@ -1728,9 +1867,77 @@ impl Conversation {
         self.store.is_some() && self.respawn.is_some() && self.product.is_some()
     }
 
-    pub(crate) fn close_scoped_runtime(&mut self, mut scoped: Self) {
+    pub(crate) fn close_scoped_runtime(&mut self, mut scoped: Self, id: &str) {
         scoped.clear_runtime_failure();
         self.steering = scoped.steering.take();
+        if scoped.transport_failed || scoped.stopped || scoped.stale_runtime {
+            return;
+        }
+        let engine_id = scoped.product.as_ref().and_then(|product| {
+            product
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .conversations
+                .iter()
+                .find(|record| record.id == id)
+                .map(|record| record.engine_conversation_id.clone())
+        });
+        let keep = engine_id.as_deref().is_some_and(|engine| {
+            !engine.is_empty() && scoped.watched_jobs_active(engine).unwrap_or(false)
+        });
+        if keep {
+            self.scoped_runtimes.insert(id.to_string(), scoped);
+        }
+    }
+
+    /// Ask this scoped runtime whether its conversation still owns running or
+    /// unwatched background jobs. Frames unrelated to the query stay buffered
+    /// for the next turn instead of being swallowed here.
+    fn watched_jobs_active(&mut self, engine_conversation_id: &str) -> Result<bool, MarbleError> {
+        let request = self.client.request(
+            "durable/jobs",
+            value!({"conversationId": engine_conversation_id}),
+        );
+        let expected = self.issue(request)?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            // Scan the whole buffer instead of popping one frame at a time:
+            // re-queuing a frame already seen makes the next receive return
+            // instantly, so the deadline below would never be reached and the
+            // query would spin hot on the same frames forever.
+            if let Some(position) = self.buffered.iter().position(|incoming| {
+                matches!(incoming, Incoming::Response { id, .. } if id.as_str() == Some(expected.as_str()))
+            }) {
+                let incoming = self
+                    .buffered
+                    .remove(position)
+                    .expect("the positioned frame exists");
+                let Incoming::Response { result, .. } = incoming else {
+                    unreachable!()
+                };
+                let result = result.map_err(|error| {
+                    MarbleError::Protocol(format!(
+                        "runtime error {}: {}",
+                        error.code, error.message
+                    ))
+                })?;
+                return Ok(
+                    result["active"].as_bool() == Some(true) || result["watches"].as_bool() == Some(true),
+                );
+            }
+            if Instant::now() >= deadline {
+                return Err(MarbleError::Protocol(
+                    "timed out waiting for durable job status".into(),
+                ));
+            }
+            if let Some(incoming) = self
+                .client
+                .recv_typed_timeout(PUMP_INTERVAL)
+                .map_err(MarbleError::Io)?
+            {
+                self.buffered.push_back(incoming);
+            }
+        }
     }
 
     pub(crate) fn cwd(&self) -> &Path {
@@ -1843,6 +2050,13 @@ impl Conversation {
         options.image_input = Some(self.image_input);
         options.max_tokens = self.max_tokens;
         options.reasoning_budget = marble_reasoning_budget(self.reasoning_budget);
+        options.adaptive_reasoning = Some(true);
+        if let Some(store) = self.store.as_ref()
+            && let Some(extension) =
+                crate::connectors::connector_extension(store, &self.knowledge_owner)
+        {
+            options.extensions = vec![extension];
+        }
         options
     }
 
@@ -2395,9 +2609,12 @@ impl Conversation {
                     .iter()
                     .rev()
                     .find(|t| {
+                        // Turns in one conversation are serialized through their
+                        // lane, so a row still running here can only be this
+                        // very submission: the fork decision looks at the latest
+                        // settled turn before it.
                         t.conversation_id == conversation_id
-                            && t.status != "queued"
-                            && !t.id.starts_with("queued-")
+                            && !matches!(t.status.as_str(), "queued" | "running")
                     })
                     .is_some_and(|t| t.id == record.retry_task_id)
             });
@@ -2427,6 +2644,9 @@ impl Conversation {
         let mut agent = value!({"toolMode":options.tool_mode, "tools":options.tools});
         if let Some(reasoning) = options.reasoning_budget {
             agent["reasoningBudget"] = value!(reasoning);
+        }
+        if let Some(adaptive) = options.adaptive_reasoning {
+            agent["adaptiveReasoning"] = value!(adaptive);
         }
         if let Some(native) = &options.native_tools {
             agent["nativeTools"] = value!(native);
@@ -2760,13 +2980,38 @@ impl Conversation {
             .map_err(MarbleError::Io)
     }
 
-    pub(crate) fn check_idle_transport(&mut self, state: &Mutex<ProductState>) {
+    /// Record host-relevant asynchronous runtime events without consuming the
+    /// frame. Job completion is a lane-resume signal first and a transcript
+    /// event second; buffering alone would lose it when no turn is active.
+    fn observe_incoming(&self, incoming: &Incoming) {
+        let Incoming::Event(event) = incoming else {
+            return;
+        };
+        if event.kind != "job_completion" {
+            return;
+        }
+        let engine = event.data["conversationId"].as_str().unwrap_or_default();
+        let prompt = event.data["prompt"].as_str().unwrap_or_default();
+        if let Some(product) = &self.product
+            && product
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .note_job_completion(engine, prompt)
+        {
+            tracing::info!(engine, "watched background process completed");
+        }
+    }
+
+    fn poll_idle_transport(&mut self, state: &Mutex<ProductState>) {
         if self.stopped || self.transport_failed || self.buffered.len() >= MAX_OUTSTANDING_RESPONSES
         {
             return;
         }
         match self.client.recv_typed_timeout(Duration::ZERO) {
-            Ok(Some(incoming)) => self.buffered.push_back(incoming),
+            Ok(Some(incoming)) => {
+                self.observe_incoming(&incoming);
+                self.buffered.push_back(incoming);
+            }
             Ok(None) => {}
             Err(error) => {
                 let error = self.transport_error(MarbleError::Io(error));
@@ -2781,6 +3026,24 @@ impl Conversation {
                     value!({"error": error.to_string(), "revision": guard.revision}),
                 );
             }
+        }
+    }
+
+    pub(crate) fn check_idle_transport(&mut self, state: &Mutex<ProductState>) {
+        self.poll_idle_transport(state);
+        // A watched process is owned by its chat. Once the chat is deleted the
+        // cached runtime must leave with it; otherwise a lane keeps a Core child
+        // (and potentially the watched process) alive for the rest of the host.
+        let existing: HashSet<String> = state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .conversations
+            .iter()
+            .map(|record| record.id.clone())
+            .collect();
+        self.scoped_runtimes.retain(|id, _| existing.contains(id));
+        for scoped in self.scoped_runtimes.values_mut() {
+            scoped.poll_idle_transport(state);
         }
     }
 
@@ -2841,6 +3104,18 @@ impl Conversation {
                     "host shutdown interrupted the turn".into(),
                 ));
             }
+            // The deadline is checked every iteration, not only when the
+            // receive comes back empty: an engine streaming frames without
+            // ever answering would otherwise starve the wait forever.
+            if (budget.is_none() || cancelled) && Instant::now() >= deadline {
+                self.publish(
+                    "error",
+                    value!({"message": format!("timed out waiting for runtime response {expected}")}),
+                );
+                return Err(MarbleError::Protocol(format!(
+                    "timed out waiting for runtime response {expected}"
+                )));
+            }
             let now = Instant::now();
             if let (Some(budget), Some(token)) = (budget.as_deref_mut(), cancel) {
                 if let Some((_, grace)) = budget.stop {
@@ -2892,17 +3167,9 @@ impl Conversation {
                 Err(error) => return Err(self.transport_error(error)),
             };
             let Some(incoming) = incoming else {
-                if (budget.is_none() || cancelled) && Instant::now() >= deadline {
-                    self.publish(
-                        "error",
-                        value!({"message": format!("timed out waiting for runtime response {expected}")}),
-                    );
-                    return Err(MarbleError::Protocol(format!(
-                        "timed out waiting for runtime response {expected}"
-                    )));
-                }
                 continue;
             };
+            self.observe_incoming(&incoming);
             match incoming {
                 Incoming::Response { id, result } => {
                     if id.as_str() == Some(expected) {
@@ -3485,6 +3752,34 @@ impl Conversation {
             crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
         ) {
             path = desktop_app.clone().unwrap_or_default();
+        }
+        if call.name.starts_with("glass.routine.") {
+            path = self.knowledge_owner.clone();
+        }
+        if call.name == crate::tools::CONNECTOR_CALL {
+            let wanted = call.arguments["connector"]
+                .as_str()
+                .unwrap_or_default()
+                .trim();
+            let tool = call.arguments["tool"].as_str().unwrap_or_default().trim();
+            let resolved = self.product.as_ref().and_then(|product| {
+                let state = product.lock().unwrap_or_else(|error| error.into_inner());
+                let connector = state.connectors.iter().find(|connector| {
+                    connector.marble_id == self.knowledge_owner
+                        && (connector.id == wanted || connector.name.eq_ignore_ascii_case(wanted))
+                })?;
+                let description = connector
+                    .tools
+                    .iter()
+                    .find(|item| item.name == tool)
+                    .map(|item| item.description.clone())
+                    .unwrap_or_default();
+                let scope = crate::connectors::required_connector_scope(tool, &description);
+                Some(format!("{}:{scope}", connector.id))
+            });
+            if let Some(resolved) = resolved {
+                path = resolved;
+            }
         }
         if call.name == crate::desktop::DESKTOP_LAUNCH_APP {
             let action = call.arguments["action"].as_str().unwrap_or("launch");
@@ -4935,9 +5230,10 @@ mod tests {
 
     #[test]
     fn marble_reasoning_defaults_off_and_positive_card_budget_wins() {
-        assert_eq!(marble_reasoning_budget(None), Some(0));
-        assert_eq!(marble_reasoning_budget(Some(0)), Some(0));
+        assert_eq!(marble_reasoning_budget(None), Some(1_024));
+        assert_eq!(marble_reasoning_budget(Some(0)), Some(1_024));
         assert_eq!(marble_reasoning_budget(Some(2_048)), Some(2_048));
+        assert_eq!(marble_reasoning_budget(Some(8_192)), Some(2_048));
     }
 
     #[test]
@@ -5228,6 +5524,7 @@ mod tests {
             buffered: VecDeque::new(),
             instructions: None,
             instructions_fn: None,
+            scoped_runtimes: HashMap::new(),
         }
     }
 
@@ -5629,6 +5926,7 @@ for line in sys.stdin:
             buffered: VecDeque::new(),
             instructions: None,
             instructions_fn: None,
+            scoped_runtimes: HashMap::new(),
         };
         let resolver_approvals = approvals.clone();
         let resolver = std::thread::spawn(move || {

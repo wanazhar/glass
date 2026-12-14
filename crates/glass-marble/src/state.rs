@@ -79,6 +79,20 @@ pub(crate) fn settled(status: &str) -> bool {
     matches!(status, "completed" | "cancelled" | "failed" | "interrupted")
 }
 
+/// A watched process completion reported by one scoped Core runtime. These
+/// are memory-only because the watched child belongs to that live runtime; a
+/// host restart starts a new runtime rather than resuming the process watch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobCompletionNotice {
+    pub id: String,
+    pub conversation_id: String,
+    pub engine_conversation_id: String,
+    pub prompt: String,
+    pub marble_id: Option<String>,
+    pub created_at: u64,
+    pub claimed: bool,
+}
+
 /// One durable conversation the local product knows about.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -688,6 +702,11 @@ pub struct ProductState {
     #[serde(skip)]
     pub reply_attachments:
         std::collections::BTreeMap<String, Vec<crate::attachments::AttachmentRecord>>,
+    /// Live process completions reported by scoped runtimes and waiting for
+    /// their owning lane to resume the chat. Never persisted: the watched
+    /// process belongs to the live runtime process.
+    #[serde(skip)]
+    pub job_completions: Vec<JobCompletionNotice>,
     /// Lessons each Marble learned about its tools, by Marble id.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub tool_tips: std::collections::BTreeMap<String, Vec<ToolTip>>,
@@ -731,6 +750,12 @@ pub struct ProductState {
     /// Saved prompts on a schedule.
     #[serde(default)]
     pub routines: RoutineState,
+    /// Credential metadata only; secret bytes stay in the encrypted host vault.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credentials: Vec<crate::connectors::CredentialMetadata>,
+    /// Per-Marble MCP connector metadata, grants, and cached tool inventory.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connectors: Vec<crate::connectors::Connector>,
     /// Webhook and APNs delivery settings.
     #[serde(default)]
     pub notifications: NotificationSettings,
@@ -1041,6 +1066,91 @@ impl ProductState {
     }
 
     /// Find or create the conversation record for `id`.
+    /// Force every chat owned by one Marble to open a fresh engine session on
+    /// its next turn. Transcript rows and checkpoints stay visible, but the
+    /// old runtime identity cannot keep serving stale model or persona state.
+    pub fn restart_marble_sessions(&mut self, marble_id: &str) -> usize {
+        let mut restarted = 0;
+        for record in &mut self.conversations {
+            let owned = if marble_id == "marble" {
+                record.marble_id.as_deref().unwrap_or("marble") == "marble"
+            } else {
+                record.marble_id.as_deref() == Some(marble_id)
+            };
+            if owned && !record.engine_conversation_id.is_empty() {
+                record.engine_conversation_id.clear();
+                record.needs_engine_session = true;
+                record.retry_task_id.clear();
+                record.checkpoints.clear();
+                record.checkpoint_engines.clear();
+                restarted += 1;
+            }
+        }
+        if restarted > 0 {
+            self.bump();
+        }
+        restarted
+    }
+
+    /// Remember one runtime-reported process completion for its owning lane.
+    pub fn note_job_completion(&mut self, engine_conversation_id: &str, prompt: &str) -> bool {
+        let prompt = prompt.trim();
+        if engine_conversation_id.trim().is_empty() || prompt.is_empty() {
+            return false;
+        }
+        let Some(record) = self.conversations.iter().find(|record| {
+            record.engine_conversation_id == engine_conversation_id
+                || record.id == engine_conversation_id
+        }) else {
+            return false;
+        };
+        let conversation_id = record.id.clone();
+        let marble_id = record.marble_id.clone();
+        let digest = ring::digest::digest(
+            &ring::digest::SHA256,
+            format!("{engine_conversation_id}\0{prompt}").as_bytes(),
+        );
+        let id = digest.as_ref()[..8]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let id = format!("job-completion-{id}");
+        if self.job_completions.iter().any(|notice| notice.id == id) {
+            return false;
+        }
+        self.job_completions.push(JobCompletionNotice {
+            id,
+            conversation_id,
+            engine_conversation_id: engine_conversation_id.to_string(),
+            prompt: prompt.to_string(),
+            marble_id,
+            created_at: now_millis(),
+            claimed: false,
+        });
+        if self.job_completions.len() > 32 {
+            let remove = self.job_completions.len() - 32;
+            self.job_completions.drain(..remove);
+        }
+        self.bump();
+        true
+    }
+
+    /// Claim the oldest completion whose conversation belongs to this lane.
+    pub fn take_job_completion(&mut self, lane: u8) -> Option<JobCompletionNotice> {
+        let index = self.job_completions.iter().position(|notice| {
+            !notice.claimed
+                && self
+                    .conversations
+                    .iter()
+                    .find(|record| record.id == notice.conversation_id)
+                    .is_some_and(|record| record.lane == lane)
+        })?;
+        self.job_completions[index].claimed = true;
+        let notice = self.job_completions.remove(index);
+        self.bump();
+        Some(notice)
+    }
+
     pub fn conversation_mut(&mut self, id: &str) -> &mut ConversationRecord {
         if let Some(index) = self
             .conversations

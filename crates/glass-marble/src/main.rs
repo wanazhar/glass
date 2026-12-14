@@ -306,6 +306,7 @@ fn one_shot(cli: &Cli, cwd: &Path, data_dir: &Path, message: &str) -> Result<(),
         device_time_zone: None,
         conversation_id: cli.conversation.clone(),
         request_id: glass_marble::next_request_id(),
+        task_id: None,
         input: to_turn_input(&InboundMessage::new(message)),
     };
     let reply = run_turn(&turn, &mut conversation, TurnOptions::default());
@@ -394,18 +395,37 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     );
     tracing::info!(lock = %lock.path().display(), pid = lock.pid(), "holding the data directory");
     let store = Arc::new(StateStore::in_data_dir(data_dir));
+    // Credential bytes and their broker are host process state. The broker is
+    // installed before any engine lane starts so connector-capable sessions are
+    // configured with fresh scoped tickets after every restart.
+    let vault = std::sync::Arc::new(
+        glass_marble::vault::Vault::open(&data_dir.join("vault"))
+            .map_err(glass_marble::MarbleError::Protocol)?,
+    );
+    let broker = std::sync::Arc::new(
+        glass_marble::vault::VaultBroker::start(std::sync::Arc::clone(&vault))
+            .map_err(glass_marble::MarbleError::Protocol)?,
+    );
+    store.install_connector_broker(broker);
+    glass_marble::connectors::ensure_bridge(&store).map_err(glass_marble::MarbleError::Protocol)?;
     // An unreadable document is refused here, not replaced: load() restores the
     // newest backup when it can, and otherwise leaves the file for the operator.
     let mut loaded = store.load()?;
+    glass_marble::connectors::refresh_all_connector_configs(&store, &loaded)
+        .map_err(glass_marble::MarbleError::Protocol)?;
     let recently_deleted = loaded.memory.recently_deleted.len();
     loaded
         .memory
         .expire_deleted(glass_marble::worker::now_millis());
     let expired_chats = loaded.expire_deleted_chats(glass_marble::worker::now_millis());
     let template_changed = loaded.prism.install_template();
+    let builtin_skills_changed =
+        glass_marble::skills::ensure_builtin_skills(&mut loaded.memory, &store)
+            .map_err(glass_marble::MarbleError::Protocol)?;
     let memory_changed = loaded.memory.recently_deleted.len() != recently_deleted;
     let retired_tips = loaded.retire_session_management_tool_tips();
-    if template_changed || expired_chats || memory_changed || retired_tips {
+    if template_changed || expired_chats || memory_changed || retired_tips || builtin_skills_changed
+    {
         loaded.bump();
         store.save(&loaded)?;
     }

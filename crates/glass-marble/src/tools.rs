@@ -44,6 +44,22 @@ pub const REPLY_ATTACH: &str = "glass.reply.attach";
 pub const CHART_CREATE: &str = "glass.chart.create";
 /// Capture the host's screen as an image attached to the reply.
 pub const SCREEN_CAPTURE: &str = "glass.screen.capture";
+/// Create one agent-owned routine.
+pub const ROUTINE_CREATE: &str = "glass.routine.create";
+/// List this Marble's routines.
+pub const ROUTINE_LIST: &str = "glass.routine.list";
+/// Update one agent-owned routine.
+pub const ROUTINE_UPDATE: &str = "glass.routine.update";
+/// Delete one agent-owned routine.
+pub const ROUTINE_DELETE: &str = "glass.routine.delete";
+/// Save a reusable skill and its bounded files.
+pub const SKILL_SAVE: &str = "glass.skill.save";
+/// Run a saved skill's executable entrypoint in the sandboxed workspace.
+pub const SKILL_RUN: &str = "glass.skill.run";
+/// List this Marble's configured connectors and their cached tool inventory.
+pub const CONNECTOR_LIST: &str = "glass.connector.list";
+/// Call one tool on a connector this Marble is explicitly granted to use.
+pub const CONNECTOR_CALL: &str = "glass.connector.call";
 
 /// Tools the Marble host answers itself; none of them touches the workspace
 /// beyond its own reply artifacts, so they need no approval card.
@@ -58,6 +74,14 @@ pub const MARBLE_TOOLS: &[&str] = &[
     REPLY_ATTACH,
     CHART_CREATE,
     SCREEN_CAPTURE,
+    ROUTINE_CREATE,
+    ROUTINE_LIST,
+    ROUTINE_UPDATE,
+    ROUTINE_DELETE,
+    SKILL_SAVE,
+    SKILL_RUN,
+    CONNECTOR_LIST,
+    CONNECTOR_CALL,
     crate::desktop::DESKTOP_STATUS,
     crate::desktop::DESKTOP_SCREENSHOT,
     crate::desktop::DESKTOP_OBSERVE,
@@ -242,6 +266,12 @@ pub fn is_write_tool(name: &str) -> bool {
             crate::desktop::DESKTOP_ACT
                 | crate::desktop::DESKTOP_INPUT
                 | crate::desktop::DESKTOP_LAUNCH_APP
+                | ROUTINE_CREATE
+                | ROUTINE_UPDATE
+                | ROUTINE_DELETE
+                | SKILL_SAVE
+                | SKILL_RUN
+                | CONNECTOR_CALL
         )
 }
 
@@ -734,6 +764,160 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
                     "plan": {"type": "string", "description": "One line on how you will combine the replies."}
                 },
                 "required": ["tasks"],
+                "additionalProperties": false
+            }),
+        },
+
+        ToolDefinition {
+            name: ROUTINE_CREATE.into(),
+            description: "Create an agent-owned routine that runs on a schedule in this Marble's                  lane. Use interval, five-field cron, or a bounded one-off schedule. Delivery                  mode on_result stays silent unless the run has something substantive to report."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "maxLength": 80},
+                    "prompt": {"type": "string", "maxLength": 4000},
+                    "schedule": {
+                        "oneOf": [
+                            {"type": "string", "description": "Legacy every:<n>m|h|d, daily:HH:MM, or cron:<five fields>."},
+                            {"type": "object", "description": "Tagged schedule: interval, cron, or once."}
+                        ]
+                    },
+                    "delivery": {
+                        "type": "object",
+                        "properties": {
+                            "mode": {"type": "string", "enum": ["always", "on_result"]},
+                            "messageWhenNoResult": {"type": "boolean"}
+                        },
+                        "additionalProperties": false
+                    },
+                    "conversationId": {"type": "string"},
+                    "catchUp": {"type": "boolean"},
+                    "triggers": {"type": "array", "items": {"type": "string"}}
+                },
+                "required": ["title", "prompt", "schedule"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: ROUTINE_LIST.into(),
+            description: "List routines owned by this Marble, including schedule, next run,                  delivery mode, and last status."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {"includeDisabled": {"type": "boolean"}},
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: ROUTINE_UPDATE.into(),
+            description: "Update one routine owned by this Marble. Supply only the fields to change;                  changing a schedule recomputes its next run."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "title": {"type": "string", "maxLength": 80},
+                    "prompt": {"type": "string", "maxLength": 4000},
+                    "schedule": {
+                        "oneOf": [
+                            {"type": "string"},
+                            {"type": "object"}
+                        ]
+                    },
+                    "delivery": {
+                        "type": "object",
+                        "properties": {
+                            "mode": {"type": "string", "enum": ["always", "on_result"]},
+                            "messageWhenNoResult": {"type": "boolean"}
+                        },
+                        "additionalProperties": false
+                    },
+                    "conversationId": {"type": ["string", "null"]},
+                    "enabled": {"type": "boolean"},
+                    "catchUp": {"type": "boolean"},
+                    "triggers": {"type": "array", "items": {"type": "string"}}
+                },
+                "required": ["id"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: ROUTINE_DELETE.into(),
+            description: "Delete one routine owned by this Marble. Queued or running work already admitted is cancelled or settles as failed."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {"id": {"type": "string"}},
+                "required": ["id"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: SKILL_SAVE.into(),
+            description: "Save a reusable skill with optional scripts or files. Files are stored                  as bounded workspace data, never credentials. Use exactly one executable entrypoint                  when the skill is meant to be run."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "maxLength": 80},
+                    "whenToUse": {"type": "string", "maxLength": 500},
+                    "steps": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"type": "string", "maxLength": 500}},
+                    "files": {
+                        "type": "array",
+                        "maxItems": 16,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": {"type": "string", "description": "Relative path such as run.sh."},
+                                "contentBase64": {"type": "string"},
+                                "executable": {"type": "boolean"}
+                            },
+                            "required": ["path", "contentBase64"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["name", "whenToUse", "steps"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: SKILL_RUN.into(),
+            description: "Run one saved skill's executable entrypoint in the sandboxed workspace                  and return its bounded output. Input is passed as the first argument and                  MARBLE_SKILL_INPUT."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "description": "Skill id, or its exact name when unique."},
+                    "input": {"type": "string", "maxLength": 16000}
+                },
+                "required": ["id"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: CONNECTOR_LIST.into(),
+            description: "List this Marble's configured connectors, connection state, granted scopes, and cached tool inventory. Connector metadata never includes credential values."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: CONNECTOR_CALL.into(),
+            description: "Call one tool on a configured MCP connector. Use glass.connector.list first to inspect exact tool names and input schemas. Unknown or ungranted connectors fail closed."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "connector": {"type": "string", "maxLength": 200, "description": "Connector id or exact name."},
+                    "tool": {"type": "string", "maxLength": 200, "description": "The connector's tool name, without the mcp__ prefix."},
+                    "arguments": {"type": "object", "description": "JSON arguments matching that tool's input schema."}
+                },
+                "required": ["connector", "tool"],
                 "additionalProperties": false
             }),
         },

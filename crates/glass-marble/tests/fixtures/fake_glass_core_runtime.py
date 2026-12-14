@@ -106,6 +106,8 @@ def task_id_for(conversation, request):
     return task
 
 
+JOB_COMPLETION_SENT = {"done": False}
+
 SUBMISSIONS_FILE = "fixture-submissions.json"
 
 
@@ -345,7 +347,7 @@ def run_turn(identifier, task, text, conversation, request):
             call = "date-" + str(index)
             event(turn, "tool_start", {"callId": call, "name": "bash", "title": "date -u -Iseconds"})
             result = subprocess.run(["date", "-u", "-Iseconds"], capture_output=True, text=True, check=True)
-            executions.append({"task": task, "callId": call, "output": result.stdout.strip()})
+            executions.append({"task": task, "conversation": INPUT_TEXT.get("conversation"), "callId": call, "output": result.stdout.strip()})
             event(turn, "tool_end", {"callId": call, "text": result.stdout, "isError": False})
         with open(os.path.join(STORAGE_DIR, "fixture-date-executions.jsonl"), "a", encoding="utf-8") as handle:
             for execution in executions:
@@ -393,6 +395,21 @@ def run_turn(identifier, task, text, conversation, request):
                 handle.write("failed")
             send({"jsonrpc": "2.0", "id": identifier, "error": {"code": -32000, "message": "connection reset"}})
             return
+    # A routine prompt ending in the quiet trigger settles with exactly the
+    # no-result sentinel, so delivery-mode tests exercise the real worker path;
+    # the loud trigger answers with a substantive result instead.
+    if last_line.endswith("fixture-routine-quiet"):
+        event(turn, "text", {"text": "MARBLE_ROUTINE_NO_RESULT"})
+        event(turn, "usage", {"input": 1, "output": 1})
+        event(turn, "settled", {"reason": "completed"})
+        reply(identifier, {"sessionId": SESSION_ID, "settled": True})
+        return
+    if last_line.endswith("fixture-routine-result"):
+        event(turn, "text", {"text": "The watched deploy finished green."})
+        event(turn, "usage", {"input": 1, "output": 1})
+        event(turn, "settled", {"reason": "completed"})
+        reply(identifier, {"sessionId": SESSION_ID, "settled": True})
+        return
     chunks = argument("--text-chunks")
     for chunk in json.loads(chunks) if chunks else ["handled " + str(text).strip()]:
         event(turn, "text", {"text": chunk})
@@ -401,6 +418,18 @@ def run_turn(identifier, task, text, conversation, request):
     event(turn, "usage", {"input": 1, "output": 1})
     event(turn, "settled", {"reason": "completed"})
     reply(identifier, {"sessionId": SESSION_ID, "settled": True})
+    if "--emit-job-completion" in sys.argv and not JOB_COMPLETION_SENT["done"] \
+            and "background job" not in str(text):
+        JOB_COMPLETION_SENT["done"] = True
+        event(
+            None,
+            "job_completion",
+            {
+                "conversationId": conversation,
+                "jobs": [{"jobId": "fixture-job-1", "exitCode": 0}],
+                "prompt": "The background job you were watching finished; report its result.",
+            },
+        )
 
 
 def attempt_tool(turn, task, tool_name, tool_args):
@@ -568,6 +597,10 @@ def main():
             if "--stale-pending" in sys.argv and not STALE_TASK.get("aborted"):
                 items.append({"type": "task", "value": {"id": "stale-generation", "kind": "gc.generation", "status": "pending", "owner": None}})
             reply(identifier, {"sequence": HISTORY["sequence"], "items": items, "hasMore": False})
+        elif method == "durable/jobs":
+            # The fixture's watched jobs finish inline with their turn reply,
+            # so nothing is still running when the host asks.
+            reply(identifier, {"active": False, "watches": False})
         elif method == "durable/fork":
             HISTORY["sequence"] += 1
             conversation_id = ID_PREFIX + "fork-" + str(HISTORY["sequence"])

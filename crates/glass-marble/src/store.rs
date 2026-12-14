@@ -128,14 +128,54 @@ pub fn write_durably(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// Revisioned product state document.
-#[derive(Debug, Clone)]
 pub struct StateStore {
     path: PathBuf,
+    connector_broker: std::sync::RwLock<Option<std::sync::Arc<crate::vault::VaultBroker>>>,
+}
+
+impl std::fmt::Debug for StateStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StateStore")
+            .field("path", &self.path)
+            .field("connector_broker", &self.connector_broker().is_some())
+            .finish()
+    }
+}
+
+impl Clone for StateStore {
+    fn clone(&self) -> Self {
+        let store = Self::new(self.path.clone());
+        if let Some(broker) = self.connector_broker() {
+            store.install_connector_broker(broker);
+        }
+        store
+    }
 }
 
 impl StateStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            connector_broker: std::sync::RwLock::new(None),
+        }
+    }
+
+    /// Install this host's scoped credential ticket broker. Keeping it beside
+    /// the store avoids a process-global broker in tests and prevents one
+    /// data directory's connector configuration from authorizing another's.
+    pub fn install_connector_broker(&self, broker: std::sync::Arc<crate::vault::VaultBroker>) {
+        *self
+            .connector_broker
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = Some(broker);
+    }
+
+    pub(crate) fn connector_broker(&self) -> Option<std::sync::Arc<crate::vault::VaultBroker>> {
+        self.connector_broker
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
     }
 
     /// Store the document inside `data_dir`.

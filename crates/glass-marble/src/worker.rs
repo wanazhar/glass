@@ -42,6 +42,9 @@ pub struct TurnRequest {
     pub text: String,
     pub request_id: String,
     pub cancel: Arc<AtomicBool>,
+    /// Marble identity and tool card this turn runs as. Empty means the host
+    /// default Marble.
+    pub marble_id: Option<String>,
     /// Set when a routine, not a person, admitted this turn.
     pub routine_id: Option<String>,
     /// Set when this firing's run was already counted while admission held it.
@@ -284,10 +287,10 @@ impl TurnSender {
             let before = state.human.len() + state.routine.len();
             state
                 .human
-                .retain(|command| format!("queued-{}", command.request.request_id) != task_id);
+                .retain(|command| command.request.host_task_id() != task_id);
             state
                 .routine
-                .retain(|command| format!("queued-{}", command.request.request_id) != task_id);
+                .retain(|command| command.request.host_task_id() != task_id);
             before - state.human.len() - state.routine.len()
         }
         remove(&self.inbox, task_id);
@@ -540,7 +543,7 @@ pub fn spawn_turn_pool(
             while let Some(mut command) = inbox.recv() {
                 {
                     let mut state = lock(&wiring.state);
-                    if state.everyone_pending.contains_key(&format!("queued-{}", command.request.request_id)) {
+                    if state.everyone_pending.contains_key(&command.request.host_task_id()) {
                         let id = crate::everyone::session_id(
                             crate::everyone::DEFAULT_SPEAKER,
                             command.request.thread_id.as_deref(),
@@ -759,7 +762,7 @@ fn undelivered(
     error: MarbleError,
 ) {
     let TurnCommand { request, accepted } = command;
-    let queued_id = format!("queued-{}", request.request_id);
+    let queued_id = request.host_task_id();
     let conversation_id = request
         .conversation_id
         .clone()
@@ -821,6 +824,25 @@ fn drain(
                 break;
             }
             conversation.check_idle_transport(&parts.state);
+            let completion = lock(&parts.state).take_job_completion(lane);
+            if let Some(completion) = completion {
+                let mut request =
+                    TurnRequest::new(Some(completion.conversation_id), completion.prompt);
+                request.marble_id = completion.marble_id;
+                let (accepted, _answer) = mpsc::channel();
+                in_flight.fetch_add(1, Ordering::Relaxed);
+                run_command(
+                    TurnCommand { request, accepted },
+                    lane,
+                    &mut conversation,
+                    &parts.state,
+                    parts.store.as_deref(),
+                    &parts.live,
+                    &parts.events,
+                    &parts.cancels,
+                );
+                in_flight.fetch_sub(1, Ordering::Relaxed);
+            }
             continue;
         };
         run_command(
@@ -897,10 +919,11 @@ fn firing_still_wanted(
     routine_id: &str,
     override_pause: bool,
 ) -> bool {
-    lock(state)
-        .routines
-        .get(routine_id)
-        .is_some_and(|routine| routine.enabled || override_pause)
+    let guard = lock(state);
+    guard.routines.get(routine_id).is_some_and(|routine| {
+        (routine.enabled || override_pause)
+            && (routine.marble_id == "marble" || guard.prism.get(&routine.marble_id).is_some())
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -921,7 +944,7 @@ fn run_command(
     // so a `202 queued` is visible in the document. The real task replaces it as
     // soon as the engine issues an id, and it is removed if the turn never
     // starts at all.
-    let queued_id = format!("queued-{}", request.request_id);
+    let queued_id = request.host_task_id();
     {
         let mut guard = lock(state);
         if guard
@@ -1018,7 +1041,12 @@ fn run_command(
     // on; Core keeps an existing session on the model it started with.
     let agent = {
         let guard = lock(state);
-        let agent = guard.prism.default_marble();
+        let agent = request
+            .marble_id
+            .as_deref()
+            .filter(|id| *id != "marble")
+            .and_then(|id| guard.prism.get(id).cloned())
+            .unwrap_or_else(|| guard.prism.default_marble());
         conversation
             .set_model((!guard.model.trim().is_empty()).then(|| guard.model.trim().to_owned()));
         conversation.set_card_model(agent.model(""));
@@ -1040,18 +1068,34 @@ fn run_command(
     } else {
         conversation.set_session_limits(None, None, Some(true));
     }
+    let routine = request
+        .routine_id
+        .as_deref()
+        .and_then(|id| lock(state).routines.get(id).cloned());
+    let routine_posts_only_results = routine
+        .as_ref()
+        .is_some_and(|routine| routine.delivery.posts_only_results());
     let conversation_id = request.conversation_id.clone();
     let mut turn = MarbleTurn {
         conversation_id: conversation_id.clone(),
         device_time_zone: request.device_time_zone.clone(),
         request_id: request.request_id.clone(),
+        task_id: Some(request.host_task_id()),
         input: crate::normalize::engine_input(
             &lock(state),
             conversation_id.as_deref(),
-            "marble",
+            &agent.id,
             &prompt,
+            Some(&request.host_task_id()),
         ),
     };
+    if routine_posts_only_results {
+        turn.input
+            .context
+            .push(glass_runtime_client::protocol::ContextBlock::Text {
+                text: crate::routine::no_result_instruction(),
+            });
+    }
     if !request.attachments.is_empty()
         && let Some(data_dir) = store.as_ref().and_then(|s| s.data_dir())
     {
@@ -1124,7 +1168,7 @@ fn run_command(
                 && conversation_id != crate::everyone::EVERYONE_CONVERSATION
                 && conversation_id != crate::threads::GROUP_CONVERSATION
             {
-                record.marble_id = Some("marble".into());
+                record.marble_id = Some(agent.id.clone());
             }
             if record.title.is_empty() {
                 record.title = title;
@@ -1137,7 +1181,14 @@ fn run_command(
             guard.bind_thread(task_id, request.thread_id.as_deref());
             crate::everyone::claim(&mut guard, &queued_id, task_id);
             guard.upsert_task(TaskRecord {
-                marble_id: String::new(),
+                // The default assistant's rows keep the canonical empty owner
+                // string every other reader understands; only roster marbles
+                // stamp their id.
+                marble_id: if agent.id == "marble" {
+                    String::new()
+                } else {
+                    agent.id.clone()
+                },
                 id: task_id.to_string(),
                 conversation_id: conversation_id.to_string(),
                 status: "running".into(),
@@ -1146,24 +1197,26 @@ fn run_command(
                 at: now,
                 routine_id: routine_id.clone().unwrap_or_default(),
             });
-            guard.push_transcript(TranscriptEntry {
-                id: request
-                    .client_message
-                    .as_ref()
-                    .map(|message| message.entry_id.clone())
-                    .unwrap_or_default(),
-                client_message_id: request
-                    .client_message
-                    .as_ref()
-                    .map(|message| message.id.clone()),
-                conversation_id: conversation_id.to_string(),
-                kind: "user".into(),
-                text: prompt.clone(),
-                task_id: task_id.to_string(),
-                at: now,
-                attachments: request.attachments.clone(),
-                ..Default::default()
-            });
+            if !routine_posts_only_results {
+                guard.push_transcript(TranscriptEntry {
+                    id: request
+                        .client_message
+                        .as_ref()
+                        .map(|message| message.entry_id.clone())
+                        .unwrap_or_default(),
+                    client_message_id: request
+                        .client_message
+                        .as_ref()
+                        .map(|message| message.id.clone()),
+                    conversation_id: conversation_id.to_string(),
+                    kind: "user".into(),
+                    text: prompt.clone(),
+                    task_id: task_id.to_string(),
+                    at: now,
+                    attachments: request.attachments.clone(),
+                    ..Default::default()
+                });
+            }
             if let Some(routine_id) = &routine_id {
                 if request.routine_counted {
                     // The firing was counted when admission held it, so record
@@ -1173,7 +1226,7 @@ fn run_command(
                     guard.routines.note_run(routine_id, task_id, now);
                 }
             }
-            guard.memory.note_use("marble");
+            guard.memory.note_use(&agent.id);
             guard.clone()
         };
         store::persist_optional(store, &snapshot);
@@ -1217,7 +1270,10 @@ fn run_command(
     match result {
         Ok(reply) => {
             cancels.forget(&reply.task_id);
-            let (snapshot, suggestion, memory_surface) = {
+            let routine_sentinel = routine_posts_only_results
+                && !reply.cancelled
+                && reply.text.trim() == crate::routine::NO_RESULT_SENTINEL;
+            let (snapshot, suggestion, memory_surface, suppress_routine_result) = {
                 let mut guard = lock(state);
                 guard.presence.mark_settled();
                 guard.presence.runtime.note_ok();
@@ -1230,7 +1286,15 @@ fn run_command(
                 };
                 guard.set_task_status(&reply.task_id, status);
                 guard.conversation_mut(&reply.conversation_id).updated_at = now;
-                if !reply.reasoning.trim().is_empty() {
+                let attachments = guard
+                    .reply_attachments
+                    .remove(&reply.task_id)
+                    .unwrap_or_default();
+                // A sentinel is an instruction, not a deliverable. If the model
+                // attached output anyway, that output is substantive and must
+                // not disappear just because the text happened to match.
+                let suppress_routine_result = routine_sentinel && attachments.is_empty();
+                if !suppress_routine_result && !reply.reasoning.trim().is_empty() {
                     guard.push_transcript(TranscriptEntry {
                         conversation_id: reply.conversation_id.clone(),
                         kind: "reasoning".into(),
@@ -1240,11 +1304,9 @@ fn run_command(
                         ..Default::default()
                     });
                 }
-                let attachments = guard
-                    .reply_attachments
-                    .remove(&reply.task_id)
-                    .unwrap_or_default();
-                if !reply.text.trim().is_empty() || !attachments.is_empty() {
+                if !suppress_routine_result
+                    && (!reply.text.trim().is_empty() || !attachments.is_empty())
+                {
                     guard.push_transcript(TranscriptEntry {
                         conversation_id: reply.conversation_id.clone(),
                         kind: "assistant".into(),
@@ -1255,7 +1317,14 @@ fn run_command(
                         ..Default::default()
                     });
                 }
-                guard.routines.note_settled(&reply.task_id, status);
+                guard.routines.note_settled(
+                    &reply.task_id,
+                    if suppress_routine_result {
+                        "silent"
+                    } else {
+                        status
+                    },
+                );
                 crate::everyone::mirror_settlement(
                     &mut guard,
                     &reply.task_id,
@@ -1263,16 +1332,19 @@ fn run_command(
                     status,
                     &attachments,
                 );
-                guard.settle_knowledge(&reply, "marble", &prompt);
+                guard.settle_knowledge(&reply, &agent.id, &prompt);
                 let surface = guard.action_surface(&reply.conversation_id, &reply.task_id);
                 // A durable detail is offered, never memorized silently.
-                let suggestion = memory::detect(&prompt).and_then(|(text, kind, reason)| {
-                    guard
-                        .memory
-                        .suggest_on_surface(&text, &kind, &reason, &surface)
-                        .map(|suggestion| (suggestion, kind))
-                });
-                (guard.clone(), suggestion, surface)
+                let suggestion = (!suppress_routine_result)
+                    .then(|| memory::detect(&prompt))
+                    .flatten()
+                    .and_then(|(text, kind, reason)| {
+                        guard
+                            .memory
+                            .suggest_on_surface(&text, &kind, &reason, &surface)
+                            .map(|suggestion| (suggestion, kind))
+                    });
+                (guard.clone(), suggestion, surface, suppress_routine_result)
             };
             store::persist_optional(store, &snapshot);
             let state_event = events.publish(
@@ -1284,6 +1356,19 @@ fn run_command(
                     "status": if reply.cancelled { "cancelled" } else { "completed" },
                 }),
             );
+            if let Some(routine_id) = routine_id.as_deref() {
+                events.publish(
+                    &reply.conversation_id,
+                    &reply.task_id,
+                    "routine.settled",
+                    json!({
+                        "routineId": routine_id,
+                        "taskId": reply.task_id,
+                        "status": if suppress_routine_result { "silent" } else if reply.cancelled { "cancelled" } else { "completed" },
+                        "posted": !suppress_routine_result && !reply.cancelled,
+                    }),
+                );
+            }
             if let Some((suggestion, kind)) = suggestion {
                 let memory_event = events.publish(
                     &memory_surface.conversation_id,
@@ -1312,7 +1397,7 @@ fn run_command(
                     .with_source_event(memory_event.sequence),
                 );
             }
-            if !reply.cancelled {
+            if !reply.cancelled && !suppress_routine_result {
                 let title = snapshot
                     .conversations
                     .iter()
@@ -1364,6 +1449,16 @@ fn run_command(
                         task.conversation_id = conversation_id.clone();
                     }
                     guard.bind_thread(&queued_id, request.thread_id.as_deref());
+                    if let Some(routine_id) = request.routine_id.as_deref() {
+                        if request.routine_counted {
+                            guard.routines.note_admitted(routine_id, &queued_id);
+                        } else {
+                            guard
+                                .routines
+                                .note_run(routine_id, &queued_id, now_millis());
+                        }
+                        guard.routines.note_settled(&queued_id, "failed");
+                    }
                     guard.record_failure(&conversation_id, &queued_id, &error.to_string());
                     crate::everyone::claim(&mut guard, &queued_id, &queued_id);
                     crate::everyone::mirror_settlement(&mut guard, &queued_id, "", "failed", &[]);
@@ -1371,6 +1466,23 @@ fn run_command(
                     guard.clone()
                 };
                 store::persist_optional(store, &snapshot);
+                if let Some(routine_id) = request.routine_id.as_deref() {
+                    let event_conversation = request
+                        .conversation_id
+                        .clone()
+                        .unwrap_or_else(|| format!("recovered-{queued_id}"));
+                    events.publish(
+                        &event_conversation,
+                        &queued_id,
+                        "routine.settled",
+                        json!({
+                            "routineId": routine_id,
+                            "taskId": queued_id,
+                            "status": "failed",
+                            "posted": true,
+                        }),
+                    );
+                }
                 let _ = sender.send(Err(error));
                 return;
             }
@@ -1403,6 +1515,19 @@ fn run_command(
                     "error",
                     json!({"message": crate::failure::MESSAGE, "failure":crate::failure::FailureInfo::of(&error.to_string()), "revision": snapshot.revision}),
                 );
+                if let Some(routine_id) = request.routine_id.as_deref() {
+                    events.publish(
+                        &identity.conversation_id,
+                        &identity.task_id,
+                        "routine.settled",
+                        json!({
+                            "routineId": routine_id,
+                            "taskId": identity.task_id,
+                            "status": "failed",
+                            "posted": true,
+                        }),
+                    );
+                }
                 notify::spawn_delivery(
                     snapshot.notifications.clone(),
                     snapshot.devices.clone(),
@@ -1418,7 +1543,7 @@ fn run_command(
             } else {
                 events.publish(
                     "",
-                    &format!("queued-{}", request.request_id),
+                    &request.host_task_id(),
                     "error",
                     json!({ "message": crate::failure::MESSAGE }),
                 );
@@ -1431,7 +1556,7 @@ fn run_command(
 /// than merely stored.
 #[cfg(test)]
 fn turn_input(state: &Arc<Mutex<ProductState>>, text: &str) -> TurnInput {
-    crate::normalize::engine_input(&lock(state), None, "marble", text)
+    crate::normalize::engine_input(&lock(state), None, "marble", text, None)
 }
 
 /// Convenience constructor for one inbound message.
@@ -1445,12 +1570,20 @@ impl TurnRequest {
             text: text.into(),
             request_id: crate::next_request_id(),
             cancel: Arc::new(AtomicBool::new(false)),
+            marble_id: None,
             routine_id: None,
             routine_counted: false,
             routine_override: false,
             attachments: Vec::new(),
             client_render: None,
         }
+    }
+
+    /// Stable product task id for this queued turn, available before the
+    /// engine admits it. Queued, running, settled, routine and API rows all
+    /// use this one id instead of a temporary `queued-*` placeholder.
+    pub fn host_task_id(&self) -> String {
+        format!("task-{}", self.request_id)
     }
 
     /// A routine firing whose run was already counted while admission held it.
@@ -1495,7 +1628,7 @@ mod tests {
             .unwrap()
             .push((lane.inbox.clone(), in_flight.clone()));
         let request = TurnRequest::new(None, "never run");
-        let id = format!("queued-{}", request.request_id);
+        let id = request.host_task_id();
         lane.send(TurnCommand {
             request,
             accepted: mpsc::channel().0,

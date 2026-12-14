@@ -171,6 +171,8 @@ const READ_TOOLS: &[&str] = &[
     WORKSPACE_READ,
     WORKSPACE_SEARCH,
     crate::tools::MARBLE_ASK,
+    crate::tools::ROUTINE_LIST,
+    crate::tools::CONNECTOR_LIST,
     crate::tools::CHART_CREATE,
     crate::tools::SCREEN_CAPTURE,
 ];
@@ -180,6 +182,14 @@ const WRITE_TOOLS: &[&str] = &[
     WORKSPACE_SEARCH,
     WORKSPACE_WRITE,
     crate::tools::MARBLE_ASK,
+    crate::tools::ROUTINE_CREATE,
+    crate::tools::ROUTINE_LIST,
+    crate::tools::ROUTINE_UPDATE,
+    crate::tools::ROUTINE_DELETE,
+    crate::tools::SKILL_SAVE,
+    crate::tools::SKILL_RUN,
+    crate::tools::CONNECTOR_LIST,
+    crate::tools::CONNECTOR_CALL,
     crate::tools::CHART_CREATE,
     crate::tools::SCREEN_CAPTURE,
 ];
@@ -190,6 +200,14 @@ const LEAD_ALLOWED: &[&str] = &[
     crate::tools::MARBLE_ASK,
     crate::tools::MARBLE_HANDOFF,
     crate::tools::MARBLE_DELEGATE,
+    crate::tools::ROUTINE_CREATE,
+    crate::tools::ROUTINE_LIST,
+    crate::tools::ROUTINE_UPDATE,
+    crate::tools::ROUTINE_DELETE,
+    crate::tools::SKILL_SAVE,
+    crate::tools::SKILL_RUN,
+    crate::tools::CONNECTOR_LIST,
+    crate::tools::CONNECTOR_CALL,
     crate::tools::CHART_CREATE,
     crate::tools::SCREEN_CAPTURE,
 ];
@@ -234,10 +252,27 @@ pub(crate) fn role_tools(id: &str) -> Option<(Vec<String>, Vec<&'static str>)> {
     })
 }
 
-/// Build 20 replaced all-or-nothing native access and fixed 8 tool / 120 s
-/// budgets; this brings saved built-in cards to the new role access.
-const TOOLS_VERSION: u8 = 23;
+/// Build 24 adds routines, file-carrying skills and connector access to the
+/// role catalogs; older saved cards receive those additions once.
+const TOOLS_VERSION: u8 = 24;
 const CUSTOM_TOOLS_VERSION: u8 = 20;
+
+const WAVE1_HOST_TOOLS: &[&str] = &[
+    crate::tools::ROUTINE_CREATE,
+    crate::tools::ROUTINE_LIST,
+    crate::tools::ROUTINE_UPDATE,
+    crate::tools::ROUTINE_DELETE,
+    crate::tools::SKILL_SAVE,
+    crate::tools::SKILL_RUN,
+    crate::tools::CONNECTOR_LIST,
+    crate::tools::CONNECTOR_CALL,
+];
+
+fn sorted_tool_names(tools: &[String]) -> Vec<&str> {
+    let mut names: Vec<&str> = tools.iter().map(String::as_str).collect();
+    names.sort_unstable();
+    names
+}
 
 pub(crate) fn retire_core_desktop_tools(card: &mut AgentCard) -> bool {
     const RETIRED_CORE_DESKTOP_TOOLS: &[&str] = &[
@@ -438,6 +473,32 @@ impl PrismState {
                     }) {
                         if !card.tools.allowed.iter().any(|existing| existing == tool) {
                             card.tools.allowed.push((*tool).into());
+                        }
+                    }
+                    // Only role-shaped cards receive new privileged capability
+                    // families automatically. A card whose owner deliberately
+                    // removed tools is customization, not an old default.
+                    let legacy_allowed: Vec<String> = allowed
+                        .iter()
+                        .filter(|tool| !WAVE1_HOST_TOOLS.contains(tool))
+                        .map(|tool| (*tool).to_string())
+                        .collect();
+                    let current_without_wave1: Vec<String> = card
+                        .tools
+                        .allowed
+                        .iter()
+                        .filter(|tool| !WAVE1_HOST_TOOLS.contains(&tool.as_str()))
+                        .cloned()
+                        .collect();
+                    if sorted_tool_names(&current_without_wave1)
+                        == sorted_tool_names(&legacy_allowed)
+                    {
+                        for tool in WAVE1_HOST_TOOLS {
+                            if allowed.contains(tool)
+                                && !card.tools.allowed.iter().any(|existing| existing == tool)
+                            {
+                                card.tools.allowed.push((*tool).into());
+                            }
                         }
                     }
                 } else {
@@ -2910,6 +2971,7 @@ impl PrismPool {
             Some(&conversation_id),
             &marble.id,
             text,
+            None,
         );
         if let Some(group) = &group {
             input.text = format!("{}\n\n{}", group.context, input.text);
@@ -2948,6 +3010,7 @@ impl PrismPool {
             device_time_zone,
             conversation_id: (!conversation_id.is_empty()).then_some(conversation_id),
             request_id,
+            task_id: None,
             input,
         };
         // Task IDs stop one responder. The registered round flag also stops

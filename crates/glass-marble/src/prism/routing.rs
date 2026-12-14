@@ -11,8 +11,10 @@ use crate::attachments::{AttachmentRecord, AttachmentStore};
 use crate::state::{HandoffEntry, TranscriptEntry};
 use crate::toolbook;
 use crate::tools::{
-    CHART_CREATE, MARBLE_ASK, MARBLE_DELEGATE, MARBLE_HANDOFF, MARBLE_LIST, REPLY_ATTACH,
-    SCREEN_CAPTURE, TOOLS_DESCRIBE, TOOLS_LIST, TOOLS_TIP, ToolOutcome, ToolScope,
+    CHART_CREATE, CONNECTOR_CALL, CONNECTOR_LIST, MARBLE_ASK, MARBLE_DELEGATE, MARBLE_HANDOFF,
+    MARBLE_LIST, REPLY_ATTACH, ROUTINE_CREATE, ROUTINE_DELETE, ROUTINE_LIST, ROUTINE_UPDATE,
+    SCREEN_CAPTURE, SKILL_RUN, SKILL_SAVE, TOOLS_DESCRIBE, TOOLS_LIST, TOOLS_TIP, ToolOutcome,
+    ToolScope,
 };
 use crate::worker::now_millis;
 use serde_json::{Value, json};
@@ -331,6 +333,14 @@ impl PrismPool {
             REPLY_ATTACH => self.attach_path(&marble, root, scope, arguments),
             CHART_CREATE => self.chart(scope, arguments),
             SCREEN_CAPTURE => self.capture(scope, arguments),
+            ROUTINE_CREATE => self.routine_create(&marble, scope, arguments),
+            ROUTINE_LIST => self.routine_list(&marble, arguments),
+            ROUTINE_UPDATE => self.routine_update(&marble, arguments),
+            ROUTINE_DELETE => self.routine_delete(&marble, arguments),
+            SKILL_SAVE => self.skill_save(&marble, scope, arguments),
+            SKILL_RUN => self.skill_run(&marble, root, arguments),
+            CONNECTOR_LIST => self.connector_list(&marble),
+            CONNECTOR_CALL => self.connector_call(&marble, arguments),
             name if crate::desktop::DESKTOP_TOOLS.contains(&name) => self
                 .desktop
                 .as_ref()
@@ -361,6 +371,499 @@ impl PrismPool {
                 .publish("", "", "desktop.control", self.desktop_control_payload());
         }
         teach(name, outcome)
+    }
+
+    fn routine_create(
+        &self,
+        marble: &PrismMarble,
+        scope: &ToolScope,
+        arguments: &Value,
+    ) -> ToolOutcome {
+        let title = arguments["title"].as_str().unwrap_or_default();
+        let prompt = arguments["prompt"].as_str().unwrap_or_default();
+        let Some(schedule) = arguments
+            .get("schedule")
+            .and_then(crate::routine::parse_schedule_value)
+        else {
+            return ToolOutcome::error(
+                "schedule must be a tagged interval/cron/once object or a legacy schedule string",
+            );
+        };
+        let delivery = match arguments.get("delivery").cloned() {
+            None => crate::routine::RoutineDelivery::on_result(),
+            Some(value) => match serde_json::from_value::<crate::routine::RoutineDelivery>(value) {
+                Ok(delivery) => delivery,
+                Err(error) => return ToolOutcome::error(format!("delivery is invalid: {error}")),
+            },
+        };
+        let conversation_id = arguments
+            .get("conversationId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .map(str::to_owned)
+            .or_else(|| (!scope.conversation_id.is_empty()).then(|| scope.conversation_id.clone()));
+        let catch_up = arguments
+            .get("catchUp")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let triggers = arguments
+            .get("triggers")
+            .and_then(Value::as_array)
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let outcome = {
+            let mut state = self.lock_state();
+            let outcome = state.routines.add_schedule(
+                &marble.id,
+                title,
+                prompt,
+                schedule,
+                conversation_id,
+                delivery,
+                catch_up,
+                triggers,
+            );
+            if outcome.is_ok() {
+                state.bump();
+            }
+            (outcome, state.clone())
+        };
+        let (outcome, snapshot) = outcome;
+        match outcome {
+            Ok(routine) => {
+                self.persist(&snapshot);
+                self.events.publish(
+                    &scope.conversation_id,
+                    &scope.task_id,
+                    "routine.created",
+                    serde_json::to_value(&routine).unwrap_or(Value::Null),
+                );
+                ToolOutcome::ok(json!({"ok":true,"routine":routine}).to_string())
+            }
+            Err(error) => ToolOutcome::error(error),
+        }
+    }
+
+    fn routine_list(&self, marble: &PrismMarble, arguments: &Value) -> ToolOutcome {
+        let include_disabled = arguments
+            .get("includeDisabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let state = self.lock_state();
+        let routines = state
+            .routines
+            .routines
+            .iter()
+            .filter(|routine| routine.marble_id == marble.id)
+            .filter(|routine| include_disabled || routine.enabled)
+            .cloned()
+            .collect::<Vec<_>>();
+        ToolOutcome::ok(json!({"routines":routines}).to_string())
+    }
+
+    fn routine_update(&self, marble: &PrismMarble, arguments: &Value) -> ToolOutcome {
+        let id = arguments["id"].as_str().unwrap_or_default();
+        if id.is_empty() {
+            return ToolOutcome::error("id is required");
+        }
+        let schedule = match arguments.get("schedule") {
+            None => None,
+            Some(value) => match crate::routine::parse_schedule_value(value) {
+                Some(schedule) => Some(schedule),
+                None => return ToolOutcome::error("schedule is invalid"),
+            },
+        };
+        let delivery = match arguments.get("delivery").cloned() {
+            None => None,
+            Some(value) => match serde_json::from_value::<crate::routine::RoutineDelivery>(value) {
+                Ok(delivery) => Some(delivery),
+                Err(error) => return ToolOutcome::error(format!("delivery is invalid: {error}")),
+            },
+        };
+        let conversation_id = arguments.get("conversationId").map(|value| {
+            value
+                .as_str()
+                .filter(|id| !id.trim().is_empty())
+                .map(str::to_owned)
+        });
+        let triggers = arguments
+            .get("triggers")
+            .and_then(Value::as_array)
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            });
+        let patch = crate::routine::RoutinePatch {
+            marble_id: None,
+            title: arguments
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            prompt: arguments
+                .get("prompt")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            schedule,
+            conversation_id,
+            enabled: arguments.get("enabled").and_then(Value::as_bool),
+            catch_up: arguments.get("catchUp").and_then(Value::as_bool),
+            delivery,
+            triggers,
+        };
+        let outcome = {
+            let mut state = self.lock_state();
+            if state
+                .routines
+                .get(id)
+                .is_some_and(|routine| routine.marble_id != marble.id)
+            {
+                return ToolOutcome::error("that routine belongs to a different Marble");
+            }
+            let outcome = state.routines.update(id, patch);
+            if outcome.is_ok() {
+                state.bump();
+            }
+            (outcome, state.clone())
+        };
+        let (outcome, snapshot) = outcome;
+        match outcome {
+            Ok(routine) => {
+                self.persist(&snapshot);
+                self.events.publish(
+                    "",
+                    "",
+                    "routine.updated",
+                    serde_json::to_value(&routine).unwrap_or(Value::Null),
+                );
+                ToolOutcome::ok(json!({"ok":true,"routine":routine}).to_string())
+            }
+            Err(error) => ToolOutcome::error(error),
+        }
+    }
+
+    fn routine_delete(&self, marble: &PrismMarble, arguments: &Value) -> ToolOutcome {
+        let id = arguments["id"].as_str().unwrap_or_default();
+        if id.is_empty() {
+            return ToolOutcome::error("id is required");
+        }
+        let (deleted, snapshot) = {
+            let mut state = self.lock_state();
+            if state
+                .routines
+                .get(id)
+                .is_some_and(|routine| routine.marble_id != marble.id)
+            {
+                return ToolOutcome::error("that routine belongs to a different Marble");
+            }
+            let deleted = state.routines.remove(id);
+            if deleted {
+                state.bump();
+            }
+            (deleted, state.clone())
+        };
+        if !deleted {
+            return ToolOutcome::error("unknown routine");
+        }
+        self.persist(&snapshot);
+        self.events
+            .publish("", "", "routine.deleted", json!({"id":id,"deleted":true}));
+        ToolOutcome::ok(json!({"ok":true,"deleted":true}).to_string())
+    }
+
+    fn connector_list(&self, marble: &PrismMarble) -> ToolOutcome {
+        let state = self.lock_state();
+        let connectors: Vec<&crate::connectors::Connector> = state
+            .connectors
+            .iter()
+            .filter(|connector| connector.marble_id == marble.id)
+            .collect();
+        if connectors.is_empty() {
+            return ToolOutcome::ok(
+                "No connectors are configured for you yet. The person can add one from Marble's connector settings.",
+            );
+        }
+        ToolOutcome::ok(json!({"connectors": connectors}).to_string())
+    }
+
+    fn connector_call(&self, marble: &PrismMarble, arguments: &Value) -> ToolOutcome {
+        let wanted = arguments["connector"].as_str().unwrap_or_default().trim();
+        let tool = arguments["tool"].as_str().unwrap_or_default().trim();
+        if wanted.is_empty() || tool.is_empty() {
+            return ToolOutcome::error("connector and tool are required");
+        }
+        let arguments_value = arguments
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        if !arguments_value.is_object() || arguments_value.to_string().len() > 64 * 1024 {
+            return ToolOutcome::error("connector arguments must be a bounded JSON object");
+        }
+        let resolution = {
+            let state = self.lock_state();
+            let connector = state.connectors.iter().find(|connector| {
+                connector.marble_id == marble.id
+                    && (connector.id == wanted || connector.name.eq_ignore_ascii_case(wanted))
+            });
+            connector.map(|connector| {
+                let description = connector
+                    .tools
+                    .iter()
+                    .find(|item| item.name == tool)
+                    .map(|item| item.description.clone())
+                    .unwrap_or_default();
+                let scope = crate::connectors::required_connector_scope(tool, &description);
+                (connector.clone(), scope)
+            })
+        };
+        let Some((connector, scope)) = resolution else {
+            return ToolOutcome::error("unknown connector for this Marble");
+        };
+        if !connector.enabled {
+            return ToolOutcome::error("this connector is disabled");
+        }
+        let Some(grant_index) = crate::connectors::grant_allows(&connector, scope) else {
+            return ToolOutcome::error(format!(
+                "connector `{}` requires the `{scope}` grant",
+                connector.name
+            ));
+        };
+        let Some(store) = self.store.as_deref() else {
+            return ToolOutcome::error("connector storage is unavailable");
+        };
+        let snapshot = {
+            let mut state = self.lock_state();
+            if let Some(stored) = state
+                .connectors
+                .iter_mut()
+                .find(|stored| stored.id == connector.id)
+                && let Some(grant) = stored.grants.get_mut(grant_index)
+            {
+                grant.uses = grant.uses.saturating_add(1);
+                stored.updated_at = now_millis();
+            }
+            // Credentials are referenced anywhere in the connector shape —
+            // the top-level ref or inside transport env/headers — so usage
+            // tracking scans the whole configuration rather than one field.
+            for credential_id in crate::connectors::credential_references(&connector) {
+                if let Some(credential) = state
+                    .credentials
+                    .iter_mut()
+                    .find(|credential| credential.id == credential_id)
+                {
+                    credential.last_used_at = Some(now_millis());
+                }
+            }
+            state.bump();
+            state.clone()
+        };
+        self.persist(&snapshot);
+        let result = crate::connectors::call_bridge_tool(
+            store,
+            &marble.id,
+            &connector,
+            tool,
+            &arguments_value,
+        );
+        let snapshot = {
+            let mut state = self.lock_state();
+            if let Some(stored) = state
+                .connectors
+                .iter_mut()
+                .find(|stored| stored.id == connector.id)
+            {
+                stored.last_sync_at = Some(now_millis());
+                stored.updated_at = now_millis();
+                match &result {
+                    Ok(_) => {
+                        stored.last_error.clear();
+                        stored.auth.status = "connected".into();
+                        stored.auth.message.clear();
+                    }
+                    Err(error) => {
+                        stored.last_error = glass_redaction::redact_text(error)
+                            .chars()
+                            .take(500)
+                            .collect();
+                        stored.auth.status = "error".into();
+                        stored.auth.message = stored.last_error.clone();
+                    }
+                }
+                state.bump();
+            }
+            state.clone()
+        };
+        self.persist(&snapshot);
+        match result {
+            Ok(output) => ToolOutcome::ok(output),
+            Err(error) => ToolOutcome::error(error),
+        }
+    }
+
+    fn skill_save(
+        &self,
+        marble: &PrismMarble,
+        scope: &ToolScope,
+        arguments: &Value,
+    ) -> ToolOutcome {
+        use base64::Engine;
+        let normalize_skill_text =
+            |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let name = normalize_skill_text(arguments["name"].as_str().unwrap_or_default());
+        let when_to_use = normalize_skill_text(arguments["whenToUse"].as_str().unwrap_or_default());
+        let Some(steps) = arguments["steps"].as_array() else {
+            return ToolOutcome::error("steps must be an array");
+        };
+        let steps: Vec<String> = steps
+            .iter()
+            .filter_map(Value::as_str)
+            .map(normalize_skill_text)
+            .collect();
+        let mut files = Vec::new();
+        if let Some(items) = arguments.get("files").and_then(Value::as_array) {
+            if items.len() > crate::skills::MAX_SKILL_FILES {
+                return ToolOutcome::error(format!(
+                    "a skill carries at most {} files",
+                    crate::skills::MAX_SKILL_FILES
+                ));
+            }
+            for item in items {
+                let path = item["path"].as_str().unwrap_or_default();
+                let encoded = item["contentBase64"].as_str().unwrap_or_default();
+                let bytes = match base64::engine::general_purpose::STANDARD.decode(encoded) {
+                    Ok(bytes) => bytes,
+                    Err(_) => return ToolOutcome::error(format!("{path} is not valid base64")),
+                };
+                if files.iter().any(|(other, _, _)| other == path) {
+                    return ToolOutcome::error(format!("duplicate skill file {path}"));
+                }
+                files.push((
+                    path.to_string(),
+                    bytes,
+                    item["executable"].as_bool().unwrap_or(false),
+                ));
+            }
+        }
+        if files
+            .iter()
+            .filter(|(_, _, executable)| *executable)
+            .count()
+            > 1
+        {
+            return ToolOutcome::error("keep exactly one executable skill entrypoint");
+        }
+        let Some(store) = self.store.as_deref() else {
+            return ToolOutcome::error("skill file storage is unavailable");
+        };
+        let outcome = {
+            let mut state = self.lock_state();
+            let existing = state
+                .memory
+                .skills
+                .iter()
+                .find(|skill| skill.owner == marble.id && skill.name.eq_ignore_ascii_case(&name))
+                .cloned();
+            if existing.as_ref().is_some_and(|skill| skill.built_in) {
+                return ToolOutcome::error("built-in skills cannot be replaced");
+            }
+            let old_files = existing
+                .as_ref()
+                .map(|skill| skill.files.clone())
+                .unwrap_or_default();
+            let skill = crate::memory::Skill {
+                id: existing
+                    .as_ref()
+                    .map(|skill| skill.id.clone())
+                    .unwrap_or_default(),
+                owner: marble.id.clone(),
+                name: name.clone(),
+                when_to_use,
+                steps,
+                created_at: existing
+                    .as_ref()
+                    .map(|skill| skill.created_at)
+                    .unwrap_or_else(now_millis),
+                conversation_id: scope.conversation_id.clone(),
+                thread_id: None,
+                source_entry_id: None,
+                shared_with: Vec::new(),
+                learned_from: None,
+                files: Vec::new(),
+                built_in: false,
+            };
+            if let Err(error) = state.memory.save_skill(skill) {
+                return ToolOutcome::error(error);
+            }
+            let Some(stored) =
+                state.memory.skills.iter_mut().find(|skill| {
+                    skill.owner == marble.id && skill.name.eq_ignore_ascii_case(&name)
+                })
+            else {
+                return ToolOutcome::error("the skill could not be stored");
+            };
+            for (path, bytes, executable) in &files {
+                if let Err(error) = crate::skills::put_file(store, stored, path, bytes, *executable)
+                {
+                    return ToolOutcome::error(error);
+                }
+            }
+            for old in old_files {
+                if !files.iter().any(|(path, _, _)| path == &old.path)
+                    && let Err(error) = crate::skills::delete_file(store, stored, &old.path)
+                {
+                    return ToolOutcome::error(error);
+                }
+            }
+            let saved = stored.clone();
+            state.bump();
+            (saved, state.clone())
+        };
+        let (saved, snapshot) = outcome;
+        self.persist(&snapshot);
+        self.events.publish(
+            &scope.conversation_id,
+            &scope.task_id,
+            "knowledge.skill",
+            serde_json::to_value(&saved).unwrap_or(Value::Null),
+        );
+        ToolOutcome::ok(json!({"ok":true,"skill":saved}).to_string())
+    }
+
+    fn skill_run(&self, marble: &PrismMarble, root: &Path, arguments: &Value) -> ToolOutcome {
+        let wanted = arguments["id"].as_str().unwrap_or_default().trim();
+        if wanted.is_empty() {
+            return ToolOutcome::error("id is required");
+        }
+        let input = arguments["input"].as_str().unwrap_or_default();
+        let skill = {
+            let state = self.lock_state();
+            state
+                .memory
+                .skills
+                .iter()
+                .filter(|skill| {
+                    skill.built_in
+                        || skill.owner == marble.id
+                        || skill.shared_with.iter().any(|id| id == &marble.id)
+                })
+                .find(|skill| skill.id == wanted || skill.name.eq_ignore_ascii_case(wanted))
+                .cloned()
+        };
+        let Some(skill) = skill else {
+            return ToolOutcome::error("unknown or unavailable skill");
+        };
+        let Some(store) = self.store.as_deref() else {
+            return ToolOutcome::error("skill file storage is unavailable");
+        };
+        crate::skills::run_skill(store, &skill, root, input)
     }
 
     fn save_tip(&self, marble: &PrismMarble, arguments: &Value) -> ToolOutcome {

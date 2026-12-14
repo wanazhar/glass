@@ -529,6 +529,106 @@ pub struct MarbleServer {
     tls: Option<Arc<crate::tls::TlsIdentity>>,
 }
 
+fn split_bytes<'a>(input: &'a [u8], needle: &[u8]) -> Vec<&'a [u8]> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    while start + needle.len() <= input.len() {
+        let Some(offset) = input[start..]
+            .windows(needle.len())
+            .position(|window| window == needle)
+        else {
+            break;
+        };
+        let end = start + offset;
+        parts.push(&input[start..end]);
+        start = end + needle.len();
+    }
+    parts.push(&input[start..]);
+    parts
+}
+
+fn multipart_field<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
+    for part in headers.split(';').skip(1) {
+        let Some((key, value)) = part.trim().split_once('=') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case(name) {
+            return Some(value.trim().trim_matches('"'));
+        }
+    }
+    None
+}
+
+fn parse_multipart_skill_file(
+    head: &RequestHead,
+    raw: &[u8],
+) -> Result<(String, Vec<u8>, bool), Response> {
+    let content_type = head.header("content-type").unwrap_or_default();
+    let Some(boundary) = content_type.split(';').skip(1).find_map(|part| {
+        part.trim()
+            .strip_prefix("boundary=")
+            .map(|boundary| boundary.trim_matches('"').to_string())
+    }) else {
+        return Err(Response::error(400, "invalid_multipart"));
+    };
+    if boundary.is_empty() || boundary.len() > 128 {
+        return Err(Response::error(400, "invalid_multipart"));
+    }
+    let delimiter = format!("--{boundary}").into_bytes();
+    let mut path: Option<String> = None;
+    let mut filename: Option<String> = None;
+    let mut bytes: Option<Vec<u8>> = None;
+    let mut executable = false;
+    for part in split_bytes(raw, &delimiter) {
+        let part = if part.starts_with(b"\r\n") {
+            &part[2..]
+        } else {
+            part
+        };
+        if part.starts_with(b"--") || part.len() < 8 {
+            continue;
+        }
+        let Some(header_end) = part.windows(4).position(|window| window == b"\r\n\r\n") else {
+            continue;
+        };
+        let headers = String::from_utf8_lossy(&part[..header_end]).to_string();
+        let mut content = &part[header_end + 4..];
+        if content.ends_with(b"\r\n") {
+            content = &content[..content.len() - 2];
+        }
+        let disposition = headers
+            .lines()
+            .find(|line| {
+                line.to_ascii_lowercase()
+                    .starts_with("content-disposition:")
+            })
+            .unwrap_or_default();
+        let name = multipart_field(disposition, "name")
+            .unwrap_or_default()
+            .to_string();
+        let file_name = multipart_field(disposition, "filename").map(str::to_owned);
+        if name == "path" {
+            path = Some(String::from_utf8_lossy(content).trim().to_string());
+        } else if name == "executable" {
+            executable = matches!(
+                String::from_utf8_lossy(content)
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "1" | "true" | "yes" | "on"
+            );
+        } else if file_name.is_some() || name == "file" || name == "content" {
+            filename = file_name.or(filename);
+            bytes = Some(content.to_vec());
+        }
+    }
+    let path = path.or(filename).unwrap_or_default();
+    let Some(bytes) = bytes else {
+        return Err(Response::error(400, "missing_multipart_file"));
+    };
+    Ok((path, bytes, executable))
+}
+
 fn parse_agent_card(parsed: &Value) -> Result<Option<crate::prism::AgentCard>, Response> {
     let Some(value) = parsed.get("card") else {
         return Ok(None);
@@ -826,6 +926,16 @@ impl MarbleServer {
     /// Route one request together with the caller that sent it, so login
     /// failures can be throttled per address.
     pub fn handle_request_from(&self, head: &RequestHead, body: &str, peer: &str) -> Response {
+        self.handle_request_from_bytes(head, body, None, peer)
+    }
+
+    fn handle_request_from_bytes(
+        &self,
+        head: &RequestHead,
+        body: &str,
+        raw_body: Option<&[u8]>,
+        peer: &str,
+    ) -> Response {
         let path = head.path();
         if head.method == "GET" && (path == "/" || path == "/index.html") {
             return Response::html(STATIC_HTML)
@@ -1167,6 +1277,48 @@ impl MarbleServer {
         if head.method == "GET" && path == "/api/models" {
             return self.models_response();
         }
+        if head.method == "GET" && path == "/api/credentials" {
+            return self.credentials_response();
+        }
+        if head.method == "POST" && path == "/api/credentials" {
+            return self.add_credential(body);
+        }
+        if head.method == "POST"
+            && let Some(rest) = path.strip_prefix("/api/credentials/")
+            && let Some((id, action)) = rest.split_once('/')
+        {
+            let id = decode_path_segment(id);
+            match action {
+                "update" => return self.update_credential(&id, body),
+                "delete" => return self.delete_credential(&id),
+                "rotate" => return self.rotate_credential(&id, body),
+                _ => {}
+            }
+        }
+        if head.method == "GET" && path == "/api/connectors" {
+            return self.connectors_response(head);
+        }
+        if head.method == "POST" && path == "/api/connectors" {
+            return self.add_connector(body);
+        }
+        if head.method == "POST"
+            && let Some(rest) = path.strip_prefix("/api/connectors/")
+        {
+            let parts: Vec<&str> = rest.split('/').collect();
+            match parts.as_slice() {
+                [id, "update"] => return self.update_connector(&decode_path_segment(id), body),
+                [id, "delete"] => return self.delete_connector(&decode_path_segment(id)),
+                [id, "test"] => return self.test_connector(&decode_path_segment(id)),
+                [id, "grants"] => return self.add_connector_grant(&decode_path_segment(id), body),
+                [id, "grants", grant, "revoke"] => {
+                    return self.revoke_connector_grant(
+                        &decode_path_segment(id),
+                        &decode_path_segment(grant),
+                    );
+                }
+                _ => {}
+            }
+        }
         if head.method == "GET" && path == "/api/auth/status" {
             return self.auth_status_response();
         }
@@ -1301,6 +1453,9 @@ impl MarbleServer {
             if let Some(id) = rest.strip_suffix("/update") {
                 return self.update_marble(&decode_path_segment(id), body);
             }
+            if let Some(id) = rest.strip_suffix("/model") {
+                return self.set_marble_model(&decode_path_segment(id), body);
+            }
             if let Some(id) = rest.strip_suffix("/remove") {
                 return self.remove_marble(&decode_path_segment(id));
             }
@@ -1330,6 +1485,31 @@ impl MarbleServer {
                 return self.dismiss_suggestion(&decode_path_segment(id));
             }
         }
+        if let Some(rest) = path.strip_prefix("/api/knowledge/") {
+            let mut parts = rest.splitn(3, '/');
+            if let (Some(id), Some(first), remainder) = (parts.next(), parts.next(), parts.next()) {
+                if first == "files" && remainder.is_none() {
+                    if head.method == "POST" {
+                        return self.upload_skill_file(
+                            &decode_path_segment(id),
+                            head,
+                            body,
+                            raw_body.unwrap_or(body.as_bytes()),
+                        );
+                    }
+                } else if first == "files"
+                    && let Some(file_path) = remainder
+                {
+                    let file_path = decode_path_segment(file_path);
+                    if head.method == "GET" {
+                        return self.skill_file_response(&decode_path_segment(id), &file_path);
+                    }
+                    if head.method == "DELETE" {
+                        return self.delete_skill_file(&decode_path_segment(id), &file_path);
+                    }
+                }
+            }
+        }
         if head.method == "POST"
             && let Some((id, action)) = path
                 .strip_prefix("/api/knowledge/")
@@ -1354,6 +1534,12 @@ impl MarbleServer {
         {
             if let Some(id) = rest.strip_suffix("/run") {
                 return self.run_routine(&decode_path_segment(id));
+            }
+            if let Some(id) = rest.strip_suffix("/update") {
+                return self.update_routine(&decode_path_segment(id), body);
+            }
+            if let Some(id) = rest.strip_suffix("/delete") {
+                return self.remove_routine(&decode_path_segment(id));
             }
             if let Some(id) = rest.strip_suffix("/enable") {
                 return self.set_routine_enabled(&decode_path_segment(id), true);
@@ -1616,6 +1802,981 @@ impl MarbleServer {
         Response::json(202, json!({"ok": true, "marble": marble, "prism": roster}))
     }
 
+    fn marble_exists(state: &ProductState, marble_id: &str) -> bool {
+        marble_id == "marble" || state.prism.get(marble_id).is_some()
+    }
+
+    fn open_vault(&self) -> Result<crate::vault::Vault, String> {
+        let store = self
+            .store
+            .as_deref()
+            .ok_or_else(|| "credential storage is unavailable".to_string())?;
+        let data_dir = store
+            .data_dir()
+            .ok_or_else(|| "credential storage is unavailable".to_string())?;
+        crate::vault::Vault::open(&data_dir.join("vault"))
+    }
+
+    fn refresh_connector_config_for_state(
+        &self,
+        state: &ProductState,
+        marble_id: &str,
+    ) -> Result<(), String> {
+        let Some(store) = self.store.as_deref() else {
+            return Err("connector storage is unavailable".into());
+        };
+        crate::connectors::refresh_connector_config(store, state, marble_id)?;
+        Ok(())
+    }
+
+    fn refresh_connectors_for(&self, marble_id: &str) -> Result<(), String> {
+        let state = self.cached_state();
+        self.refresh_connector_config_for_state(&state, marble_id)
+    }
+
+    fn restart_connector_marble(&self, marble_id: &str) {
+        {
+            let mut guard = self.lock_state();
+            guard.prism.restart_conversation(marble_id);
+            guard.restart_marble_sessions(marble_id);
+            guard.bump();
+        }
+        if let Some(pool) = &self.prism {
+            pool.shutdown_marble(marble_id);
+        }
+    }
+
+    fn refresh_connector_grant_config(&self, grant: &crate::control::ControlGrant) {
+        if grant.scope_kind != crate::control::GrantScopeKind::Connector {
+            return;
+        }
+        let Some((connector_id, _)) = grant.scope_value.split_once(':') else {
+            return;
+        };
+        let marble = {
+            let guard = self.lock_state();
+            guard
+                .connectors
+                .iter()
+                .find(|connector| connector.id == connector_id)
+                .map(|connector| connector.marble_id.clone())
+        };
+        if let Some(marble) = marble {
+            let _ = self.refresh_connectors_for(&marble);
+        }
+    }
+
+    fn credentials_response(&self) -> Response {
+        let state = self.cached_state();
+        Response::json(200, json!({"credentials": state.credentials}))
+            .with_header("Cache-Control", "no-store")
+    }
+
+    fn add_credential(&self, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let label = parsed["label"].as_str().unwrap_or_default().trim();
+        let kind = parsed["kind"].as_str().unwrap_or_default().trim();
+        let secret = parsed["secret"].as_str().unwrap_or_default();
+        if !matches!(kind, "token" | "oauth" | "password" | "triggerSecret") {
+            return Response::json(400, json!({"error":"invalid_credential_kind"}));
+        }
+        if secret.is_empty() || secret.len() > crate::connectors::MAX_CREDENTIAL_BYTES {
+            return Response::json(400, json!({"error":"invalid_credential_secret"}));
+        }
+        let owner = parsed["ownerMarbleId"]
+            .as_str()
+            .map(str::trim)
+            .filter(|owner| !owner.is_empty())
+            .map(str::to_owned);
+        let connector = parsed["connectorId"]
+            .as_str()
+            .map(str::trim)
+            .filter(|connector| !connector.is_empty())
+            .map(str::to_owned);
+        let metadata = {
+            let guard = self.lock_state();
+            if let Some(owner) = owner.as_deref()
+                && !Self::marble_exists(&guard, owner)
+            {
+                return Response::error(404, "unknown_marble");
+            }
+            if let Some(connector_id) = connector.as_deref()
+                && !guard.connectors.iter().any(|item| item.id == connector_id)
+            {
+                return Response::error(404, "unknown_connector");
+            }
+            match crate::connectors::new_credential(
+                label,
+                kind,
+                owner,
+                connector,
+                parsed["expiresAt"].as_u64(),
+            ) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    return Response::json(
+                        400,
+                        json!({"error":"invalid_credential","message":error}),
+                    );
+                }
+            }
+        };
+        let vault = match self.open_vault() {
+            Ok(vault) => vault,
+            Err(error) => {
+                return Response::json(503, json!({"error":"vault_unavailable","message":error}));
+            }
+        };
+        if let Err(error) = vault.put(&metadata.id, secret.as_bytes()) {
+            return Response::json(500, json!({"error":"vault_write_failed","message":error}));
+        }
+        let snapshot = {
+            let mut guard = self.lock_state();
+            guard.credentials.push(metadata.clone());
+            guard.bump();
+            guard.clone()
+        };
+        let _ = snapshot;
+        self.save_state();
+        self.events.publish(
+            "",
+            "",
+            "credential.created",
+            json!({"credential": metadata}),
+        );
+        Response::json(200, json!({"ok":true,"credential":metadata}))
+            .with_header("Cache-Control", "no-store")
+    }
+
+    fn update_credential(&self, id: &str, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let new_secret = parsed.get("secret").and_then(Value::as_str);
+        if let Some(secret) = new_secret
+            && (secret.is_empty() || secret.len() > crate::connectors::MAX_CREDENTIAL_BYTES)
+        {
+            return Response::json(400, json!({"error":"invalid_credential_secret"}));
+        }
+        if !self
+            .lock_state()
+            .credentials
+            .iter()
+            .any(|credential| credential.id == id)
+        {
+            return Response::error(404, "unknown_credential");
+        }
+        if let Some(secret) = new_secret {
+            let vault = match self.open_vault() {
+                Ok(vault) => vault,
+                Err(error) => {
+                    return Response::json(
+                        503,
+                        json!({"error":"vault_unavailable","message":error}),
+                    );
+                }
+            };
+            if let Err(error) = vault.put(id, secret.as_bytes()) {
+                return Response::json(500, json!({"error":"vault_write_failed","message":error}));
+            }
+        }
+        let outcome = {
+            let mut guard = self.lock_state();
+            let Some(credential) = guard
+                .credentials
+                .iter_mut()
+                .find(|credential| credential.id == id)
+            else {
+                return Response::error(404, "unknown_credential");
+            };
+            if let Some(label) = parsed["label"].as_str() {
+                let label = label.trim();
+                if label.is_empty() || label.chars().count() > 160 {
+                    return Response::json(400, json!({"error":"invalid_credential_label"}));
+                }
+                credential.label = label.to_string();
+            }
+            if let Some(expires) = parsed.get("expiresAt") {
+                credential.expires_at = if expires.is_null() {
+                    None
+                } else {
+                    expires.as_u64()
+                };
+            }
+            credential.updated_at = crate::worker::now_millis();
+            let cloned = credential.clone();
+            guard.bump();
+            cloned
+        };
+        self.save_state();
+        self.events
+            .publish("", "", "credential.updated", json!({"credential": outcome}));
+        Response::json(200, json!({"ok":true,"credential":outcome}))
+            .with_header("Cache-Control", "no-store")
+    }
+
+    fn delete_credential(&self, id: &str) -> Response {
+        if self.lock_state().connectors.iter().any(|connector| {
+            crate::connectors::credential_references(connector)
+                .iter()
+                .any(|used| used == id)
+        }) {
+            return Response::json(409, json!({"error":"credential_in_use","credentialId":id}));
+        }
+        let removed = {
+            let mut guard = self.lock_state();
+            let before = guard.credentials.len();
+            guard.credentials.retain(|credential| credential.id != id);
+            let removed = before != guard.credentials.len();
+            if removed {
+                guard.bump();
+            }
+            removed
+        };
+        if !removed {
+            return Response::error(404, "unknown_credential");
+        }
+        if let Ok(vault) = self.open_vault() {
+            let _ = vault.delete(id);
+        }
+        self.save_state();
+        self.events
+            .publish("", "", "credential.deleted", json!({"credentialId": id}));
+        Response::json(200, json!({"ok":true,"deleted":true}))
+    }
+
+    fn rotate_credential(&self, id: &str, body: &str) -> Response {
+        let parsed: Value = serde_json::from_str(body).unwrap_or_else(|_| json!({}));
+        if !self
+            .lock_state()
+            .credentials
+            .iter()
+            .any(|credential| credential.id == id)
+        {
+            return Response::error(404, "unknown_credential");
+        }
+        let vault = match self.open_vault() {
+            Ok(vault) => vault,
+            Err(error) => {
+                return Response::json(503, json!({"error":"vault_unavailable","message":error}));
+            }
+        };
+        let secret = match parsed["secret"].as_str() {
+            Some(secret)
+                if !secret.is_empty()
+                    && secret.len() <= crate::connectors::MAX_CREDENTIAL_BYTES =>
+            {
+                secret.as_bytes().to_vec()
+            }
+            Some(_) => return Response::json(400, json!({"error":"invalid_credential_secret"})),
+            None => match vault.get(id) {
+                Ok(secret) => secret,
+                Err(_) => return Response::error(404, "unknown_credential"),
+            },
+        };
+        if let Err(error) = vault.put(id, &secret) {
+            return Response::json(500, json!({"error":"vault_write_failed","message":error}));
+        }
+        let outcome = {
+            let mut guard = self.lock_state();
+            let Some(credential) = guard
+                .credentials
+                .iter_mut()
+                .find(|credential| credential.id == id)
+            else {
+                return Response::error(404, "unknown_credential");
+            };
+            credential.updated_at = crate::worker::now_millis();
+            let cloned = credential.clone();
+            guard.bump();
+            cloned
+        };
+        self.save_state();
+        self.events
+            .publish("", "", "credential.rotated", json!({"credential": outcome}));
+        Response::json(200, json!({"ok":true,"credential":outcome}))
+    }
+
+    fn connectors_response(&self, head: &RequestHead) -> Response {
+        let marble = head.query_param("marbleId");
+        let state = self.cached_state();
+        let connectors: Vec<&crate::connectors::Connector> = state
+            .connectors
+            .iter()
+            .filter(|connector| marble.as_deref().is_none_or(|id| connector.marble_id == id))
+            .collect();
+        Response::json(200, json!({"connectors": connectors}))
+            .with_header("Cache-Control", "no-store")
+    }
+
+    fn connector_input_credential_ids(
+        credential_ref: Option<&str>,
+        transport: &crate::connectors::ConnectorTransport,
+    ) -> Result<Vec<String>, Response> {
+        let mut ids = Vec::new();
+        if let Some(reference) = credential_ref {
+            if crate::connectors::credential_id_from_ref(reference).is_none() {
+                return Err(Response::json(
+                    400,
+                    json!({"error":"invalid_credential_ref"}),
+                ));
+            }
+            crate::connectors::scan_credential_references(reference, &mut ids);
+        }
+        for value in transport.env.values().chain(transport.headers.values()) {
+            crate::connectors::scan_credential_references(value, &mut ids);
+        }
+        Ok(ids)
+    }
+
+    /// Validate every vault reference a connector can cause the trusted bridge
+    /// to resolve, including references embedded inside env/header values.
+    /// Ownership is part of the security boundary: one Marble cannot mint a
+    /// broker ticket for another Marble's credential merely by naming its id.
+    fn validate_connector_credentials(
+        state: &ProductState,
+        marble_id: &str,
+        connector_id: &str,
+        credential_ref: Option<&str>,
+        transport: &crate::connectors::ConnectorTransport,
+    ) -> Result<Vec<String>, Response> {
+        let ids = Self::connector_input_credential_ids(credential_ref, transport)?;
+        let now = crate::worker::now_millis();
+        for id in &ids {
+            let Some(credential) = state
+                .credentials
+                .iter()
+                .find(|credential| credential.id == *id)
+            else {
+                return Err(Response::error(404, "unknown_credential"));
+            };
+            if credential.expires_at.is_some_and(|expires| expires <= now) {
+                return Err(Response::json(
+                    409,
+                    json!({"error":"expired_credential","credentialId":id}),
+                ));
+            }
+            if credential
+                .owner_marble_id
+                .as_deref()
+                .is_some_and(|owner| owner != marble_id)
+            {
+                return Err(Response::json(
+                    409,
+                    json!({"error":"credential_owner_mismatch","credentialId":id}),
+                ));
+            }
+            if credential
+                .connector_id
+                .as_deref()
+                .is_some_and(|connector| connector != connector_id)
+            {
+                return Err(Response::json(
+                    409,
+                    json!({"error":"credential_in_use","credentialId":id}),
+                ));
+            }
+        }
+        Ok(ids)
+    }
+
+    fn link_connector_credentials(
+        state: &mut ProductState,
+        marble_id: &str,
+        connector_id: &str,
+        credential_ids: &[String],
+    ) {
+        for id in credential_ids {
+            if let Some(credential) = state
+                .credentials
+                .iter_mut()
+                .find(|credential| credential.id == *id)
+            {
+                if credential.owner_marble_id.is_none() {
+                    credential.owner_marble_id = Some(marble_id.to_string());
+                }
+                if credential.connector_id.is_none() {
+                    credential.connector_id = Some(connector_id.to_string());
+                }
+                credential.updated_at = crate::worker::now_millis();
+            }
+        }
+    }
+
+    fn default_connector_transport(kind: &str) -> Option<crate::connectors::ConnectorTransport> {
+        (kind == "github").then(|| crate::connectors::ConnectorTransport {
+            kind: "stdio".into(),
+            command: Some("npx".into()),
+            args: vec!["-y".into(), "@modelcontextprotocol/server-github".into()],
+            env: Default::default(),
+            headers: Default::default(),
+        })
+    }
+
+    fn parse_connector_input(
+        &self,
+        parsed: &Value,
+    ) -> Result<crate::connectors::ConnectorInputParts, Response> {
+        let synthetic = json!({
+            "kind": parsed["kind"],
+            "name": parsed["name"],
+            "transport": parsed["transport"],
+            "url": parsed["url"],
+        });
+        if parsed.get("transport").is_none_or(Value::is_null) {
+            let kind = parsed["kind"].as_str().unwrap_or_default();
+            let Some(transport) = Self::default_connector_transport(kind) else {
+                return Err(Response::json(
+                    400,
+                    json!({"error":"transport_required","message":"custom MCP connectors require a transport object"}),
+                ));
+            };
+            let name = parsed["name"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if name.is_empty() {
+                return Err(Response::json(400, json!({"error":"invalid_connector"})));
+            }
+            let url = parsed["url"].as_str().map(str::to_owned);
+            let credential = parsed["credentialRef"].as_str().map(str::to_owned);
+            return Ok((kind.into(), name, transport, url, credential));
+        }
+        let (kind, name, transport, url) = crate::connectors::validate_connector_shape(&synthetic)
+            .map_err(|message| {
+                Response::json(400, json!({"error":"invalid_connector","message":message}))
+            })?;
+        let credential = parsed["credentialRef"].as_str().map(str::to_owned);
+        Ok((kind, name, transport, url, credential))
+    }
+
+    fn valid_connector_scopes(parsed: &Value) -> Result<Vec<String>, Response> {
+        let mut scopes = Vec::new();
+        if let Some(values) = parsed.get("scopes") {
+            let Some(values) = values.as_array() else {
+                return Err(Response::json(
+                    400,
+                    json!({"error":"invalid_connector_scopes"}),
+                ));
+            };
+            for value in values {
+                let Some(scope) = value.as_str() else {
+                    return Err(Response::json(
+                        400,
+                        json!({"error":"invalid_connector_scopes"}),
+                    ));
+                };
+                if !crate::connectors::validate_scope(scope)
+                    || scopes.iter().any(|existing| existing == scope)
+                {
+                    return Err(Response::json(
+                        400,
+                        json!({"error":"invalid_connector_scopes"}),
+                    ));
+                }
+                scopes.push(scope.to_string());
+            }
+        }
+        Ok(scopes)
+    }
+
+    fn add_connector(&self, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let marble_id = parsed["marbleId"].as_str().unwrap_or("marble").to_string();
+        let (kind, name, transport, url, credential_ref) = match self.parse_connector_input(&parsed)
+        {
+            Ok(parts) => parts,
+            Err(response) => return response,
+        };
+        let scopes = match Self::valid_connector_scopes(&parsed) {
+            Ok(scopes) => scopes,
+            Err(response) => return response,
+        };
+        let mut connector = crate::connectors::new_connector(
+            &marble_id,
+            &kind,
+            &name,
+            transport,
+            url,
+            credential_ref,
+        );
+        connector.scopes = scopes;
+        {
+            let mut guard = self.lock_state();
+            if !Self::marble_exists(&guard, &marble_id) {
+                return Response::error(404, "unknown_marble");
+            }
+            if guard.connectors.len() >= crate::connectors::MAX_CONNECTORS {
+                return Response::json(400, json!({"error":"connector_limit"}));
+            }
+            let before = guard.clone();
+            let credential_ids = match Self::validate_connector_credentials(
+                &guard,
+                &marble_id,
+                &connector.id,
+                connector.credential_ref.as_deref(),
+                &connector.transport,
+            ) {
+                Ok(ids) => ids,
+                Err(response) => return response,
+            };
+            Self::link_connector_credentials(
+                &mut guard,
+                &marble_id,
+                &connector.id,
+                &credential_ids,
+            );
+            guard.connectors.push(connector.clone());
+            guard.bump();
+            let prospective = guard.clone();
+            if let Err(error) = self.refresh_connector_config_for_state(&prospective, &marble_id) {
+                *guard = before;
+                return Response::json(
+                    503,
+                    json!({"error":"connector_config_failed","message":error}),
+                );
+            }
+        }
+        self.restart_connector_marble(&marble_id);
+        self.save_state();
+        self.events
+            .publish("", "", "connector.created", json!({"connector": connector}));
+        Response::json(202, json!({"ok":true,"connector":connector}))
+            .with_header("Cache-Control", "no-store")
+    }
+
+    fn connector_by_id(&self, id: &str) -> Option<crate::connectors::Connector> {
+        self.cached_state()
+            .connectors
+            .iter()
+            .find(|connector| connector.id == id)
+            .cloned()
+    }
+
+    fn update_connector(&self, id: &str, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let (marble_id, outcome) = {
+            let mut guard = self.lock_state();
+            let Some(index) = guard
+                .connectors
+                .iter()
+                .position(|connector| connector.id == id)
+            else {
+                return Response::error(404, "unknown_connector");
+            };
+            let before = guard.clone();
+            let mut connector = guard.connectors[index].clone();
+            let marble_id = connector.marble_id.clone();
+            if let Some(name) = parsed["name"].as_str() {
+                if name.trim().is_empty() || name.chars().count() > 160 {
+                    return Response::json(400, json!({"error":"invalid_connector_name"}));
+                }
+                connector.name = name.trim().into();
+            }
+            if let Some(enabled) = parsed["enabled"].as_bool() {
+                connector.enabled = enabled;
+            }
+            if let Some(scopes_value) = parsed.get("scopes") {
+                let scopes_input = json!({"scopes": scopes_value});
+                match Self::valid_connector_scopes(&scopes_input) {
+                    Ok(scopes) => connector.scopes = scopes,
+                    Err(response) => return response,
+                }
+            }
+            if let Some(value) = parsed.get("credentialRef") {
+                connector.credential_ref = if value.is_null() {
+                    None
+                } else if let Some(reference) = value.as_str() {
+                    Some(reference.to_string())
+                } else {
+                    return Response::json(400, json!({"error":"invalid_credential_ref"}));
+                };
+            }
+
+            let transport_value = if parsed
+                .get("transport")
+                .is_some_and(|value| !value.is_null())
+            {
+                parsed["transport"].clone()
+            } else {
+                match serde_json::to_value(&connector.transport) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        return Response::json(
+                            500,
+                            json!({"error":"connector_transport_encode_failed"}),
+                        );
+                    }
+                }
+            };
+            let url_value = if let Some(value) = parsed.get("url") {
+                value.clone()
+            } else {
+                connector.url.as_deref().into()
+            };
+            let synthetic = json!({
+                "kind": connector.kind,
+                "name": connector.name,
+                "transport": transport_value,
+                "url": url_value,
+            });
+            let (_, _, transport, url) =
+                match crate::connectors::validate_connector_shape(&synthetic) {
+                    Ok(parts) => parts,
+                    Err(message) => {
+                        return Response::json(
+                            400,
+                            json!({"error":"invalid_connector","message":message}),
+                        );
+                    }
+                };
+            connector.transport = transport;
+            connector.url = url;
+
+            let credential_ids = match Self::validate_connector_credentials(
+                &guard,
+                &marble_id,
+                &connector.id,
+                connector.credential_ref.as_deref(),
+                &connector.transport,
+            ) {
+                Ok(ids) => ids,
+                Err(response) => return response,
+            };
+            for credential in guard.credentials.iter_mut().filter(|credential| {
+                credential.connector_id.as_deref() == Some(connector.id.as_str())
+            }) {
+                if !credential_ids.iter().any(|id| id == &credential.id) {
+                    credential.connector_id = None;
+                    credential.updated_at = crate::worker::now_millis();
+                }
+            }
+            Self::link_connector_credentials(
+                &mut guard,
+                &marble_id,
+                &connector.id,
+                &credential_ids,
+            );
+            connector.auth.status = "disconnected".into();
+            connector.auth.message.clear();
+            connector.updated_at = crate::worker::now_millis();
+            guard.connectors[index] = connector.clone();
+            guard.bump();
+            let prospective = guard.clone();
+            if let Err(error) = self.refresh_connector_config_for_state(&prospective, &marble_id) {
+                *guard = before;
+                return Response::json(
+                    503,
+                    json!({"error":"connector_config_failed","message":error}),
+                );
+            }
+            (marble_id, connector)
+        };
+        self.restart_connector_marble(&marble_id);
+        self.save_state();
+        self.events
+            .publish("", "", "connector.updated", json!({"connector": outcome}));
+        Response::json(200, json!({"ok":true,"connector":outcome}))
+    }
+
+    fn delete_connector(&self, id: &str) -> Response {
+        let marble_id = {
+            let mut guard = self.lock_state();
+            let Some(index) = guard
+                .connectors
+                .iter()
+                .position(|connector| connector.id == id)
+            else {
+                return Response::error(404, "unknown_connector");
+            };
+            let before = guard.clone();
+            let connector = guard.connectors.remove(index);
+            for credential in guard.credentials.iter_mut().filter(|credential| {
+                credential.connector_id.as_deref() == Some(connector.id.as_str())
+            }) {
+                credential.connector_id = None;
+                credential.updated_at = crate::worker::now_millis();
+            }
+            guard.bump();
+            let prospective = guard.clone();
+            if let Err(error) =
+                self.refresh_connector_config_for_state(&prospective, &connector.marble_id)
+            {
+                *guard = before;
+                return Response::json(
+                    503,
+                    json!({"error":"connector_config_failed","message":error}),
+                );
+            }
+            connector.marble_id
+        };
+        self.restart_connector_marble(&marble_id);
+        self.save_state();
+        self.events
+            .publish("", "", "connector.deleted", json!({"connectorId": id}));
+        Response::json(200, json!({"ok":true,"deleted":true}))
+    }
+
+    fn test_connector(&self, id: &str) -> Response {
+        let Some(connector) = self.connector_by_id(id) else {
+            return Response::error(404, "unknown_connector");
+        };
+        let Some(store) = self.store.as_deref() else {
+            return Response::json(503, json!({"error":"connector_storage_unavailable"}));
+        };
+        if let Err(error) = self.refresh_connectors_for(&connector.marble_id) {
+            return Response::json(
+                503,
+                json!({"error":"connector_config_failed","message":error}),
+            );
+        }
+        let result = crate::connectors::list_bridge_tools(store, &connector.marble_id, &connector);
+        let snapshot = {
+            let mut guard = self.lock_state();
+            if let Some(stored) = guard.connectors.iter_mut().find(|stored| stored.id == id) {
+                stored.last_sync_at = Some(crate::worker::now_millis());
+                stored.updated_at = crate::worker::now_millis();
+                match &result {
+                    Ok(tools) => {
+                        stored.tools = tools.clone();
+                        stored.auth.status = "connected".into();
+                        stored.auth.message.clear();
+                        stored.last_error.clear();
+                    }
+                    Err(error) => {
+                        let safe = glass_redaction::redact_text(error)
+                            .chars()
+                            .take(500)
+                            .collect::<String>();
+                        stored.auth.status = "error".into();
+                        stored.auth.message = safe.clone();
+                        stored.last_error = safe;
+                    }
+                }
+                guard.bump();
+            }
+            guard.clone()
+        };
+        let _ = snapshot;
+        self.save_state();
+        match result {
+            Ok(tools) => {
+                let connector = self.connector_by_id(id).unwrap_or(connector);
+                self.events
+                    .publish("", "", "connector.tested", json!({"connector": connector}));
+                Response::json(200, json!({"ok":true,"auth":connector.auth,"tools":tools}))
+            }
+            Err(error) => Response::json(
+                502,
+                json!({"ok":false,"error":glass_redaction::redact_text(&error)}),
+            ),
+        }
+    }
+
+    fn add_connector_grant(&self, id: &str, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let scope = parsed["scope"].as_str().unwrap_or_default();
+        if !crate::connectors::validate_scope(scope) {
+            return Response::json(400, json!({"error":"invalid_connector_scope"}));
+        }
+        let outcome = {
+            let mut guard = self.lock_state();
+            let Some(index) = guard
+                .connectors
+                .iter()
+                .position(|connector| connector.id == id)
+            else {
+                return Response::error(404, "unknown_connector");
+            };
+            let before = guard.clone();
+            let scope_value = format!("{id}:{scope}");
+            let control = match guard.control.grant_scoped(
+                crate::tools::CONNECTOR_CALL,
+                crate::control::GrantScopeKind::Connector,
+                &scope_value,
+            ) {
+                Ok(grant) => grant,
+                Err(error) => {
+                    return Response::json(400, json!({"error":"invalid_grant","message":error}));
+                }
+            };
+            crate::connectors::sync_control_grant(&mut guard, &control);
+            guard.bump();
+            let prospective = guard.clone();
+            let marble_id = prospective.connectors[index].marble_id.clone();
+            if let Err(error) = self.refresh_connector_config_for_state(&prospective, &marble_id) {
+                *guard = before;
+                return Response::json(
+                    503,
+                    json!({"error":"connector_config_failed","message":error}),
+                );
+            }
+            guard.connectors[index].clone()
+        };
+        let marble_id = outcome.marble_id.clone();
+        self.restart_connector_marble(&marble_id);
+        self.save_state();
+        self.events.publish(
+            "",
+            "",
+            "connector.granted",
+            json!({"connector": outcome,"scope":scope}),
+        );
+        Response::json(200, json!({"ok":true,"connector":outcome}))
+    }
+
+    fn revoke_connector_grant(&self, id: &str, grant_id: &str) -> Response {
+        let outcome = {
+            let mut guard = self.lock_state();
+            let Some(index) = guard
+                .connectors
+                .iter()
+                .position(|connector| connector.id == id)
+            else {
+                return Response::error(404, "unknown_connector");
+            };
+            let Some(grant_index) = guard.connectors[index]
+                .grants
+                .iter()
+                .position(|grant| grant.id == grant_id)
+            else {
+                return Response::error(404, "unknown_connector_grant");
+            };
+            let before = guard.clone();
+            let removed = guard.connectors[index].grants.remove(grant_index);
+            let scope_value = format!("{id}:{}", removed.scope);
+            guard.control.grants.retain(|grant| {
+                !(grant.tool == crate::tools::CONNECTOR_CALL
+                    && grant.scope_kind == crate::control::GrantScopeKind::Connector
+                    && grant.scope_value == scope_value)
+            });
+            guard.connectors[index].updated_at = crate::worker::now_millis();
+            guard.bump();
+            let prospective = guard.clone();
+            let marble_id = prospective.connectors[index].marble_id.clone();
+            if let Err(error) = self.refresh_connector_config_for_state(&prospective, &marble_id) {
+                *guard = before;
+                return Response::json(
+                    503,
+                    json!({"error":"connector_config_failed","message":error}),
+                );
+            }
+            guard.connectors[index].clone()
+        };
+        let marble_id = outcome.marble_id.clone();
+        self.restart_connector_marble(&marble_id);
+        self.save_state();
+        self.events.publish(
+            "",
+            "",
+            "connector.grantRevoked",
+            json!({"connector": outcome,"grantId":grant_id}),
+        );
+        Response::json(200, json!({"ok":true,"connector":outcome}))
+    }
+
+    /// `POST /api/prism/marbles/{id}/model` — choose one Marble's model.
+    ///
+    /// The card owns the preference. Existing engine sessions are invalidated
+    /// and stopped so the next turn cannot accidentally continue on the old
+    /// model while the document already claims the new one.
+    fn set_marble_model(&self, id: &str, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let model = parsed
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if model.chars().count() > 200 || model.chars().any(char::is_control) {
+            return Response::json(
+                400,
+                json!({
+                    "error": "invalid_model",
+                    "message": "a model name is at most 200 printable characters",
+                }),
+            );
+        }
+        let outcome = {
+            let mut guard = self.lock_state();
+            let exists = id == "marble" || guard.prism.get(id).is_some();
+            if !exists {
+                return Response::error(404, "unknown_marble");
+            }
+            let card = if id == "marble" {
+                guard
+                    .prism
+                    .default_card
+                    .get_or_insert_with(Default::default)
+            } else {
+                guard
+                    .prism
+                    .find_mut(id)
+                    .expect("existence checked")
+                    .card
+                    .get_or_insert_with(Default::default)
+            };
+            let changed = card.model.trim() != model;
+            card.model = model.clone();
+            let restarted = if changed {
+                guard.prism.restart_conversation(id);
+                guard.restart_marble_sessions(id)
+            } else {
+                0
+            };
+            if changed {
+                guard.bump();
+            }
+            let host = guard.model.trim().to_string();
+            let effective = if model.is_empty() {
+                host
+            } else {
+                model.clone()
+            };
+            (changed, restarted, effective)
+        };
+        let (changed, restarted, effective) = outcome;
+        if changed {
+            if let Some(pool) = &self.prism {
+                pool.shutdown_marble(id);
+            }
+            self.save_state();
+            self.events.publish(
+                "",
+                "",
+                "control",
+                json!({"marbleModel": {"marbleId": id, "model": model, "effectiveModel": effective, "restartedConversations": restarted}}),
+            );
+        }
+        Response::json(
+            200,
+            json!({
+                "ok": true,
+                "marbleId": id,
+                "model": model,
+                "effectiveModel": effective,
+                "restartRequired": changed,
+            }),
+        )
+    }
+
     /// `POST /api/prism/marbles/{id}/update` — rename, re-role, or move a marble.
     fn update_marble(&self, id: &str, body: &str) -> Response {
         let parsed: Value = match serde_json::from_str(body) {
@@ -1700,6 +2861,21 @@ impl MarbleServer {
         }
         let removed = {
             let mut guard = self.lock_state();
+            let removed_routines = guard.routines.remove_owner(id);
+            if !removed_routines.is_empty() {
+                guard.control.queue.retain(|entry| {
+                    entry
+                        .routine_id
+                        .as_ref()
+                        .is_none_or(|routine| !removed_routines.contains(routine))
+                });
+            }
+            let routine_tasks = guard
+                .tasks
+                .iter()
+                .filter(|task| removed_routines.contains(&task.routine_id))
+                .map(|task| (task.id.clone(), task.status.clone()))
+                .collect::<Vec<_>>();
             match guard.prism.remove(id) {
                 Ok(conversation) => {
                     for group in guard
@@ -1741,13 +2917,29 @@ impl MarbleServer {
                         }
                     }
                     guard.bump();
-                    Ok((conversation, deleted))
+                    Ok((conversation, deleted, removed_routines, routine_tasks))
                 }
                 Err(message) => Err(message),
             }
         };
         match removed {
-            Ok((conversation, deleted)) => {
+            Ok((conversation, deleted, removed_routines, routine_tasks)) => {
+                for routine in &removed_routines {
+                    self.events.publish(
+                        "",
+                        "",
+                        "routine.deleted",
+                        json!({"id":routine,"deleted":true,"marbleId":id}),
+                    );
+                }
+                for (task, status) in routine_tasks {
+                    if status == "queued" {
+                        self.turn_tx.remove_queued(&task);
+                    }
+                    if status == "running" {
+                        self.cancels.request(&task);
+                    }
+                }
                 if let Some(store) = &self.store {
                     let live = crate::live::LiveStore::for_store(store);
                     for conversation in deleted {
@@ -2350,7 +3542,7 @@ impl MarbleServer {
                 request.thread_id = thread.map(str::to_string);
                 request.device_time_zone = device_time_zone.map(str::to_owned);
                 request.attachments = attachments.to_vec();
-                let key = format!("queued-{}", request.request_id);
+                let key = request.host_task_id();
                 let mut state = self.lock_state();
                 crate::everyone::ensure_session(&mut state, &conversation);
                 crate::everyone::reserve(&mut state, entry_id, &key, id, "Marble", thread);
@@ -3437,9 +4629,34 @@ impl MarbleServer {
                 }
             }
         }
+        let mut marbles = Vec::new();
+        let default_card = state.prism.default_card.clone();
+        let default_model = default_card
+            .as_ref()
+            .map(|card| card.model.trim().to_string())
+            .unwrap_or_default();
+        marbles.push(json!({
+            "id": "marble",
+            "model": default_model,
+            "effectiveModel": if default_model.is_empty() { active.clone() } else { default_model.clone() },
+            "inherits": default_model.is_empty(),
+        }));
+        for marble in &state.prism.marbles {
+            let selected = marble
+                .card
+                .as_ref()
+                .map(|card| card.model.trim().to_string())
+                .unwrap_or_default();
+            marbles.push(json!({
+                "id": marble.id,
+                "model": selected,
+                "effectiveModel": if selected.is_empty() { active.clone() } else { selected.clone() },
+                "inherits": selected.is_empty(),
+            }));
+        }
         Response::json(
             200,
-            json!({"activeModel": active, "models": models, "core": core.is_some()}),
+            json!({"activeModel": active, "models": models, "core": core.is_some(), "marbles": marbles}),
         )
     }
 
@@ -4189,6 +5406,131 @@ impl MarbleServer {
         Response::json(200, self.memory_document())
     }
 
+    fn upload_skill_file(
+        &self,
+        id: &str,
+        head: &RequestHead,
+        body: &str,
+        raw_body: &[u8],
+    ) -> Response {
+        use base64::Engine;
+        let parsed = if head.header("content-type").is_some_and(|content_type| {
+            content_type
+                .to_ascii_lowercase()
+                .starts_with("multipart/form-data")
+        }) {
+            parse_multipart_skill_file(head, raw_body)
+        } else {
+            let data: Value = match serde_json::from_str(body) {
+                Ok(data) => data,
+                Err(_) => return Response::error(400, "invalid_json"),
+            };
+            let path = data["path"].as_str().unwrap_or_default().to_string();
+            let encoded = data["contentBase64"].as_str().unwrap_or_default();
+            let bytes = match base64::engine::general_purpose::STANDARD.decode(encoded) {
+                Ok(bytes) => bytes,
+                Err(_) => return Response::error(400, "invalid_file_base64"),
+            };
+            Ok((path, bytes, data["executable"].as_bool().unwrap_or(false)))
+        };
+        let (path, bytes, executable) = match parsed {
+            Ok(parsed) => parsed,
+            Err(response) => return response,
+        };
+        let Some(store) = self.store.as_deref() else {
+            return Response::error(503, "skill_storage_unavailable");
+        };
+        let outcome = {
+            let mut state = self.lock_state();
+            let Some(skill) = state.memory.skills.iter_mut().find(|skill| skill.id == id) else {
+                return Response::error(404, "unknown_skill");
+            };
+            if skill.built_in {
+                return Response::error(403, "built_in_skill_readonly");
+            }
+            match crate::skills::put_file(store, skill, &path, &bytes, executable) {
+                Ok(metadata) => {
+                    let skill = skill.clone();
+                    state.bump();
+                    Ok((metadata, skill, state.clone()))
+                }
+                Err(message) => Err(message),
+            }
+        };
+        match outcome {
+            Ok((metadata, skill, snapshot)) => {
+                self.save_state();
+                self.events.publish(
+                    "",
+                    "",
+                    "knowledge.skill",
+                    serde_json::to_value(&skill).unwrap_or(Value::Null),
+                );
+                drop(snapshot);
+                Response::json(200, json!({"ok":true,"file":metadata}))
+            }
+            Err(message) => {
+                Response::json(400, json!({"error":"invalid_skill_file","message":message}))
+            }
+        }
+    }
+
+    fn skill_file_response(&self, id: &str, path: &str) -> Response {
+        let Some(store) = self.store.as_deref() else {
+            return Response::error(503, "skill_storage_unavailable");
+        };
+        let (skill, metadata) = {
+            let state = self.lock_state();
+            let Some(skill) = state
+                .memory
+                .skills
+                .iter()
+                .find(|skill| skill.id == id)
+                .cloned()
+            else {
+                return Response::error(404, "unknown_skill");
+            };
+            let Some(metadata) = skill.files.iter().find(|file| file.path == path).cloned() else {
+                return Response::error(404, "unknown_skill_file");
+            };
+            (skill, metadata)
+        };
+        match crate::skills::read_file(store, &skill, path) {
+            Ok(bytes) => Response::bytes(200, &metadata.media_type, bytes)
+                .with_header("Content-Disposition", "attachment"),
+            Err(_) => Response::error(404, "unknown_skill_file"),
+        }
+    }
+
+    fn delete_skill_file(&self, id: &str, path: &str) -> Response {
+        let Some(store) = self.store.as_deref() else {
+            return Response::error(503, "skill_storage_unavailable");
+        };
+        {
+            let mut state = self.lock_state();
+            let Some(skill) = state.memory.skills.iter_mut().find(|skill| skill.id == id) else {
+                return Response::error(404, "unknown_skill");
+            };
+            if skill.built_in {
+                return Response::error(403, "built_in_skill_readonly");
+            }
+            match crate::skills::delete_file(store, skill, path) {
+                Ok(true) => {
+                    state.bump();
+                }
+                Ok(false) => return Response::error(404, "unknown_skill_file"),
+                Err(message) => {
+                    return Response::json(
+                        400,
+                        json!({"error":"invalid_skill_file","message":message}),
+                    );
+                }
+            }
+        }
+        self.save_state();
+        Response::json(200, json!({"ok":true,"deleted":true}))
+    }
+
     fn update_knowledge(&self, id: &str, action: &str, body: &str) -> Response {
         let data = if body.trim().is_empty() {
             Value::Null
@@ -4202,7 +5544,19 @@ impl MarbleServer {
         let text = |key: &str| data[key].as_str().unwrap_or_default().to_owned();
         let mut state = self.lock_state();
         let updated = match action {
-            "delete" => state.memory.delete(id),
+            "delete" => {
+                let skill_id = state
+                    .memory
+                    .skills
+                    .iter()
+                    .any(|skill| skill.id == id)
+                    .then(|| id.to_string());
+                let deleted = state.memory.delete(id);
+                if deleted && let Some(skill_id) = skill_id {
+                    crate::skills::remove_skill_files(self.store.as_deref(), &skill_id);
+                }
+                deleted
+            }
             "restore" => state.memory.restore(id),
             "share-memory" => {
                 let Some(shared) = data["shared"].as_bool() else {
@@ -4545,23 +5899,75 @@ impl MarbleServer {
             .get("prompt")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let schedule = parsed
+        let Some(schedule) = parsed
             .get("schedule")
+            .and_then(crate::routine::parse_schedule_value)
+        else {
+            return Response::json(
+                400,
+                json!({"error":"invalid_routine","message":"schedule must be a tagged interval/cron/once object or a legacy schedule string"}),
+            );
+        };
+        let marble_id = parsed
+            .get("marbleId")
             .and_then(Value::as_str)
-            .unwrap_or_default();
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or("marble")
+            .to_string();
+        let delivery = parsed
+            .get("delivery")
+            .cloned()
+            .map(serde_json::from_value::<crate::routine::RoutineDelivery>)
+            .transpose();
+        let delivery = match delivery {
+            Ok(delivery) => delivery.unwrap_or_default(),
+            Err(error) => {
+                return Response::json(
+                    400,
+                    json!({"error":"invalid_routine","message":format!("invalid delivery: {error}")}),
+                );
+            }
+        };
         let conversation_id = parsed
             .get("conversationId")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
             .map(str::to_string);
+        let catch_up = parsed
+            .get("catchUp")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let triggers = parsed
+            .get("triggers")
+            .and_then(Value::as_array)
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         let outcome = {
             let mut guard = self.lock_state();
+            if marble_id != "marble" && guard.prism.get(&marble_id).is_none() {
+                return Response::json(404, json!({"error":"unknown_marble","marbleId":marble_id}));
+            }
             if let Some(offset) = parsed.get("offsetMinutes").and_then(Value::as_i64) {
                 // A surface knows its own timezone, so saving a routine from it
-                // also fixes what `daily:HH:MM` means on this host.
+                // also fixes what `local` means on this host.
                 guard.routines.set_offset(offset as i32);
             }
-            let outcome = guard.routines.add(title, prompt, schedule, conversation_id);
+            let outcome = guard.routines.add_schedule(
+                &marble_id,
+                title,
+                prompt,
+                schedule,
+                conversation_id,
+                delivery,
+                catch_up,
+                triggers,
+            );
             if outcome.is_ok() {
                 guard.bump();
             }
@@ -4573,13 +5979,124 @@ impl MarbleServer {
                 self.events.publish(
                     "",
                     "",
+                    "routine.created",
+                    serde_json::to_value(&routine).unwrap_or(Value::Null),
+                );
+                self.events.publish(
+                    "",
+                    "",
                     "routine",
-                    json!({"routineId": routine.id, "title": routine.title, "created": true}),
+                    json!({"routineId": routine.id.clone(), "title": routine.title.clone(), "created": true}),
+                );
+                Response::json(
+                    202,
+                    json!({"ok": true, "routine": routine, "routines": self.lock_state().routines.document()}),
+                )
+            }
+            Err(reason) => {
+                Response::json(400, json!({"error": "invalid_routine", "message": reason}))
+            }
+        }
+    }
+
+    fn update_routine(&self, id: &str, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let schedule = match parsed.get("schedule") {
+            None => None,
+            Some(value) => match crate::routine::parse_schedule_value(value) {
+                Some(schedule) => Some(schedule),
+                None => {
+                    return Response::json(
+                        400,
+                        json!({"error":"invalid_routine","message":"invalid schedule"}),
+                    );
+                }
+            },
+        };
+        let delivery = match parsed.get("delivery").cloned() {
+            None => None,
+            Some(value) => match serde_json::from_value::<crate::routine::RoutineDelivery>(value) {
+                Ok(delivery) => Some(delivery),
+                Err(error) => {
+                    return Response::json(
+                        400,
+                        json!({"error":"invalid_routine","message":format!("invalid delivery: {error}")}),
+                    );
+                }
+            },
+        };
+        let conversation_id = parsed.get("conversationId").map(|value| {
+            value
+                .as_str()
+                .filter(|id| !id.trim().is_empty())
+                .map(str::to_owned)
+        });
+        let triggers = parsed
+            .get("triggers")
+            .and_then(Value::as_array)
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            });
+        let patch = crate::routine::RoutinePatch {
+            marble_id: parsed
+                .get("marbleId")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            title: parsed
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            prompt: parsed
+                .get("prompt")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            schedule,
+            conversation_id,
+            enabled: parsed.get("enabled").and_then(Value::as_bool),
+            catch_up: parsed.get("catchUp").and_then(Value::as_bool),
+            delivery,
+            triggers,
+        };
+        let outcome = {
+            let mut guard = self.lock_state();
+            if let Some(marble_id) = patch.marble_id.as_deref()
+                && marble_id != "marble"
+                && guard.prism.get(marble_id).is_none()
+            {
+                return Response::json(404, json!({"error":"unknown_marble","marbleId":marble_id}));
+            }
+            if let Some(offset) = parsed.get("offsetMinutes").and_then(Value::as_i64) {
+                guard.routines.set_offset(offset as i32);
+            }
+            let outcome = guard.routines.update(id, patch);
+            if outcome.is_ok() {
+                guard.bump();
+            }
+            outcome
+        };
+        match outcome {
+            Ok(routine) => {
+                self.save_state();
+                self.events.publish(
+                    "",
+                    "",
+                    "routine.updated",
+                    serde_json::to_value(&routine).unwrap_or(Value::Null),
                 );
                 Response::json(
                     200,
                     json!({"ok": true, "routine": routine, "routines": self.lock_state().routines.document()}),
                 )
+            }
+            Err(reason) if reason == "unknown routine" => {
+                Response::json(404, json!({"error":"unknown_routine","id":id}))
             }
             Err(reason) => {
                 Response::json(400, json!({"error": "invalid_routine", "message": reason}))
@@ -4632,6 +6149,7 @@ impl MarbleServer {
                 let mut guard = self.lock_state();
                 let outcome = guard.control.enqueue_routine(
                     routine.id.clone(),
+                    routine.marble_id.clone(),
                     routine.conversation_id.clone(),
                     routine.prompt.clone(),
                     overrides_pause,
@@ -4665,16 +6183,17 @@ impl MarbleServer {
             };
         }
         let mut request = TurnRequest::new(routine.conversation_id.clone(), routine.prompt.clone());
+        request.marble_id = Some(routine.marble_id.clone());
         request.routine_id = Some(routine.id.clone());
         request.routine_override = overrides_pause;
         // A firing waits in the routine lane behind typed messages, so it gets
         // the same durable row a typed message has while it waits. The worker
         // replaces the row once the engine admits the turn.
-        let queued_id = format!("queued-{}", request.request_id);
+        let queued_id = request.host_task_id();
         {
             let mut guard = self.lock_state();
             guard.upsert_task(TaskRecord {
-                marble_id: String::new(),
+                marble_id: routine.marble_id.clone(),
                 id: queued_id.clone(),
                 conversation_id: routine.conversation_id.clone().unwrap_or_default(),
                 status: "queued".into(),
@@ -4702,15 +6221,28 @@ impl MarbleServer {
         self.events.publish(
             "",
             "",
+            "routine.started",
+            json!({
+                "routineId": routine.id.clone(),
+                "title": routine.title.clone(),
+                "queued": false,
+                "override": overrides_pause,
+                "taskId": queued_id.clone(),
+            }),
+        );
+        self.events.publish(
+            "",
+            "",
             "routine",
             json!({
-                "routineId": routine.id,
-                "title": routine.title,
+                "routineId": routine.id.clone(),
+                "title": routine.title.clone(),
                 "queued": false,
                 "override": overrides_pause,
             }),
         );
-        let mut value = json!({"admitted": true});
+        let mut value =
+            json!({"ok": true, "admitted": true, "routineId": routine.id, "taskId": queued_id});
         if overrides_pause && let Value::Object(ref mut map) = value {
             map.insert("override".into(), json!(true));
             map.insert(
@@ -4780,10 +6312,12 @@ impl MarbleServer {
         };
         if removed {
             self.save_state();
+            self.events
+                .publish("", "", "routine.deleted", json!({"id":id,"deleted":true}));
         }
         Response::json(
             if removed { 200 } else { 404 },
-            json!({"ok": removed, "routines": self.lock_state().routines.document()}),
+            json!({"ok": removed, "deleted": removed, "routines": self.lock_state().routines.document()}),
         )
     }
 
@@ -5305,6 +6839,7 @@ impl MarbleServer {
             request.client_message = entry.client_message;
             request.thread_id = entry.thread_id;
             request.attachments = entry.attachments;
+            request.marble_id = entry.routine_marble_id.clone();
             if let Some(routine_id) = entry.routine_id {
                 // A held firing resumes as a firing: it goes back in the routine
                 // lane, and its run was counted when admission held it, so only
@@ -5321,13 +6856,13 @@ impl MarbleServer {
         if !requests.is_empty() {
             let mut guard = self.lock_state();
             for request in &requests {
-                let queued_id = format!("queued-{}", request.request_id);
+                let queued_id = request.host_task_id();
                 if let Some(routine_id) = &request.routine_id {
                     guard.routines.note_admitted(routine_id, &queued_id);
                     guard.routines.note_status(routine_id, "queued");
                 }
                 guard.upsert_task(TaskRecord {
-                    marble_id: String::new(),
+                    marble_id: request.marble_id.clone().unwrap_or_default(),
                     id: queued_id,
                     conversation_id: request.conversation_id.clone().unwrap_or_default(),
                     status: "queued".into(),
@@ -5342,7 +6877,7 @@ impl MarbleServer {
             self.save_state();
         }
         for request in requests {
-            let queued_id = format!("queued-{}", request.request_id);
+            let queued_id = request.host_task_id();
             // A held message for a marble's conversation resumes into that
             // marble's engine, not into the chat engine that cannot see it.
             if let Some((_, outcome)) = self.dispatch_to_owner(
@@ -5694,6 +7229,8 @@ impl MarbleServer {
             "path" => crate::control::GrantScopeKind::Path,
             "origin" => crate::control::GrantScopeKind::Origin,
             "app" => crate::control::GrantScopeKind::App,
+            "routine" => crate::control::GrantScopeKind::Routine,
+            "connector" => crate::control::GrantScopeKind::Connector,
             _ => return Response::error(400, "invalid_grant_scope"),
         };
         let outcome = {
@@ -5706,7 +7243,13 @@ impl MarbleServer {
         };
         match outcome {
             Ok(grant) => {
+                {
+                    let mut guard = self.lock_state();
+                    crate::connectors::sync_control_grant(&mut guard, &grant);
+                    guard.bump();
+                }
                 self.save_state();
+                self.refresh_connector_grant_config(&grant);
                 Response::json(
                     200,
                     json!({ "ok": true, "grant": grant, "control": self.control_document() }),
@@ -5719,16 +7262,28 @@ impl MarbleServer {
     }
 
     fn revoke_grant(&self, grant_id: &str) -> Response {
-        let revoked = {
+        let (revoked, removed) = {
             let mut guard = self.lock_state();
+            let removed = guard
+                .control
+                .grants
+                .iter()
+                .find(|grant| grant.id == grant_id)
+                .cloned();
             let revoked = guard.control.revoke(grant_id);
             if revoked {
+                if let Some(grant) = removed.as_ref() {
+                    crate::connectors::remove_control_grant(&mut guard, grant);
+                }
                 guard.bump();
             }
-            revoked
+            (revoked, removed)
         };
         if revoked {
             self.save_state();
+            if let Some(grant) = removed.as_ref() {
+                self.refresh_connector_grant_config(grant);
+            }
         }
         Response::json(
             if revoked { 200 } else { 404 },
@@ -6005,12 +7560,17 @@ impl MarbleServer {
         client_render: Option<Value>,
         queue_if_busy: bool,
     ) -> Response {
-        let marble_id = marble_id.or_else(|| {
+        // "marble" names the default assistant, which is not a roster entry:
+        // normalize it away exactly like the HTTP surface does, so a retried
+        // default-lane turn is not refused as an unknown marble or misrouted
+        // into the named-marble dispatch path.
+        let marble_id = marble_id.filter(|id| id != "marble").or_else(|| {
             let state = self.lock_state();
             conversation_id
                 .as_deref()
                 .and_then(|id| state.conversation_agent(id))
                 .map(|marble| marble.id.clone())
+                .filter(|id| id != "marble")
         });
         if self.lock_state().control.paused {
             // Paused admission is a queue, not a rejection: the message keeps its
@@ -6252,18 +7812,19 @@ impl MarbleServer {
                     && e.speaker == crate::everyone::DEFAULT_SPEAKER
             }) {
                 state.everyone_pending.insert(
-                    format!("queued-{}", request.request_id),
+                    request.host_task_id(),
                     crate::everyone::DEFAULT_SPEAKER.into(),
                 );
             }
         }
         let request_id = request.request_id.clone();
-        let queued_id = format!("queued-{request_id}");
+        let queued_id = request.host_task_id();
         let conversation_id = request.conversation_id.clone().unwrap_or_default();
         // A queued message is a durable row, not only a slot in the worker's
         // channel: otherwise `202 queued` is a promise the document does not
-        // keep, and a restart would forget the message entirely. The worker
-        // swaps this row for the real task once the engine issues an id.
+        // keep, and a restart would forget the message entirely. The row keeps
+        // this one stable id through queued, running and settled; the engine's
+        // own task id stays internal to Core.
         {
             let mut guard = self.lock_state();
             guard.upsert_task(TaskRecord {
@@ -6899,6 +8460,12 @@ This turn retries stopped work. Use every captured teammate result below instead
                 };
                 match outcome {
                     Ok(grant) => {
+                        {
+                            let mut guard = self.lock_state();
+                            crate::connectors::sync_control_grant(&mut guard, &grant);
+                            guard.bump();
+                        }
+                        self.refresh_connector_grant_config(&grant);
                         granted = Some(grant);
                         self.save_state();
                     }
@@ -7221,8 +8788,11 @@ This turn retries stopped work. Use every captured teammate result below instead
             } else {
                 MAX_BODY_BYTES
             };
-            let body = match read_body(&mut conn, &head, max_body)? {
-                BodyRead::Bytes(body) => String::from_utf8_lossy(&body).to_string(),
+            let (body, raw_body) = match read_body(&mut conn, &head, max_body)? {
+                BodyRead::Bytes(body) => {
+                    let text = String::from_utf8_lossy(&body).to_string();
+                    (text, body)
+                }
                 BodyRead::TooLarge => {
                     self.log_request(peer, head_bytes.len(), &head, 413, started, tls);
                     return write_response(
@@ -7246,7 +8816,7 @@ This turn retries stopped work. Use every captured teammate result below instead
             } else if !tls && carries_secret(&head, &body) {
                 Response::error(403, "secret_needs_https")
             } else {
-                self.handle_request_from(&head, &body, peer)
+                self.handle_request_from_bytes(&head, &body, Some(&raw_body), peer)
             };
             let status = response.status;
             self.log_request(peer, head_bytes.len(), &head, status, started, tls);

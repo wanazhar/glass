@@ -40,6 +40,10 @@ pub struct MarbleTurn {
     pub device_time_zone: Option<String>,
     /// Unique per turn; the durable request id is scoped to the conversation.
     pub request_id: String,
+    /// Stable host task id when one was admitted through the product queue.
+    /// Core still owns its engine task id internally; this is the durable id
+    /// surfaces and routines can rely on before the engine accepts the turn.
+    pub task_id: Option<String>,
     pub input: TurnInput,
 }
 
@@ -204,10 +208,10 @@ pub fn run_turn(
             .filter(|id| !id.is_empty())
             .unwrap_or_else(|| format!("chat-{}", crate::next_request_id()));
         let scoped = conversation.scoped_runtime(&id, turn.device_time_zone.as_deref())?;
-        turn.conversation_id = Some(id);
+        turn.conversation_id = Some(id.clone());
         if let Some(mut scoped) = scoped {
             let result = run_with_retry(&turn, &mut scoped, &mut options);
-            conversation.close_scoped_runtime(scoped);
+            conversation.close_scoped_runtime(scoped, &id);
             result
         } else {
             conversation.sync_time_zone(turn.device_time_zone.as_deref())?;
@@ -227,7 +231,7 @@ fn run_with_retry(
 ) -> Result<MarbleReply, MarbleError> {
     let product = conversation.product_state();
     let mut next = turn.clone();
-    let mut logical_task: Option<String> = None;
+    let mut logical_task: Option<String> = turn.task_id.clone();
     let mut attempt: u32 = 0;
     loop {
         let mut accepted = None;

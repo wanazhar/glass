@@ -76,6 +76,8 @@ fn hash(bytes: &[u8]) -> String {
 fn message_hash(m: &glass_mod_api::Message) -> String {
     use glass_mod_api::Message;
     let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    let redacted_arguments;
+    let redacted_body;
     let (tag, fields, count): (&str, [&str; 3], usize) = match m {
         Message::User(t) => ("user", [t, "", ""], 1),
         Message::Assistant(t) => ("assistant", [t, "", ""], 1),
@@ -97,12 +99,18 @@ fn message_hash(m: &glass_mod_api::Message) -> String {
             id,
             name,
             arguments,
-        } => ("call", [id, name, arguments], 3),
+        } => {
+            redacted_arguments = glass_redaction::redact_tool_arguments_text(name, arguments);
+            ("call", [id, name, redacted_arguments.as_str()], 3)
+        }
         Message::ToolResult {
             call_id,
             name,
             body,
-        } => ("result", [call_id, name, body], 3),
+        } => {
+            redacted_body = glass_redaction::redact_tool_result_text(name, body);
+            ("result", [call_id, name, redacted_body.as_str()], 3)
+        }
         Message::Image { media_type, data } => ("image", [media_type, data, ""], 2),
     };
     digest.update(tag.as_bytes());
@@ -464,14 +472,244 @@ pub fn bounded_optional(path: &Path, cap: usize) -> Result<Option<Vec<u8>>, Stri
     }
     Ok(Some(bytes))
 }
+fn diagnostic_write_lock() -> std::sync::MutexGuard<'static, ()> {
+    static WRITE_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    WRITE_LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
+fn redacted_logged_message_value(message: &mut serde_json::Value) {
+    let Some(object) = message.as_object_mut() else {
+        return;
+    };
+    let Some(name) = object
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    match object.get("type").and_then(serde_json::Value::as_str) {
+        Some("tool_call") => {
+            if let Some(arguments) = object.get_mut("arguments")
+                && let Some(text) = arguments.as_str()
+            {
+                *arguments = serde_json::Value::String(
+                    glass_redaction::redact_tool_arguments_text(&name, text),
+                );
+            }
+        }
+        Some("tool_result") => {
+            if let Some(body) = object.get_mut("body")
+                && let Some(text) = body.as_str()
+            {
+                *body = serde_json::Value::String(glass_redaction::redact_tool_result_text(
+                    &name, text,
+                ));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn redacted_journal_row(row: &serde_json::Value) -> serde_json::Value {
+    let mut contextual = row.clone();
+    if let Some(object) = contextual.as_object_mut() {
+        match object.get("kind").and_then(serde_json::Value::as_str) {
+            Some("model_request") => {
+                if let Some(messages) = object
+                    .get_mut("messages")
+                    .and_then(serde_json::Value::as_array_mut)
+                {
+                    for message in messages {
+                        redacted_logged_message_value(message);
+                    }
+                }
+            }
+            Some("tool_call") => {
+                if let Some(tool) = object
+                    .get("tool")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                {
+                    if let Some(arguments) = object.get_mut("arguments") {
+                        *arguments = if let Some(text) = arguments.as_str() {
+                            serde_json::Value::String(glass_redaction::redact_tool_arguments_text(
+                                &tool, text,
+                            ))
+                        } else {
+                            glass_redaction::redact_tool_arguments(&tool, arguments)
+                        };
+                    }
+                    if let Some(result) = object.get_mut("result") {
+                        if let Some(text) = result.as_str() {
+                            *result = glass_redaction::redact_tool_result(&tool, text);
+                        } else {
+                            let sensitive_input = glass_redaction::is_sensitive_input_tool(&tool);
+                            let private_result =
+                                sensitive_input || glass_redaction::is_private_surface_tool(&tool);
+                            if private_result
+                                && result.get("redacted") != Some(&serde_json::Value::Bool(true))
+                            {
+                                let kind = if sensitive_input {
+                                    "inputToolResult"
+                                } else {
+                                    "surfaceToolResult"
+                                };
+                                *result = serde_json::json!({
+                                    "redacted": true,
+                                    "kind": kind,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    glass_redaction::redact_value(&contextual)
+}
+
+fn redacted_journal_line(line: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(line) {
+        Ok(row) if row.is_object() => redacted_journal_row(&row).to_string(),
+        _ => serde_json::json!({
+            "kind": "unreadable_diagnostic",
+            "redacted": true,
+            "lengthBytes": line.len(),
+            "lengthChars": line.chars().count(),
+        })
+        .to_string(),
+    }
+}
+
+fn scrub_file(path: &Path) -> Result<(), String> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    if !metadata.file_type().is_file() {
+        return Ok(());
+    }
+    let mut input_options = std::fs::OpenOptions::new();
+    input_options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        input_options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let input = input_options
+        .open(path)
+        .map_err(|error| error.to_string())?;
+    let mut reader = BufReader::new(input);
+    let temporary = path.with_file_name(format!(
+        ".{}.scrub-{}-{}",
+        path.file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_else(|| "diagnostics".into()),
+        std::process::id(),
+        unix_millis()
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut output = match options.open(&temporary) {
+        Ok(output) => output,
+        Err(error) => {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error.to_string());
+        }
+    };
+    let result = (|| {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if reader
+                .read_line(&mut line)
+                .map_err(|error| error.to_string())?
+                == 0
+            {
+                break;
+            }
+            let content = line.strip_suffix('\n').unwrap_or(&line);
+            let content = content.strip_suffix('\r').unwrap_or(content);
+            if content.trim().is_empty() {
+                output
+                    .write_all(line.as_bytes())
+                    .map_err(|error| error.to_string())?;
+            } else {
+                output
+                    .write_all(redacted_journal_line(content).as_bytes())
+                    .map_err(|error| error.to_string())?;
+                output.write_all(b"\n").map_err(|error| error.to_string())?;
+            }
+        }
+        output.sync_all().map_err(|error| error.to_string())
+    })();
+    drop(reader);
+    drop(output);
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&temporary, path) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error.to_string());
+    }
+    if let Some(parent) = path.parent()
+        && let Ok(directory) = std::fs::File::open(parent)
+    {
+        let _ = directory.sync_all();
+    }
+    Ok(())
+}
+
+fn scrub_journal_once(path: &Path) {
+    static SCRUBBED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+        std::sync::OnceLock::new();
+    let first = {
+        let mut scrubbed = SCRUBBED
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if scrubbed.len() >= 4096 {
+            scrubbed.clear();
+        }
+        scrubbed.insert(path.to_path_buf())
+    };
+    if !first {
+        return;
+    }
+    let mut complete = true;
+    for candidate in (0..=2).map(|index| {
+        if index == 0 {
+            path.to_path_buf()
+        } else {
+            PathBuf::from(format!("{}.{index}", path.display()))
+        }
+    }) {
+        if candidate.exists() && scrub_file(&candidate).is_err() {
+            complete = false;
+        }
+    }
+    if !complete {
+        let mut scrubbed = SCRUBBED
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        scrubbed.remove(path);
+    }
+}
+
 fn append(path: &Path, value: &serde_json::Value) -> Result<(), String> {
     const MAX_LOG_BYTES: u64 = 16 * 1024 * 1024;
     const LOG_BACKUPS: usize = 2;
-    static WRITE_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-    let _write = WRITE_LOCK
-        .get_or_init(|| std::sync::Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let _write = diagnostic_write_lock();
+    scrub_journal_once(path);
     if path
         .metadata()
         .map(|metadata| metadata.is_file() && metadata.len() >= MAX_LOG_BYTES)
@@ -601,7 +839,7 @@ fn logged_message(message: &glass_mod_api::Message) -> serde_json::Value {
             "type": "tool_call",
             "id": id,
             "name": name,
-            "arguments": glass_redaction::redact_text(arguments),
+            "arguments": glass_redaction::redact_tool_arguments_text(name, arguments),
         }),
         Message::ToolResult {
             call_id,
@@ -612,7 +850,7 @@ fn logged_message(message: &glass_mod_api::Message) -> serde_json::Value {
             "type": "tool_result",
             "callId": call_id,
             "name": name,
-            "body": glass_redaction::redact_text(body),
+            "body": glass_redaction::redact_tool_result_text(name, body),
         }),
         Message::Image { media_type, data } => serde_json::json!({
             "role": "user",
@@ -670,8 +908,12 @@ pub(crate) fn log_tool_call(
     child_environment: Option<serde_json::Value>,
 ) {
     let arguments = serde_json::from_str::<serde_json::Value>(&call.arguments)
-        .map(|value| glass_redaction::redact_value(&value))
-        .unwrap_or_else(|_| serde_json::json!(glass_redaction::redact_text(&call.arguments)));
+        .map(|value| glass_redaction::redact_tool_arguments(&call.name, &value))
+        .unwrap_or_else(|_| {
+            let redacted = glass_redaction::redact_tool_arguments_text(&call.name, &call.arguments);
+            serde_json::from_str::<serde_json::Value>(&redacted)
+                .unwrap_or(serde_json::Value::String(redacted))
+        });
     let child_environment = child_environment.or_else(|| take_tool_child_environment(&call.id));
     let process_env = glass_redaction::environment_names();
     let env = child_environment
@@ -699,7 +941,8 @@ pub(crate) fn log_tool_call(
         "callId": call.id,
         "tool": call.name,
         "arguments": arguments,
-        "result": glass_redaction::redact_text(&outcome.body),
+        "result": glass_redaction::redact_tool_result(&call.name, &outcome.body),
+        "resultBytes": outcome.body.len(),
         "truncated": outcome.truncated,
         "exitCode": outcome.exit_code,
         "durationMs": duration_ms,
@@ -1022,5 +1265,159 @@ mod tests {
         assert!(!serde_json::to_string(&a).unwrap().contains("PRIVATE"));
         b.model = "other".into();
         assert_eq!(b.delta(Some(&a))["model_changed"], true);
+    }
+
+    #[test]
+    fn model_request_rows_redact_input_arguments_and_results_contextually() {
+        let arguments = serde_json::json!({
+            "action":"text",
+            "text":"typed-secret",
+            "x":0.5
+        })
+        .to_string();
+        let call = logged_message(&glass_mod_api::Message::ToolCall {
+            id: "call-1".into(),
+            name: "desktop_input".into(),
+            arguments,
+        });
+        let encoded = call.to_string();
+        assert!(!encoded.contains("typed-secret"), "{encoded}");
+        let arguments: serde_json::Value =
+            serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(arguments["action"], "text");
+        assert_eq!(arguments["x"], serde_json::json!(0.5));
+        assert!(arguments["text"]["redacted"].as_bool().unwrap());
+
+        let result = logged_message(&glass_mod_api::Message::ToolResult {
+            call_id: "call-1".into(),
+            name: "desktop_input".into(),
+            body: "could not type typed-secret".into(),
+        });
+        assert!(!result.to_string().contains("typed-secret"));
+        assert!(result["body"].as_str().unwrap().contains("inputToolResult"));
+
+        let ordinary = logged_message(&glass_mod_api::Message::ToolCall {
+            id: "call-2".into(),
+            name: "bash".into(),
+            arguments: serde_json::json!({"command":"printf hello"}).to_string(),
+        });
+        assert!(
+            ordinary["arguments"]
+                .as_str()
+                .unwrap()
+                .contains("printf hello")
+        );
+    }
+
+    #[test]
+    fn existing_request_and_tool_journals_are_scrubbed_before_new_appends() {
+        let dir =
+            std::env::temp_dir().join(format!("gc-request-journal-scrub-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let session = dir.join("session.jsonl");
+        let model_path = session.with_extension("model-requests.jsonl");
+        let tool_path = session.with_extension("tool-calls.jsonl");
+        std::fs::write(
+            &model_path,
+            concat!(
+                "{\"kind\":\"model_request\",\"messages\":[{\"role\":\"assistant\",\"type\":\"tool_call\",\"name\":\"desktop_input\",\"arguments\":\"{\\\"action\\\":\\\"text\\\",\\\"text\\\":\\\"typed-secret\\\",\\\"x\\\":0.5}\"},{\"role\":\"user\",\"type\":\"tool_result\",\"name\":\"desktop_input\",\"body\":\"could not type typed-secret\"}]}\n",
+                "not-json typed-secret\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &tool_path,
+            concat!(
+                "{\"kind\":\"tool_call\",\"tool\":\"desktop_input\",\"arguments\":{\"action\":\"text\",\"text\":\"typed-secret\",\"target\":\"name=Password\"},\"result\":\"could not type typed-secret\"}\n",
+                "{\"kind\":\"tool_call\",\"tool\":\"desktop_observe\",\"arguments\":{\"query\":\"Password\"},\"result\":\"field value typed-secret\"}\n"
+            ),
+        )
+        .unwrap();
+
+        append(
+            &model_path,
+            &serde_json::json!({"kind":"model_request","messages":[]}),
+        )
+        .unwrap();
+        append(
+            &tool_path,
+            &serde_json::json!({"kind":"tool_call","tool":"bash","arguments":{"command":"printf hello"},"result":"hello"}),
+        )
+        .unwrap();
+
+        let model_journal = std::fs::read_to_string(&model_path).unwrap();
+        assert!(!model_journal.contains("typed-secret"), "{model_journal}");
+        assert!(model_journal.contains("inputToolResult"), "{model_journal}");
+        assert!(
+            model_journal.contains("unreadable_diagnostic"),
+            "{model_journal}"
+        );
+        let tool_journal = std::fs::read_to_string(&tool_path).unwrap();
+        assert!(!tool_journal.contains("typed-secret"), "{tool_journal}");
+        assert!(tool_journal.contains("name=Password"), "{tool_journal}");
+        assert!(tool_journal.contains("inputToolResult"), "{tool_journal}");
+        assert!(tool_journal.contains("surfaceToolResult"), "{tool_journal}");
+        assert!(tool_journal.contains("printf hello"), "{tool_journal}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn request_and_tool_journals_write_redacted_input_rows_to_disk() {
+        let dir =
+            std::env::temp_dir().join(format!("gc-request-input-redaction-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let session = dir.join("session.jsonl");
+        let arguments = serde_json::json!({
+            "action":"text",
+            "text":"typed-secret",
+            "target":"name=Password"
+        })
+        .to_string();
+        let messages = [
+            glass_mod_api::Message::ToolCall {
+                id: "call-1".into(),
+                name: "desktop_input".into(),
+                arguments: arguments.clone(),
+            },
+            glass_mod_api::Message::ToolResult {
+                call_id: "call-1".into(),
+                name: "desktop_input".into(),
+                body: "could not type typed-secret".into(),
+            },
+        ];
+        let request = Request {
+            model: "mock",
+            system: "system",
+            messages: &messages,
+            tools: &[],
+            max_tokens: 128,
+            reasoning: None,
+        };
+        log_full_request(&session, &request, "test", 1);
+        let model_journal =
+            std::fs::read_to_string(session.with_extension("model-requests.jsonl")).unwrap();
+        assert!(!model_journal.contains("typed-secret"), "{model_journal}");
+        assert!(model_journal.contains("name=Password"), "{model_journal}");
+        assert!(model_journal.contains("lengthBytes"), "{model_journal}");
+
+        let call = glass_mod_api::ToolCall {
+            id: "call-1".into(),
+            name: "desktop_input".into(),
+            arguments,
+        };
+        let outcome = crate::tools::Outcome::err("could not type typed-secret");
+        let result_bytes = outcome.body.len();
+        log_tool_call(&session, "session", &dir, &call, &outcome, Some(7), None);
+        let tool_journal =
+            std::fs::read_to_string(session.with_extension("tool-calls.jsonl")).unwrap();
+        assert!(!tool_journal.contains("typed-secret"), "{tool_journal}");
+        let row: serde_json::Value =
+            serde_json::from_str(tool_journal.lines().next().unwrap()).unwrap();
+        assert_eq!(row["arguments"]["target"], "name=Password");
+        assert!(row["arguments"]["text"]["redacted"].as_bool().unwrap());
+        assert_eq!(row["result"]["kind"], "inputToolResult");
+        assert_eq!(row["resultBytes"], serde_json::json!(result_bytes));
+        assert_eq!(row["durationMs"], serde_json::json!(7));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

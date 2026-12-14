@@ -1124,6 +1124,7 @@ fn sandbox_conversation_runtime(
     session: &Path,
     workspace: &Path,
     config: &Path,
+    cli: &[String],
 ) -> Command {
     let store = session.parent().expect("session storage has a parent");
     let config = config
@@ -1158,6 +1159,15 @@ fn sandbox_conversation_runtime(
         parameter.push(path);
         sandbox.arg("-D").arg(parameter);
     }
+    // Connector configs and the trusted bridge live in the marble data
+    // directory, outside the session store the sandbox already carves out.
+    // The engine's extension children must read them to serve connectors at
+    // all; the vault's sealed records sit in a sibling directory that stays
+    // denied. The model's own commands never benefit from this: Core's inner
+    // strict sandbox allows them only its explicit paths, and this is not one.
+    let data_dir = store.parent().unwrap_or(store);
+    let connector_configs = data_dir.join("vault").join("mcp");
+    let connector_bridge = data_dir.join("connectors");
     let gitconfig = std::env::var_os("HOME")
         .map(|home| Path::new(&home).join(".gitconfig"))
         .unwrap_or_else(|| PathBuf::from("/dev/null"));
@@ -1172,6 +1182,31 @@ fn sandbox_conversation_runtime(
     let cargo = toolchain("CARGO_HOME", ".cargo");
     let cargo_credentials = cargo.join("credentials.toml");
     let cargo_credentials_legacy = cargo.join("credentials");
+    // An operator-allowed CLI keeps exactly its own configuration directories
+    // readable inside the outer chat sandbox, mirroring the allowance Core
+    // applies inside the engine. Names pass the same lowercase validation the
+    // control layer enforces, so a crafted entry can never widen the profile.
+    let cli_dirs: Vec<(String, PathBuf)> = cli
+        .iter()
+        .filter(|name| crate::control::valid_cli_tool_name(name))
+        .flat_map(|name| {
+            let upper = name.to_ascii_uppercase().replace('-', "_");
+            std::env::var_os("HOME")
+                .map(|home| {
+                    let home = Path::new(&home);
+                    [
+                        (
+                            format!("CLI_CONFIG_{upper}"),
+                            home.join(".config").join(name),
+                        ),
+                        (format!("CLI_DOTDIR_{upper}"), home.join(format!(".{name}"))),
+                    ]
+                })
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+        })
+        .collect();
     let browser = command_env(command, "GC_BROWSER_BIN").map(PathBuf::from);
     let chrome_app = macos_chrome_app();
     for (key, path) in [
@@ -1192,11 +1227,22 @@ fn sandbox_conversation_runtime(
             "CARGO_CREDENTIALS_LEGACY",
             cargo_credentials_legacy.as_path(),
         ),
+        ("CONNECTOR_CONFIGS", connector_configs.as_path()),
+        ("CONNECTOR_BRIDGE", connector_bridge.as_path()),
     ] {
         let mut parameter = std::ffi::OsString::from(format!("{key}="));
         parameter.push(path);
         sandbox.arg("-D").arg(parameter);
     }
+    for (key, path) in &cli_dirs {
+        let mut parameter = std::ffi::OsString::from(format!("{key}="));
+        parameter.push(path);
+        sandbox.arg("-D").arg(parameter);
+    }
+    let cli_reads: String = cli_dirs
+        .iter()
+        .map(|(key, _)| format!("\n    (subpath (param \"{key}\"))"))
+        .collect();
     let profile = sandbox_profile_with_credential_denies(
         r#"(version 1)
 (allow default)
@@ -1251,6 +1297,8 @@ fn sandbox_conversation_runtime(
     (regex #"^/private/var/folders/[^/]+/[^/]+/C/com\.apple\.DeveloperTools/")
     (regex #"^/private/var/folders/[^/]+/[^/]+/C/clang(/|$)")
     (literal (param "GITCONFIG"))
+    (subpath (param "CONNECTOR_CONFIGS"))
+    (subpath (param "CONNECTOR_BRIDGE"))
     (literal "/dev/null")
     (literal "/dev/random")
     (literal "/dev/urandom"))
@@ -1273,6 +1321,15 @@ fn sandbox_conversation_runtime(
         (require-not (subpath (param "WORKSPACE")))))
 (deny file-read-data file-write* (subpath (param "CORE_CONFIG")))"#,
     );
+    // sandbox-exec applies later rules last, so these trailing allows widen
+    // exactly the allowed CLIs' own config directories — nothing else. With
+    // no allowance the profile is untouched: a bare `(allow file-read-data)`
+    // here would unconfine every read.
+    let profile = if cli_reads.is_empty() {
+        profile
+    } else {
+        format!("{profile}(allow file-read-data{cli_reads})\n")
+    };
     sandbox
         .arg("-p")
         .arg(profile)
@@ -1291,10 +1348,9 @@ fn sandbox_conversation_runtime(
     for key in ["TMPDIR", "TMP", "TEMP"] {
         sandbox.env(key, session.join(".tmp"));
     }
-    sandbox.env("XDG_DATA_HOME", session.join(".core-data"));
+    sandbox.env("GLASS_CORE_DATA_HOME", session.join(".core-data"));
     sandbox.env("XDG_CACHE_HOME", session.join(".browser-cache"));
     sandbox.env("GLASS_CACHE_HOME", session.join(".browser-cache"));
-    sandbox.env("XDG_CONFIG_HOME", session.join(".browser-config"));
     sandbox.env("GLASS_CONFIG_HOME", session.join(".browser-config"));
     // Apple's Python writes bytecode under ~/Library/Caches, outside the chat.
     sandbox.env("PYTHONPYCACHEPREFIX", session.join(".tmp").join("pycache"));
@@ -4854,6 +4910,68 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_sandbox_carves_out_exactly_the_allowed_cli_config_dirs() {
+        let root = std::env::temp_dir().join(format!(
+            "glass-marble-sandbox-cli-{}",
+            crate::next_request_id()
+        ));
+        let session = root.join("conversation-sessions").join("session-test");
+        let workspace = session.join("workspace");
+        let config = root.join("core-config");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        // An allowed CLI earns a read carve-out for its config directories —
+        // unconditionally, so a CLI that logs in after the engine started is
+        // still covered.
+        let core = Command::new("/bin/sh");
+        let session = session.canonicalize().unwrap();
+        let workspace = workspace.canonicalize().unwrap();
+        let command = super::sandbox_conversation_runtime(
+            &core,
+            &session,
+            &workspace,
+            &config,
+            &["gh".to_string()],
+        );
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect();
+        let profile_position = args.iter().position(|arg| arg == "-p").unwrap();
+        let profile = &args[profile_position + 1];
+        assert!(
+            profile.contains("CLI_CONFIG_GH"),
+            "the profile reads the allowed CLI's own config directory"
+        );
+        let definitions: Vec<&String> = args
+            .iter()
+            .filter(|arg| arg.starts_with("CLI_CONFIG_GH="))
+            .collect();
+        assert_eq!(definitions.len(), 1, "the directory is passed as a param");
+
+        // …and an empty allowance adds no blanket read permission: a bare
+        // trailing `(allow file-read-data)` would unconfine everything.
+        let command =
+            super::sandbox_conversation_runtime(&core, &session, &workspace, &config, &[]);
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect();
+        let profile_position = args.iter().position(|arg| arg == "-p").unwrap();
+        let profile = &args[profile_position + 1];
+        assert!(
+            !profile.contains("CLI_CONFIG"),
+            "no allowance, no credential directories: {profile}"
+        );
+        assert!(
+            !profile.trim_end().ends_with("(allow file-read-data)"),
+            "an empty allowance never leaves a bare read-everything rule"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn macos_sandbox_denies_current_and_legacy_cargo_credentials() {
         let profile = super::sandbox_profile_with_credential_denies("(allow default)");
@@ -5031,7 +5149,7 @@ mod tests {
         let read = |root: &std::path::Path| {
             let mut command = std::process::Command::new("/bin/cat");
             command.arg(root.join("file"));
-            super::sandbox_conversation_runtime(&command, &session, &workspace, &config)
+            super::sandbox_conversation_runtime(&command, &session, &workspace, &config, &[])
                 .output()
                 .unwrap()
         };
@@ -5047,7 +5165,7 @@ mod tests {
         let mut cat = Command::new("/bin/cat");
         cat.arg(link);
         assert!(
-            !sandbox_conversation_runtime(&cat, &session, &workspace, &config)
+            !sandbox_conversation_runtime(&cat, &session, &workspace, &config, &[])
                 .output()
                 .unwrap()
                 .status
@@ -5057,7 +5175,7 @@ mod tests {
         let mut metadata = std::process::Command::new("/usr/bin/stat");
         metadata.arg(store);
         assert!(
-            super::sandbox_conversation_runtime(&metadata, &session, &workspace, &config)
+            super::sandbox_conversation_runtime(&metadata, &session, &workspace, &config, &[])
                 .output()
                 .unwrap()
                 .status
@@ -5066,7 +5184,7 @@ mod tests {
         let mut list = std::process::Command::new("/bin/ls");
         list.arg(store);
         assert!(
-            !super::sandbox_conversation_runtime(&list, &session, &workspace, &config)
+            !super::sandbox_conversation_runtime(&list, &session, &workspace, &config, &[])
                 .output()
                 .unwrap()
                 .status
@@ -5091,9 +5209,15 @@ mod tests {
         let write = |path: &Path| {
             let mut shell = Command::new("/bin/sh");
             shell.args(["-c", r#"printf test > "$1""#, "sh"]).arg(path);
-            sandbox_conversation_runtime(&shell, &session, &workspace, &dir.join("core-config"))
-                .output()
-                .unwrap()
+            sandbox_conversation_runtime(
+                &shell,
+                &session,
+                &workspace,
+                &dir.join("core-config"),
+                &[],
+            )
+            .output()
+            .unwrap()
         };
         assert!(write(&session.join("file")).status.success());
         assert!(write(&workspace.join("file")).status.success());

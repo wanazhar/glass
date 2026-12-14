@@ -1,0 +1,821 @@
+//! Marble connector configuration, credential metadata, and MCP invocation.
+//!
+//! Connector metadata is durable product state. Credential bytes are not: they
+//! live only in `vault.rs`. Runtime-facing MCP configuration contains vault
+//! references plus a scoped broker ticket, never the credential itself. The
+//! trusted bridge resolves references through the host-private broker and then
+//! strips the host environment before spawning connector children.
+
+use crate::state::ProductState;
+use crate::store::StateStore;
+use crate::worker::now_millis;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::PathBuf;
+
+/// The validated pieces of one connector registration: kind, display name,
+/// transport, optional URL and optional credential reference.
+pub(crate) type ConnectorInputParts = (
+    String,
+    String,
+    ConnectorTransport,
+    Option<String>,
+    Option<String>,
+);
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub const MAX_CONNECTORS: usize = 64;
+pub const MAX_CREDENTIAL_BYTES: usize = 64 * 1024;
+pub const CONNECTOR_CALL_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Durable metadata for one credential. `secret_ref` is a reference, never a
+/// decodable secret, and is safe to return to clients as metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialMetadata {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_marble_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connector_id: Option<String>,
+    pub created_at: u64,
+    pub updated_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+    pub secret_ref: String,
+}
+
+/// Transport configuration accepted by the API. Stdio uses command/args/env;
+/// Streamable HTTP uses the connector URL plus optional headers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectorTransport {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectorAuth {
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub message: String,
+}
+
+impl ConnectorAuth {
+    fn disconnected() -> Self {
+        Self {
+            status: "disconnected".into(),
+            account: None,
+            message: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectorGrant {
+    pub id: String,
+    pub scope: String,
+    pub created_at: u64,
+    #[serde(default)]
+    pub uses: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectorTool {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub input_schema: Value,
+}
+
+/// Durable connector metadata. It deliberately carries no credential bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Connector {
+    pub id: String,
+    pub marble_id: String,
+    pub kind: String,
+    pub name: String,
+    pub enabled: bool,
+    pub transport: ConnectorTransport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_ref: Option<String>,
+    #[serde(default)]
+    pub auth: ConnectorAuth,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<ConnectorGrant>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ConnectorTool>,
+    pub created_at: u64,
+    pub updated_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sync_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_error: String,
+}
+
+pub fn credential_ref(id: &str) -> String {
+    format!("marble-vault://credentials/{id}")
+}
+
+pub fn credential_id_from_ref(reference: &str) -> Option<&str> {
+    reference.strip_prefix("marble-vault://credentials/")
+}
+
+fn valid_name(value: &str, max: usize) -> bool {
+    !value.trim().is_empty()
+        && value.chars().count() <= max
+        && value.chars().all(|character| !character.is_control())
+}
+
+pub fn validate_scope(scope: &str) -> bool {
+    matches!(scope, "read" | "write" | "send" | "delete")
+}
+
+pub fn validate_connector_shape(
+    input: &Value,
+) -> Result<(String, String, ConnectorTransport, Option<String>), String> {
+    let kind = input["kind"].as_str().unwrap_or("mcp").trim().to_string();
+    let name = input["name"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if !valid_name(&kind, 64) || !valid_name(&name, 160) {
+        return Err("connector kind and name are required".into());
+    }
+    let transport: ConnectorTransport = serde_json::from_value(input["transport"].clone())
+        .map_err(|_| "connector transport is invalid".to_string())?;
+    if transport.kind != "stdio" && transport.kind != "streamable-http" {
+        return Err("connector transport type must be stdio or streamable-http".into());
+    }
+    let url = input["url"]
+        .as_str()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned);
+    if transport.kind == "stdio" {
+        let command = transport.command.as_deref().unwrap_or_default().trim();
+        if command.is_empty() || command.len() > 1024 || command.bytes().any(|byte| byte < 32) {
+            return Err("stdio connectors require a valid command".into());
+        }
+        if transport.args.len() > 32
+            || transport
+                .args
+                .iter()
+                .any(|arg| arg.len() > 4096 || arg.bytes().any(|byte| byte < 32))
+        {
+            return Err("stdio connector arguments exceed their bounds".into());
+        }
+    } else {
+        let url = url.as_deref().unwrap_or_default();
+        if !url.starts_with("https://")
+            && !url.starts_with("http://127.")
+            && !url.starts_with("http://localhost")
+        {
+            return Err("streamable HTTP connectors require HTTPS or a loopback URL".into());
+        }
+    }
+    if transport.env.len() + transport.headers.len() > 32
+        || transport
+            .env
+            .iter()
+            .chain(transport.headers.iter())
+            .any(|(key, value)| {
+                key.len() > 128
+                    || value.len() > 4096
+                    || key.bytes().any(|byte| !(33..=126).contains(&byte))
+            })
+    {
+        return Err("connector environment or headers exceed their bounds".into());
+    }
+    let sensitive_key = |key: &str| {
+        let normalized: String = key
+            .chars()
+            .filter(|character| character.is_ascii_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect();
+        normalized.contains("token")
+            || normalized.contains("secret")
+            || normalized.contains("password")
+            || normalized.contains("apikey")
+            || normalized.contains("authorization")
+    };
+    if transport
+        .env
+        .iter()
+        .chain(transport.headers.iter())
+        .any(|(key, value)| {
+            sensitive_key(key)
+                && credential_id_from_ref(value).is_none()
+                && !value.contains("marble-vault://credentials/")
+        })
+    {
+        return Err(
+            "credential-valued connector environment and headers must use marble-vault references"
+                .into(),
+        );
+    }
+    Ok((kind, name, transport, url))
+}
+
+fn bridge_source() -> &'static str {
+    include_str!("../../../products/glass-core/extensions/mcp-bridge/mcp_bridge.py")
+}
+
+fn data_dir(store: &StateStore) -> Result<PathBuf, String> {
+    store
+        .data_dir()
+        .map(PathBuf::from)
+        .ok_or_else(|| "the state store has no data directory".to_string())
+}
+
+pub fn ensure_bridge(store: &StateStore) -> Result<PathBuf, String> {
+    let path = data_dir(store)?.join("connectors").join("mcp-bridge.py");
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(bridge_source()) {
+        crate::store::write_durably(&path, bridge_source().as_bytes())
+            .map_err(|error| error.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(path)
+}
+
+fn config_dir(store: &StateStore) -> PathBuf {
+    data_dir(store)
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("vault")
+        .join("mcp")
+}
+
+pub fn config_path(store: &StateStore, marble_id: &str) -> PathBuf {
+    let safe: String = marble_id
+        .bytes()
+        .filter(|byte| byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_'))
+        .map(char::from)
+        .collect();
+    config_dir(store).join(format!(
+        "{}.json",
+        if safe.is_empty() {
+            "marble"
+        } else {
+            safe.as_str()
+        }
+    ))
+}
+
+fn server_name(connector_id: &str) -> String {
+    let safe: String = connector_id
+        .bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() {
+                char::from(byte)
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("c_{safe}")
+}
+
+fn inferred_env_key(kind: &str) -> Option<&'static str> {
+    match kind {
+        "github" => Some("GITHUB_TOKEN"),
+        "slack" => Some("SLACK_BOT_TOKEN"),
+        "gmail" | "google-drive" | "google-calendar" | "google" => Some("GOOGLE_ACCESS_TOKEN"),
+        "notion" => Some("NOTION_TOKEN"),
+        _ => None,
+    }
+}
+
+fn connector_server_spec(connector: &Connector) -> Value {
+    if connector.transport.kind == "streamable-http" {
+        let mut headers = connector.transport.headers.clone();
+        if let Some(reference) = connector.credential_ref.as_deref()
+            && !headers.values().any(|value| value == reference)
+        {
+            headers.insert("Authorization".into(), format!("Bearer {reference}"));
+        }
+        return json!({
+            "type":"streamable-http",
+            "url": connector.url,
+            "headers": headers,
+        });
+    }
+    let mut command = Vec::new();
+    if let Some(program) = connector.transport.command.as_deref() {
+        command.push(Value::String(program.to_string()));
+    }
+    command.extend(
+        connector
+            .transport
+            .args
+            .iter()
+            .map(|arg| Value::String(arg.clone())),
+    );
+    let mut env = connector.transport.env.clone();
+    if let Some(reference) = connector.credential_ref.as_deref()
+        && !env.values().any(|value| value == reference)
+        && let Some(key) = inferred_env_key(&connector.kind)
+    {
+        env.insert(key.into(), reference.to_string());
+    }
+    json!({
+        "type":"stdio",
+        "command": command,
+        "env": env,
+    })
+}
+
+pub(crate) fn scan_credential_references(value: &str, ids: &mut Vec<String>) {
+    let mut rest = value;
+    while let Some(at) = rest.find("marble-vault://credentials/") {
+        rest = &rest[at + "marble-vault://credentials/".len()..];
+        let end = rest
+            .find(|character: char| {
+                !(character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+            })
+            .unwrap_or(rest.len());
+        let id = &rest[..end];
+        if !id.is_empty() && !ids.iter().any(|existing| existing == id) {
+            ids.push(id.to_string());
+        }
+        rest = &rest[end..];
+    }
+}
+
+pub(crate) fn credential_references(connector: &Connector) -> Vec<String> {
+    let mut ids = Vec::new();
+    if let Some(reference) = connector.credential_ref.as_deref() {
+        scan_credential_references(reference, &mut ids);
+    }
+    for value in connector
+        .transport
+        .env
+        .values()
+        .chain(connector.transport.headers.values())
+    {
+        scan_credential_references(value, &mut ids);
+    }
+    ids
+}
+
+/// Write the per-Marble MCP config consumed by the trusted bridge. The file
+/// is host-private even though it contains no credential values because its
+/// broker ticket authorizes brokered disclosure for this connector set.
+pub fn refresh_connector_config(
+    store: &StateStore,
+    state: &ProductState,
+    marble_id: &str,
+) -> Result<Option<PathBuf>, String> {
+    let connectors: Vec<&Connector> = state
+        .connectors
+        .iter()
+        .filter(|connector| connector.marble_id == marble_id && connector.enabled)
+        .collect();
+    let path = config_path(store, marble_id);
+    if connectors.is_empty() {
+        let _ = std::fs::remove_file(&path);
+        return Ok(None);
+    }
+    let mut servers = serde_json::Map::new();
+    let mut grants = serde_json::Map::new();
+    let mut credential_ids = Vec::new();
+    for connector in connectors {
+        servers.insert(server_name(&connector.id), connector_server_spec(connector));
+        let scopes: Vec<Value> = connector
+            .grants
+            .iter()
+            .filter(|grant| {
+                grant
+                    .expires_at
+                    .is_none_or(|expires| expires > now_millis())
+            })
+            .map(|grant| Value::String(grant.scope.clone()))
+            .collect();
+        grants.insert(server_name(&connector.id), Value::Array(scopes));
+        for id in credential_references(connector) {
+            let usable = state
+                .credentials
+                .iter()
+                .find(|credential| credential.id == id)
+                .is_some_and(|credential| {
+                    credential
+                        .expires_at
+                        .is_none_or(|expires| expires > now_millis())
+                });
+            if usable
+                && !credential_ids
+                    .iter()
+                    .any(|existing: &String| existing == &id)
+            {
+                credential_ids.push(id);
+            }
+        }
+    }
+    let mut document = json!({
+        "servers": servers,
+        "grants": grants,
+        "enforceGrants": true,
+        "defer": true,
+        "plugins": false,
+    });
+    if !credential_ids.is_empty() {
+        let broker = store
+            .connector_broker()
+            .ok_or_else(|| "credential broker is unavailable".to_string())?;
+        let ticket = broker.issue_ticket(credential_ids, Duration::ZERO)?;
+        document["vault"] = json!({
+            "socket": broker.socket_path(),
+            "ticket": ticket,
+        });
+    }
+    crate::vault::write_private(
+        &path,
+        serde_json::to_string_pretty(&document)
+            .map_err(|error| error.to_string())?
+            .as_bytes(),
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(Some(path))
+}
+
+pub fn refresh_all_connector_configs(
+    store: &StateStore,
+    state: &ProductState,
+) -> Result<(), String> {
+    let mut marble_ids: Vec<String> = state
+        .connectors
+        .iter()
+        .map(|connector| connector.marble_id.clone())
+        .chain(state.prism.marbles.iter().map(|agent| agent.id.clone()))
+        .collect();
+    marble_ids.push("marble".into());
+    marble_ids.sort();
+    marble_ids.dedup();
+    for marble_id in marble_ids {
+        refresh_connector_config(store, state, &marble_id)?;
+    }
+    Ok(())
+}
+
+/// Core extension specification for one Marble. Empty means there are no
+/// enabled connectors and no need to start the bridge in that lane.
+pub fn connector_extension(store: &StateStore, marble_id: &str) -> Option<String> {
+    let config = config_path(store, marble_id);
+    if !config.is_file() {
+        return None;
+    }
+    let bridge = data_dir(store)
+        .ok()?
+        .join("connectors")
+        .join("mcp-bridge.py");
+    if !bridge.is_file() {
+        return None;
+    }
+    let command = json!([
+        "python3",
+        bridge.to_string_lossy(),
+        "--config",
+        config.to_string_lossy()
+    ]);
+    Some(command.to_string())
+}
+
+fn run_bounded(mut command: Command, timeout: Duration) -> Result<(bool, String, String), String> {
+    command.stdin(Stdio::null());
+    command.stdout(Stdio::piped());
+    command.stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "stdout pipe is unavailable".to_string())?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "stderr pipe is unavailable".to_string())?;
+    let out_thread = std::thread::spawn(move || {
+        let mut output = String::new();
+        let _ = stdout.read_to_string(&mut output);
+        output
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut output = String::new();
+        let _ = stderr.read_to_string(&mut output);
+        output
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait().map_err(|error| error.to_string())? {
+            Some(status) => break Some(status),
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                break None;
+            }
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    let _ = child.wait();
+    let stdout = out_thread.join().unwrap_or_default();
+    let stderr = err_thread.join().unwrap_or_default();
+    Ok((
+        status.is_some_and(|status| status.success()),
+        stdout,
+        stderr,
+    ))
+}
+
+fn bridge_output(
+    store: &StateStore,
+    marble_id: &str,
+    operation: &str,
+    tool: &str,
+    arguments: &Value,
+) -> Result<Value, String> {
+    let bridge = ensure_bridge(store)?;
+    let config = config_path(store, marble_id);
+    if !config.is_file() {
+        return Err("the connector runtime is not configured for this Marble".into());
+    }
+    let mut command = Command::new("python3");
+    command
+        .arg(bridge)
+        .arg("--config")
+        .arg(config)
+        .arg(operation);
+    if operation == "--call" {
+        command.arg(tool).arg(arguments.to_string());
+    }
+    let (success, stdout, stderr) = run_bounded(command, CONNECTOR_CALL_TIMEOUT)?;
+    let output = stdout.trim();
+    if output.is_empty() {
+        let detail = stderr
+            .lines()
+            .next()
+            .unwrap_or("the connector bridge produced no output");
+        return Err(glass_redaction::redact_text(detail));
+    }
+    let value: Value = serde_json::from_str(output)
+        .map_err(|_| "the connector bridge produced invalid output".to_string())?;
+    if !success && value["ok"] != true {
+        return Err(glass_redaction::redact_text(
+            value["error"]
+                .as_str()
+                .unwrap_or("the connector bridge failed"),
+        ));
+    }
+    Ok(value)
+}
+
+pub fn list_bridge_tools(
+    store: &StateStore,
+    marble_id: &str,
+    connector: &Connector,
+) -> Result<Vec<ConnectorTool>, String> {
+    let output = bridge_output(store, marble_id, "--list", "", &Value::Null)?;
+    if output["ok"] != true {
+        return Err(glass_redaction::redact_text(
+            output["error"]
+                .as_str()
+                .unwrap_or("the connector bridge could not list tools"),
+        ));
+    }
+    let server = server_name(&connector.id);
+    Ok(output["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|tool| tool["server"].as_str() == Some(server.as_str()))
+        .take(128)
+        .map(|tool| ConnectorTool {
+            name: tool["name"].as_str().unwrap_or_default().to_string(),
+            description: tool["description"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .take(512)
+                .collect(),
+            input_schema: tool["inputSchema"].clone(),
+        })
+        .collect())
+}
+
+pub fn call_bridge_tool(
+    store: &StateStore,
+    marble_id: &str,
+    connector: &Connector,
+    tool: &str,
+    arguments: &Value,
+) -> Result<String, String> {
+    let full = format!("mcp__{}__{tool}", server_name(&connector.id));
+    let output = bridge_output(store, marble_id, "--call", &full, arguments)?;
+    if output["ok"] != true {
+        return Err(glass_redaction::redact_text(
+            output["error"]
+                .as_str()
+                .or_else(|| output["output"].as_str())
+                .unwrap_or("the connector call failed"),
+        ));
+    }
+    let text = output["output"].as_str().unwrap_or_default();
+    Ok(glass_redaction::redact_text(text))
+}
+
+pub fn required_connector_scope(tool: &str, description: &str) -> &'static str {
+    let normalized = format!("{} {}", tool, description)
+        .to_ascii_lowercase()
+        .replace(['-', '_'], " ");
+    let words: Vec<&str> = normalized.split_whitespace().collect();
+    if words
+        .iter()
+        .any(|word| matches!(*word, "delete" | "remove" | "trash" | "destroy" | "purge"))
+    {
+        "delete"
+    } else if words.iter().any(|word| {
+        matches!(
+            *word,
+            "send"
+                | "publish"
+                | "post"
+                | "share"
+                | "reply"
+                | "comment"
+                | "message"
+                | "email"
+                | "upload"
+        )
+    }) {
+        "send"
+    } else if words.iter().any(|word| {
+        matches!(
+            *word,
+            "search"
+                | "get"
+                | "list"
+                | "read"
+                | "fetch"
+                | "query"
+                | "view"
+                | "show"
+                | "find"
+                | "lookup"
+                | "download"
+                | "export"
+        )
+    }) {
+        "read"
+    } else {
+        "write"
+    }
+}
+
+pub fn grant_allows(connector: &Connector, scope: &str) -> Option<usize> {
+    connector.grants.iter().position(|grant| {
+        grant
+            .expires_at
+            .is_none_or(|expires| expires > now_millis())
+            && (grant.scope == scope || (scope == "read" && validate_scope(&grant.scope)))
+    })
+}
+
+/// Mirror one connector-scoped control grant into connector metadata. The
+/// control layer is the authorization source for interactive approvals, while
+/// the connector object is what clients render and what the MCP bridge reads.
+pub(crate) fn sync_control_grant(state: &mut ProductState, grant: &crate::control::ControlGrant) {
+    if grant.scope_kind != crate::control::GrantScopeKind::Connector {
+        return;
+    }
+    let Some((connector_id, scope)) = grant.scope_value.split_once(':') else {
+        return;
+    };
+    if !validate_scope(scope) && !matches!(scope, "read" | "write" | "send" | "delete") {
+        return;
+    }
+    if let Some(connector) = state
+        .connectors
+        .iter_mut()
+        .find(|connector| connector.id == connector_id)
+    {
+        if let Some(existing) = connector
+            .grants
+            .iter_mut()
+            .find(|existing| existing.scope == scope)
+        {
+            existing.expires_at = grant.expires_at;
+        } else {
+            connector.grants.push(ConnectorGrant {
+                id: format!("connector-grant-{}", crate::next_request_id()),
+                scope: scope.to_string(),
+                created_at: grant.created_at,
+                uses: 0,
+                expires_at: grant.expires_at,
+            });
+        }
+        connector.updated_at = now_millis();
+    }
+}
+
+/// Remove mirrored connector grants whose backing control grant was revoked.
+pub(crate) fn remove_control_grant(state: &mut ProductState, grant: &crate::control::ControlGrant) {
+    if grant.scope_kind != crate::control::GrantScopeKind::Connector {
+        return;
+    }
+    let Some((connector_id, scope)) = grant.scope_value.split_once(':') else {
+        return;
+    };
+    if let Some(connector) = state
+        .connectors
+        .iter_mut()
+        .find(|connector| connector.id == connector_id)
+    {
+        connector.grants.retain(|existing| existing.scope != scope);
+        connector.updated_at = now_millis();
+    }
+}
+
+pub fn new_credential(
+    label: &str,
+    kind: &str,
+    owner_marble_id: Option<String>,
+    connector_id: Option<String>,
+    expires_at: Option<u64>,
+) -> Result<CredentialMetadata, String> {
+    if !valid_name(label, 160) || !valid_name(kind, 64) {
+        return Err("credential label and kind are required".into());
+    }
+    let now = now_millis();
+    let id = format!("credential-{}", crate::next_request_id());
+    Ok(CredentialMetadata {
+        secret_ref: credential_ref(&id),
+        id,
+        label: label.trim().to_string(),
+        kind: kind.trim().to_string(),
+        owner_marble_id,
+        connector_id,
+        created_at: now,
+        updated_at: now,
+        last_used_at: None,
+        expires_at,
+    })
+}
+
+pub fn new_connector(
+    marble_id: &str,
+    kind: &str,
+    name: &str,
+    transport: ConnectorTransport,
+    url: Option<String>,
+    credential_ref: Option<String>,
+) -> Connector {
+    let now = now_millis();
+    Connector {
+        id: format!("connector-{}", crate::next_request_id()),
+        marble_id: marble_id.to_string(),
+        kind: kind.into(),
+        name: name.into(),
+        enabled: true,
+        transport,
+        url,
+        scopes: Vec::new(),
+        credential_ref,
+        auth: ConnectorAuth::disconnected(),
+        grants: Vec::new(),
+        tools: Vec::new(),
+        created_at: now,
+        updated_at: now,
+        last_sync_at: None,
+        last_error: String::new(),
+    }
+}

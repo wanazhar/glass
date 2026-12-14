@@ -50,6 +50,7 @@ pub(crate) fn engine_input(
     conversation_id: Option<&str>,
     owner: &str,
     text: &str,
+    current_task: Option<&str>,
 ) -> TurnInput {
     let text = unwrap_user_text(text);
     let mut input = to_turn_input(&InboundMessage::new(text));
@@ -65,9 +66,12 @@ pub(crate) fn engine_input(
     context.push(crate::conversation::REPLY_PRIVACY_GUIDANCE.into());
     if let Some(previous) = conversation_id.filter(|id| !id.is_empty()).and_then(|id| {
         state.tasks.iter().rev().find(|task| {
+            // The turn being composed already carries a durable running row,
+            // so the lookup must skip it explicitly; anything older in this
+            // conversation is the previous request the note is about.
             task.conversation_id == id
                 && task.status != "queued"
-                && !(task.status == "running" && task.id.starts_with("queued-"))
+                && current_task != Some(task.id.as_str())
         })
     }) && matches!(
         previous.status.as_str(),
@@ -211,7 +215,7 @@ mod tests {
         state.conversation_mut("existing");
         for owner in ["marble", "ada"] {
             for text in ["private question", "@everyone question"] {
-                let input = engine_input(&state, Some("existing"), owner, text);
+                let input = engine_input(&state, Some("existing"), owner, text, None);
                 assert!(
                     input
                         .text
@@ -239,7 +243,7 @@ mod tests {
         let mut state = ProductState::default();
         state.routines.offset_minutes = 480;
         for owner in ["marble", "ada"] {
-            let input = engine_input(&state, None, owner, "hello");
+            let input = engine_input(&state, None, owner, "hello", None);
             assert!(
                 input.text.contains("Current date and time:") && input.text.contains("UTC+08:00")
             );
@@ -253,7 +257,8 @@ mod tests {
             &state,
             Some("chat"),
             "marble",
-            "new"
+            "new",
+            None
         )));
         for status in ["cancelled", "failed", "interrupted"] {
             state.tasks = vec![TaskRecord {
@@ -262,7 +267,7 @@ mod tests {
                 status: status.into(),
                 ..Default::default()
             }];
-            let input = engine_input(&state, Some("chat"), "marble", "new");
+            let input = engine_input(&state, Some("chat"), "marble", "new", None);
             assert!(input.text.ends_with("[User message]\nnew"));
             assert!(input.context.is_empty());
             assert!(has_withdrawal(input));
@@ -270,9 +275,35 @@ mod tests {
                 &state,
                 Some("other"),
                 "marble",
-                "new"
+                "new",
+                None
             )));
-            assert!(!has_withdrawal(engine_input(&state, None, "marble", "new")));
+            assert!(!has_withdrawal(engine_input(
+                &state, None, "marble", "new", None
+            )));
+            // The turn being composed already holds a durable running row in
+            // this conversation; it must not shadow the withdrawn previous one.
+            state.tasks.push(TaskRecord {
+                id: "current".into(),
+                conversation_id: "chat".into(),
+                status: "running".into(),
+                ..Default::default()
+            });
+            assert!(has_withdrawal(engine_input(
+                &state,
+                Some("chat"),
+                "marble",
+                "new",
+                Some("current")
+            )));
+            assert!(!has_withdrawal(engine_input(
+                &state,
+                Some("chat"),
+                "marble",
+                "new",
+                Some("old")
+            )));
+            state.tasks.pop();
         }
         state.transcript.push(TranscriptEntry {
             task_id: "old".into(),
@@ -284,7 +315,8 @@ mod tests {
             &state,
             Some("chat"),
             "marble",
-            "new"
+            "new",
+            None
         )));
         state.transcript.clear();
         state.tasks[0].status = "completed".into();
@@ -292,7 +324,8 @@ mod tests {
             &state,
             Some("chat"),
             "marble",
-            "new"
+            "new",
+            None
         )));
     }
 
@@ -310,7 +343,7 @@ mod tests {
             .remember("Shared fact", "fact", "chat", true, "")
             .unwrap();
         for text in ["hello", "", "<script>user text</script>"] {
-            let input = engine_input(&state, Some("chat"), "marble", text);
+            let input = engine_input(&state, Some("chat"), "marble", text, None);
             let wire = serde_json::to_value(&input).unwrap();
             assert_eq!(wire.as_object().unwrap().len(), 1);
             assert!(wire.get("context").is_none());

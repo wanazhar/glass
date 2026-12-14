@@ -1364,7 +1364,7 @@ fn routines_can_be_added_run_paused_and_removed() {
         "/api/routines",
         r#"{"title":"Tidy","prompt":"tidy the notes","schedule":"every:30m","conversationId":"durable-fixture-1"}"#,
     );
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 202, "{body}");
     let created: Value = serde_json::from_str(&body).unwrap();
     let routine_id = created["routine"]["id"].as_str().unwrap().to_string();
     assert_eq!(created["routines"]["enabled"], json!(1));
@@ -1428,6 +1428,126 @@ fn routines_can_be_added_run_paused_and_removed() {
         200
     );
     assert_eq!(server.handle("POST", "/api/routines/nope/run", "").0, 404);
+}
+
+#[test]
+fn an_on_result_routine_posts_only_substantive_results() {
+    if !python3_available() {
+        return;
+    }
+    let mut fixture = NamedTurnFixture::new("routine-delivery");
+    fixture.install_default_worker();
+    let add = |prompt: &str, delivery: Value| {
+        let (status, body) = fixture.post(
+            "/api/routines",
+            json!({
+                "title":"Deploy watch",
+                "prompt":prompt,
+                "schedule":{"kind":"interval","everySeconds":1800},
+                "delivery":delivery,
+            }),
+        );
+        assert_eq!(status, 202, "{body}");
+        body["routine"]["id"].as_str().unwrap().to_string()
+    };
+    let run = |routine_id: &str| {
+        let (status, body) = fixture.post(&format!("/api/routines/{routine_id}/run"), json!({}));
+        assert_eq!(status, 202, "{body}");
+    };
+    let transcript_rows = |task: &TaskRecord| {
+        fixture
+            .state
+            .lock()
+            .unwrap()
+            .transcript
+            .iter()
+            .filter(|entry| entry.task_id == task.id && entry.kind == "assistant")
+            .count()
+    };
+    let routine_status = |routine_id: &str| {
+        fixture
+            .state
+            .lock()
+            .unwrap()
+            .routines
+            .get(routine_id)
+            .map(|routine| routine.last_status.clone())
+    };
+
+    // A quiet run of an on-result routine settles without posting anything.
+    let quiet = add(
+        "check the deploy fixture-routine-quiet",
+        json!({"mode":"on_result","messageWhenNoResult":false}),
+    );
+    run(&quiet);
+    let quiet_task = fixture.completed("check the deploy fixture-routine-quiet");
+    assert_eq!(
+        transcript_rows(&quiet_task),
+        0,
+        "the sentinel answer must not reach the chat"
+    );
+    assert_eq!(routine_status(&quiet).as_deref(), Some("silent"));
+
+    // The engine only knows the sentinel because the host injected the
+    // contract for an on-result turn.
+    let sessions = fixture.session_root(&quiet_task.conversation_id, "marble");
+    let input: Value = serde_json::from_str(
+        &std::fs::read_to_string(sessions.join("fixture-input.json")).unwrap(),
+    )
+    .unwrap();
+    let input_text = serde_json::to_string(&input["input"]).unwrap();
+    assert!(
+        input_text.contains("MARBLE_ROUTINE_NO_RESULT"),
+        "the on-result instruction never reached the engine: {input_text}"
+    );
+
+    // A substantive answer still posts normally.
+    let loud = add(
+        "check the deploy fixture-routine-result",
+        json!({"mode":"on_result","messageWhenNoResult":false}),
+    );
+    run(&loud);
+    let loud_task = fixture.completed("check the deploy fixture-routine-result");
+    assert_eq!(transcript_rows(&loud_task), 1);
+    assert_eq!(routine_status(&loud).as_deref(), Some("completed"));
+    let state = fixture.state.lock().unwrap();
+    let row = state
+        .transcript
+        .iter()
+        .find(|entry| entry.task_id == loud_task.id && entry.kind == "assistant")
+        .unwrap();
+    assert_eq!(row.text, "The watched deploy finished green.");
+    drop(state);
+
+    // An always-deliver routine has no sentinel contract: the same words are
+    // ordinary output and post like any other answer.
+    let always = add(
+        "watch the deploy fixture-routine-quiet",
+        json!({"mode":"always","messageWhenNoResult":true}),
+    );
+    run(&always);
+    let always_task = fixture.completed("watch the deploy fixture-routine-quiet");
+    let rows: Vec<_> = fixture
+        .state
+        .lock()
+        .unwrap()
+        .transcript
+        .iter()
+        .filter(|entry| entry.task_id == always_task.id && entry.kind == "assistant")
+        .cloned()
+        .collect();
+    assert_eq!(rows.len(), 1, "always mode must not suppress output");
+    assert_eq!(rows[0].text, "MARBLE_ROUTINE_NO_RESULT");
+    let sessions = fixture.session_root(&always_task.conversation_id, "marble");
+    let input: Value = serde_json::from_str(
+        &std::fs::read_to_string(sessions.join("fixture-input.json")).unwrap(),
+    )
+    .unwrap();
+    let input_text = serde_json::to_string(&input["input"]).unwrap();
+    assert!(
+        !input_text.contains("no substantive new result"),
+        "always mode must not inject the sentinel contract"
+    );
 }
 
 #[test]
@@ -1725,7 +1845,7 @@ fn state_reports_retention_and_routines_can_skip_catch_up() {
         "/api/routines",
         r#"{"title":"Digest","prompt":"summarize","schedule":"every:1h"}"#,
     );
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 202, "{body}");
     let id = serde_json::from_str::<Value>(&body).unwrap()["routine"]["id"]
         .as_str()
         .unwrap()
@@ -1898,7 +2018,7 @@ fn a_daily_routine_takes_its_timezone_from_the_surface_that_saved_it() {
         "/api/routines",
         r#"{"title":"Digest","prompt":"summarize","schedule":"daily:09:00","offsetMinutes":330}"#,
     );
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 202, "{body}");
     let routines: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(routines["routines"]["offsetMinutes"], json!(330));
     let (status, body) = server.handle("POST", "/api/routines/offset", r#"{"offsetMinutes":-480}"#);
@@ -2093,7 +2213,7 @@ fn a_typed_message_runs_before_a_waiting_routine_firing() {
         "/api/routines",
         r#"{"title":"Tidy","prompt":"tidy the notes","schedule":"every:30m","conversationId":"durable-fixture-1"}"#,
     );
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 202, "{body}");
     let created: Value = serde_json::from_str(&body).unwrap();
     let routine_id = created["routine"]["id"].as_str().unwrap().to_string();
     let (status, body) = server.handle("POST", &format!("/api/routines/{routine_id}/run"), "");
@@ -4057,8 +4177,23 @@ fn the_tool_inventory_reports_both_owners() {
     let governed = tools["governed"].as_array().unwrap();
     assert_eq!(
         governed.len(),
-        if cfg!(target_os = "linux") { 23 } else { 15 }
+        if cfg!(target_os = "linux") { 31 } else { 23 }
     );
+    for owned in [
+        "glass.routine.create",
+        "glass.routine.list",
+        "glass.routine.update",
+        "glass.routine.delete",
+        "glass.skill.save",
+        "glass.skill.run",
+        "glass.connector.list",
+        "glass.connector.call",
+    ] {
+        assert!(
+            governed.iter().any(|tool| tool["name"] == json!(owned)),
+            "the inventory reports {owned}"
+        );
+    }
     assert!(
         governed
             .iter()
@@ -5970,11 +6105,34 @@ fn everyone_and_private_agents_share_native_tools_and_finish_visible_rows() {
                     .map(|line| serde_json::from_str(line).unwrap())
                     .collect();
             assert_eq!(executed.len(), if id == "marble" { 4 } else { 2 });
-            assert_eq!(executed.iter().filter(|e| e["task"] == task.id).count(), 2);
+            // Engine-side task ids stay internal to Core, so the
+            // cross-check keys on the conversation each turn ran in.
+            // Engine-side executions key on the engine conversation, which
+            // differs from the product surface id for shared sessions.
+            let engine_conversation = disk
+                .conversations
+                .iter()
+                .find(|record| record.id == task.conversation_id)
+                .map(|record| {
+                    if record.engine_conversation_id.is_empty() {
+                        record.id.clone()
+                    } else {
+                        record.engine_conversation_id.clone()
+                    }
+                })
+                .unwrap_or_else(|| task.conversation_id.clone());
+            assert_eq!(
+                executed
+                    .iter()
+                    .filter(|e| e["conversation"].as_str() == Some(engine_conversation.as_str()))
+                    .count(),
+                2,
+                "executions for {engine_conversation}: {executed:?}"
+            );
             let output = executed
                 .iter()
                 .rev()
-                .find(|e| e["task"] == task.id)
+                .find(|e| e["conversation"].as_str() == Some(engine_conversation.as_str()))
                 .unwrap()["output"]
                 .as_str()
                 .unwrap();
@@ -5996,6 +6154,14 @@ fn everyone_and_private_agents_share_native_tools_and_finish_visible_rows() {
         .unwrap();
         assert_eq!(options["toolMode"], "mixed");
         assert_eq!(options["model"], "fixture-model");
+        assert_eq!(
+            options["adaptiveReasoning"], true,
+            "marble sessions keep reasoning adaptive rather than blanket-off"
+        );
+        assert_eq!(
+            options["reasoningBudget"], 1024,
+            "the default reasoning budget is positive and capped"
+        );
         assert!(!options["tools"].as_array().unwrap().is_empty());
         assert!(
             options["instructions"]
@@ -8043,6 +8209,8 @@ fn review_shared_skill_edit_rejects_private_memory_without_mutating_it() {
         thread_id: None,
         source_entry_id: None,
         learned_from: None,
+        files: Vec::new(),
+        built_in: false,
     };
     state.memory.skills.push(skill.clone());
     let server = server_with(
@@ -8084,6 +8252,8 @@ fn review_skill_sharing_drops_recipients_who_left_the_roster() {
         thread_id: None,
         source_entry_id: None,
         learned_from: None,
+        files: Vec::new(),
+        built_in: false,
     });
     let server = server_with(
         state,
@@ -8665,7 +8835,7 @@ fn private_small_talk_disables_tools_without_changing_the_conversation() {
     );
     assert_eq!(
         configured,
-        json!({"toolMode":"host","tools":[],"model":"fixture-default-model","reasoningBudget":0})
+        json!({"toolMode":"host","tools":[],"model":"fixture-default-model","reasoningBudget":1024,"adaptiveReasoning":true})
     );
     assert_eq!(
         fixture_json("fixture-tool-outcome.json"),

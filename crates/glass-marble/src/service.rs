@@ -141,10 +141,83 @@ pub fn target_path(platform: ServicePlatform) -> Result<PathBuf, String> {
     })
 }
 
+/// PATH a login service needs so operator agent CLIs installed for the user
+/// remain reachable after the interactive shell is gone. Existing PATH entries
+/// are retained; common installation locations and the concrete directories of
+/// the supported tools are added when missing.
+pub fn service_path() -> String {
+    let entries: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    service_path_entries(entries, home, |executable| {
+        executable.is_file().then(|| {
+            executable
+                .canonicalize()
+                .unwrap_or_else(|_| executable.to_path_buf())
+        })
+    })
+    .iter()
+    .map(|entry| entry.display().to_string())
+    .collect::<Vec<_>>()
+    .join(":")
+}
+
+/// Compose the service PATH from the inherited entries, the standard
+/// installation locations, and the concrete directories of the supported
+/// agent CLIs. `probe` answers a tool executable's canonical location when it
+/// exists, so a symlinked install pulls in its real directory too.
+fn service_path_entries(
+    mut entries: Vec<PathBuf>,
+    home: Option<PathBuf>,
+    probe: impl Fn(&Path) -> Option<PathBuf>,
+) -> Vec<PathBuf> {
+    if entries.is_empty() {
+        entries.push(PathBuf::from("/usr/local/bin"));
+        entries.push(PathBuf::from("/usr/bin"));
+        entries.push(PathBuf::from("/bin"));
+    }
+    let mut candidates = vec![
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/usr/bin"),
+        PathBuf::from("/bin"),
+        PathBuf::from("/opt/homebrew/bin"),
+    ];
+    if let Some(home) = home {
+        candidates.extend([
+            home.join(".local/bin"),
+            home.join("bin"),
+            home.join(".cargo/bin"),
+            home.join(".npm-global/bin"),
+            home.join(".bun/bin"),
+        ]);
+    }
+    let mut search = entries.clone();
+    search.extend(candidates.iter().cloned());
+    for tool in ["gh", "devin", "codex", "herdr"] {
+        for directory in &search {
+            let executable = directory.join(tool);
+            if let Some(resolved) = probe(&executable) {
+                candidates.push(directory.clone());
+                if let Some(parent) = resolved.parent() {
+                    candidates.push(parent.to_path_buf());
+                }
+            }
+        }
+    }
+    for candidate in candidates {
+        if !entries.iter().any(|entry| entry == &candidate) {
+            entries.push(candidate);
+        }
+    }
+    entries
+}
+
 /// Render the service definition for one platform.
 pub fn render(platform: ServicePlatform, spec: &ServiceSpec) -> String {
     match platform {
         ServicePlatform::Systemd => {
+            let service_path = service_path();
             let mut unit = format!(
                 "# Glass Marble — the always-on personal assistant.\n\
                  [Unit]\n\
@@ -157,6 +230,7 @@ pub fn render(platform: ServicePlatform, spec: &ServiceSpec) -> String {
                  WorkingDirectory={}\n\
                  ExecStart={}\n\
                  Environment=GLASS_MARBLE_DATA_DIR={}\n\
+                 Environment=PATH={}\n\
                  Restart=always\n\
                  RestartSec=3\n\
                  StandardOutput=append:{}\n\
@@ -164,6 +238,7 @@ pub fn render(platform: ServicePlatform, spec: &ServiceSpec) -> String {
                 quote(&spec.cwd.display().to_string()),
                 spec.command_line(),
                 quote(&spec.data_dir.display().to_string()),
+                quote(&service_path),
                 spec.log_file.display(),
                 spec.log_file.display(),
             );
@@ -198,6 +273,8 @@ pub fn render(platform: ServicePlatform, spec: &ServiceSpec) -> String {
                  \x20   <dict>\n\
                  \x20       <key>GLASS_MARBLE_DATA_DIR</key>\n\
                  \x20       <string>{data}</string>\n\
+                 \x20       <key>PATH</key>\n\
+                 \x20       <string>{path}</string>\n\
                  \x20   </dict>\n\
                  \x20   <key>RunAtLoad</key>\n\
                  \x20   <true/>\n\
@@ -215,6 +292,7 @@ pub fn render(platform: ServicePlatform, spec: &ServiceSpec) -> String {
                 arguments = arguments,
                 cwd = escape_xml(&spec.cwd.display().to_string()),
                 data = escape_xml(&spec.data_dir.display().to_string()),
+                path = escape_xml(&service_path()),
                 log = escape_xml(&spec.log_file.display().to_string()),
             )
         }
@@ -305,6 +383,45 @@ mod tests {
     }
 
     #[test]
+    fn the_service_path_carries_agent_cli_directories() {
+        // gh is a symlink in a searched directory pointing into a private
+        // installation tree; the service needs both directories to reach it.
+        let entries = service_path_entries(
+            vec![PathBuf::from("/custom/inherited")],
+            Some(PathBuf::from("/home/azhar")),
+            |executable| {
+                if executable == Path::new("/usr/bin/gh") {
+                    Some(PathBuf::from("/opt/tools/bin/gh"))
+                } else if executable == Path::new("/home/azhar/.local/bin/codex") {
+                    Some(PathBuf::from("/home/azhar/.local/bin/codex"))
+                } else {
+                    None
+                }
+            },
+        );
+        assert!(
+            entries.contains(&PathBuf::from("/custom/inherited")),
+            "inherited PATH entries survive: {entries:?}"
+        );
+        assert!(
+            entries.contains(&PathBuf::from("/opt/tools/bin")),
+            "the real directory behind the gh symlink is added: {entries:?}"
+        );
+        assert!(entries.contains(&PathBuf::from("/home/azhar/.local/bin")));
+        assert!(entries.contains(&PathBuf::from("/usr/local/bin")));
+        let unique: std::collections::BTreeSet<_> = entries.iter().collect();
+        assert_eq!(unique.len(), entries.len(), "no duplicate entries");
+    }
+
+    #[test]
+    fn an_empty_inherited_path_falls_back_to_standard_directories() {
+        let entries = service_path_entries(Vec::new(), None, |_| None);
+        assert!(entries.contains(&PathBuf::from("/usr/local/bin")));
+        assert!(entries.contains(&PathBuf::from("/usr/bin")));
+        assert!(entries.contains(&PathBuf::from("/bin")));
+    }
+
+    #[test]
     fn a_systemd_unit_restarts_the_assistant_with_the_same_arguments() {
         let unit = render(ServicePlatform::Systemd, &spec());
         assert!(unit.contains("ExecStart=/usr/local/bin/glass-marble --cwd /home/azhar/project"));
@@ -313,6 +430,7 @@ mod tests {
         assert!(unit.contains("Restart=always"));
         assert!(unit.contains("WantedBy=default.target"));
         assert!(unit.contains("Environment=GLASS_MARBLE_DATA_DIR="));
+        assert!(unit.contains("Environment=PATH="));
     }
 
     #[test]

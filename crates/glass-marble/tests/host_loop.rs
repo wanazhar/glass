@@ -66,6 +66,7 @@ fn turn(text: &str, conversation_id: Option<String>) -> MarbleTurn {
         device_time_zone: None,
         conversation_id,
         request_id: glass_marble::next_request_id(),
+        task_id: None,
         input: to_turn_input(&InboundMessage::new(text)),
     }
 }
@@ -228,6 +229,8 @@ struct LaneSpec {
     die_on_run: bool,
     /// Fail to build this engine at all.
     fail: bool,
+    /// Emit one unsolicited job-completion event after the first turn.
+    emit_job_completion: bool,
 }
 
 impl Default for LaneSpec {
@@ -238,6 +241,7 @@ impl Default for LaneSpec {
             path: None,
             content: None,
             prompt: false,
+            emit_job_completion: false,
             die_on_run: false,
             fail: false,
         }
@@ -286,6 +290,9 @@ fn lane_factory(
         if spec.die_on_run {
             python.arg("--die-on-run");
         }
+        if spec.emit_job_completion {
+            python.arg("--emit-job-completion");
+        }
         let host = if spec.prompt {
             HostPolicy::asking()
         } else {
@@ -314,9 +321,13 @@ fn lanes(
     started: &Arc<Mutex<Vec<u8>>>,
     cancels: CancelRegistry,
 ) -> TurnPool {
+    let factory = lane_factory(root, script, specs, approvals, Arc::clone(started));
+    let product = Arc::clone(state);
     spawn_turn_pool(
         2,
-        lane_factory(root, script, specs, approvals, Arc::clone(started)),
+        Arc::new(move |lane| {
+            factory(lane).map(|conversation| conversation.with_product(product.clone()))
+        }),
         Arc::clone(state),
         None,
         LiveStore::in_data_dir(root),
@@ -564,7 +575,7 @@ fn everyone_waiting_for_its_first_conversation_stays_on_one_engine() {
             .lock()
             .unwrap()
             .everyone_pending
-            .insert(format!("queued-{}", request.request_id), "marble".into());
+            .insert(request.host_task_id(), "marble".into());
         let (accepted, answer) = mpsc::channel();
         pool.sender.send(TurnCommand { request, accepted }).unwrap();
         answer
@@ -611,7 +622,7 @@ fn everyone_does_not_rebind_to_a_surviving_private_chats_engine_after_deletion()
             .lock()
             .unwrap()
             .everyone_pending
-            .insert(format!("queued-{}", request.request_id), "marble".into());
+            .insert(request.host_task_id(), "marble".into());
         let (accepted, answer) = mpsc::channel();
         pool.sender.send(TurnCommand { request, accepted }).unwrap();
         let accepted = answer
@@ -947,7 +958,7 @@ fn work_on_a_lane_that_never_started_fails_instead_of_staying_queued() {
 
     // The surface records the queued row before it hands the message over.
     let request = TurnRequest::new(None, "doomed chat");
-    let queued_id = format!("queued-{}", request.request_id);
+    let queued_id = request.host_task_id();
     {
         let mut guard = state.lock().unwrap_or_else(|error| error.into_inner());
         guard.upsert_task(TaskRecord {
@@ -1898,5 +1909,67 @@ fn a_runtime_without_mixed_capability_is_rejected() {
         EventBus::default(),
     );
     assert!(spawned.is_err(), "a v1 runtime must not be adopted");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A core-reported background process completion must resume the owning chat
+/// on its lane without anyone typing another message.
+#[test]
+fn a_finished_background_job_resumes_its_chat_without_a_new_message() {
+    if !python3_available() {
+        return;
+    }
+    let root = workspace("job-completion");
+    let script = write_fake_runtime(&root);
+    let started = Arc::new(Mutex::new(Vec::new()));
+    let state = Arc::new(Mutex::new(ProductState::default()));
+    let pool = lanes(
+        &root,
+        &script,
+        vec![
+            LaneSpec {
+                emit_job_completion: true,
+                ..LaneSpec::default()
+            },
+            LaneSpec {
+                emit_job_completion: true,
+                ..LaneSpec::default()
+            },
+        ],
+        ApprovalInbox::default(),
+        &state,
+        &started,
+        CancelRegistry::default(),
+    );
+    let first = submit(&pool, "watch the build", None);
+    wait_for_settled(&state, &first.task_id);
+
+    // No further message is sent: the runtime's job-completion event itself
+    // admits the follow-up turn on the same conversation.
+    wait_until("the job completion to resume the chat", || {
+        let guard = state.lock().unwrap_or_else(|error| error.into_inner());
+        guard.tasks.iter().any(|task| {
+            task.conversation_id == first.conversation_id
+                && task.id != first.task_id
+                && task.prompt.contains("background job")
+        })
+    });
+    let resumed = {
+        let guard = state.lock().unwrap_or_else(|error| error.into_inner());
+        guard
+            .tasks
+            .iter()
+            .find(|task| {
+                task.conversation_id == first.conversation_id
+                    && task.id != first.task_id
+                    && task.prompt.contains("background job")
+            })
+            .map(|task| task.id.clone())
+            .unwrap()
+    };
+    wait_for_settled(&state, &resumed);
+    let lane = lane_of(&state, &first.conversation_id);
+    assert_ne!(lane, u8::MAX, "the conversation keeps its lane binding");
+    drop(pool);
     let _ = std::fs::remove_dir_all(&root);
 }

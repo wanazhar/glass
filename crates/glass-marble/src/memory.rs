@@ -194,6 +194,20 @@ pub struct MemoryFact {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SkillFile {
+    pub path: String,
+    pub media_type: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub executable: bool,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Skill {
     pub id: String,
     pub owner: String,
@@ -206,6 +220,10 @@ pub struct Skill {
     pub source_entry_id: Option<String>,
     pub shared_with: Vec<String>,
     pub learned_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<SkillFile>,
+    #[serde(default)]
+    pub built_in: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,6 +281,8 @@ pub enum AgentKnowledgeAction {
         name: String,
         when_to_use: String,
         steps: Vec<String>,
+        #[serde(default)]
+        files: Vec<Value>,
     },
     Teach {
         skill_id: String,
@@ -699,6 +719,7 @@ impl MemoryState {
                 name,
                 when_to_use,
                 steps,
+                files: _,
             } => {
                 let _ = self.save_skill(Skill {
                     id: String::new(),
@@ -712,6 +733,8 @@ impl MemoryState {
                     source_entry_id,
                     shared_with: Vec::new(),
                     learned_from: None,
+                    files: Vec::new(),
+                    built_in: false,
                 });
             }
             AgentKnowledgeAction::Teach { skill_id } if !shared_chat => {
@@ -1595,6 +1618,8 @@ mod tests {
                     source_entry_id: None,
                     shared_with: vec![],
                     learned_from: None,
+                    files: Vec::new(),
+                    built_in: false,
                 })
                 .unwrap();
         }
@@ -1665,6 +1690,8 @@ mod tests {
                 thread_id: None,
                 source_entry_id: None,
                 learned_from: None,
+                files: Vec::new(),
+                built_in: false,
             })
             .unwrap();
         assert!(
@@ -1708,6 +1735,8 @@ mod tests {
                     source_entry_id: None,
                     shared_with: vec!["dietrich".into()],
                     learned_from: None,
+                    files: Vec::new(),
+                    built_in: false,
                 })
                 .unwrap();
             assert!(
@@ -1782,6 +1811,8 @@ mod tests {
                 thread_id: None,
                 source_entry_id: None,
                 learned_from: None,
+                files: Vec::new(),
+                built_in: false,
             })
             .unwrap();
         assert!(

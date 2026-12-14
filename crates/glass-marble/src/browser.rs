@@ -2399,12 +2399,13 @@ for line in sys.stdin:
             .map(PathBuf::from)
             .filter(|path| path.is_file())
             .or_else(|| {
-                std::env::current_exe()
-                    .ok()?
-                    .parent()?
-                    .parent()
-                    .map(|target| target.join("glass-browser"))
-                    .filter(|path| path.is_file())
+                // Cargo now links test binaries under `build/<pkg>/<hash>/out`
+                // rather than `deps`, so walk the ancestors until the profile
+                // directory that holds the sibling binary turns up.
+                let exe = std::env::current_exe().ok()?;
+                exe.ancestors()
+                    .map(|directory| directory.join("glass-browser"))
+                    .find(|path| path.is_file())
             })
             .or_else(|| find_on_path(Path::new("glass-browser"), path.as_deref()))
             .expect("the local browser sign-in fixture requires a built glass-browser binary");

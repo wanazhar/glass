@@ -84,6 +84,14 @@ fn run_tick_with_browser(
     let (snapshot, removed_workspaces) = {
         let mut guard = lock(state);
         guard.presence.beat();
+        for expired in guard.routines.expire_due(now) {
+            events.publish(
+                "",
+                "",
+                "routine.expired",
+                serde_json::to_value(&expired).unwrap_or(json!(null)),
+            );
+        }
         // A quiet window belongs to the schedule, not to notifications: a routine
         // that would run at 03:00 waits, and the gap is counted so catch-up runs
         // it once when the person is awake instead of replaying every occurrence.
@@ -139,6 +147,7 @@ fn run_tick_with_browser(
             if guard.control.paused {
                 match guard.control.enqueue_routine(
                     routine.id.clone(),
+                    routine.marble_id.clone(),
                     routine.conversation_id.clone(),
                     routine.prompt.clone(),
                     false,
@@ -180,14 +189,15 @@ fn run_tick_with_browser(
             }
             let mut request =
                 TurnRequest::new(routine.conversation_id.clone(), routine.prompt.clone());
+            request.marble_id = Some(routine.marble_id.clone());
             request.routine_id = Some(routine.id.clone());
             // A firing that has not started yet is a durable `queued` row, like a
             // typed message waiting its turn, so presence can report it and a
             // restart does not lose sight of it. The worker replaces the row with
             // the real task when the engine admits the turn.
-            let queued_id = format!("queued-{}", request.request_id);
+            let queued_id = request.host_task_id();
             guard.upsert_task(TaskRecord {
-                marble_id: String::new(),
+                marble_id: routine.marble_id.clone(),
                 id: queued_id.clone(),
                 conversation_id: routine.conversation_id.clone().unwrap_or_default(),
                 status: "queued".into(),
@@ -205,13 +215,25 @@ fn run_tick_with_browser(
             {
                 // The worker records the run when the durable task id exists, so
                 // one firing is never counted twice.
+                events.publish(
+                    "",
+                    "",
+                    "routine.started",
+                    json!({
+                        "routineId": routine.id.clone(),
+                        "title": routine.title.clone(),
+                        "queued": false,
+                        "missed": routine.missed_last_gap,
+                        "taskId": queued_id.clone(),
+                    }),
+                );
                 let routine_event = events.publish(
                     "",
                     "",
                     "routine",
                     json!({
-                        "routineId": routine.id,
-                        "title": routine.title,
+                        "routineId": routine.id.clone(),
+                        "title": routine.title.clone(),
                         "queued": false,
                         "missed": routine.missed_last_gap,
                     }),
@@ -230,16 +252,18 @@ fn run_tick_with_browser(
                 } else {
                     format!("{} started", routine.title)
                 };
-                notifications.push(
-                    Notification::new(
-                        "routine",
-                        title,
-                        routine.prompt.clone(),
-                        routine.conversation_id.as_deref().unwrap_or_default(),
-                        "",
-                    )
-                    .with_source_event(routine_event.sequence),
-                );
+                if !routine.delivery.posts_only_results() {
+                    notifications.push(
+                        Notification::new(
+                            "routine",
+                            title,
+                            routine.prompt.clone(),
+                            routine.conversation_id.as_deref().unwrap_or_default(),
+                            "",
+                        )
+                        .with_source_event(routine_event.sequence),
+                    );
+                }
                 fired += 1;
             } else {
                 guard.tasks.retain(|task| task.id != queued_id);

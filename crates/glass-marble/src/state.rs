@@ -1071,6 +1071,9 @@ impl ProductState {
     /// old runtime identity cannot keep serving stale model or persona state.
     pub fn restart_marble_sessions(&mut self, marble_id: &str) -> usize {
         let mut restarted = 0;
+        // Borrowing the transcript while mutating conversations needs the vec
+        // owned for the loop's duration; it goes back untouched afterwards.
+        let transcripts = std::mem::take(&mut self.transcript);
         for record in &mut self.conversations {
             let owned = if marble_id == "marble" {
                 record.marble_id.as_deref().unwrap_or("marble") == "marble"
@@ -1083,9 +1086,25 @@ impl ProductState {
                 record.retry_task_id.clear();
                 record.checkpoints.clear();
                 record.checkpoint_engines.clear();
+                // A restart must not amnesia the chat: the fresh engine opens
+                // with the same seeded history a rewind would carry, so the
+                // marble continues the conversation instead of starting blank.
+                let entries: Vec<TranscriptEntry> = transcripts
+                    .iter()
+                    .filter(|entry| entry.conversation_id == record.id)
+                    .cloned()
+                    .collect();
+                let context = in_context(&entries, &record.rewinds);
+                let summary = if record.compaction_summary.trim().is_empty() {
+                    None
+                } else {
+                    Some(record.compaction_summary.as_str())
+                };
+                record.seed_context = format_seed_context(&context, summary);
                 restarted += 1;
             }
         }
+        self.transcript = transcripts;
         if restarted > 0 {
             self.bump();
         }
@@ -2233,6 +2252,48 @@ mod tests {
         // the prompt is identical, because the job identities differ.
         assert!(state.note_job_completion("engine-jobs", "build finished", &["8".to_string()]));
         assert!(state.take_job_completion(1).is_some());
+    }
+
+    #[test]
+    fn restarting_marble_sessions_seeds_the_fresh_engine_with_chat_history() {
+        let mut state = super::ProductState::default();
+        state.conversations.push(ConversationRecord {
+            id: "chat-1".into(),
+            engine_conversation_id: "engine-1".into(),
+            ..Default::default()
+        });
+        for (kind, text) in [
+            ("user", "the deploy key is in the orange drawer"),
+            ("assistant", "noted, I will use it for the release"),
+        ] {
+            state.push_transcript(TranscriptEntry {
+                id: crate::next_request_id(),
+                conversation_id: "chat-1".into(),
+                kind: kind.into(),
+                text: text.into(),
+                ..Default::default()
+            });
+        }
+        assert_eq!(state.restart_marble_sessions("marble"), 1);
+        let record = &state.conversations[0];
+        assert!(
+            record.needs_engine_session,
+            "the engine session is reopened"
+        );
+        assert!(
+            record
+                .seed_context
+                .contains("the deploy key is in the orange drawer"),
+            "the fresh engine carries the prior conversation, got: {:?}",
+            record.seed_context
+        );
+        assert!(
+            record
+                .seed_context
+                .contains("noted, I will use it for the release"),
+            "assistant turns are part of the seed: {:?}",
+            record.seed_context
+        );
     }
 
     #[test]

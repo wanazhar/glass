@@ -11,6 +11,7 @@ struct MemoryView: View {
     @State private var searchKind = MarbleMemoryKindFilter.all
     @State private var newKind = "fact"
     @State private var savingMemory = false
+    @State private var saveError: String?
 
     var body: some View {
         List {
@@ -125,14 +126,22 @@ struct MemoryView: View {
                         .font(.caption)
                         .foregroundStyle(MarbleTheme.problem)
                 }
+                if let error = saveError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(MarbleTheme.problem)
+                }
                 Button("Save memory") {
                     let text = draft
                     let kind = newKind
                     savingMemory = true
                     Task {
-                        let saved = await store.remember(text, owner: marbleId ?? "", kind: kind)
+                        let failure = await store.remember(text, owner: marbleId ?? "", kind: kind)
                         savingMemory = false
-                        if saved && draft == text { draft = "" }
+                        if draft == text && newKind == kind {
+                            saveError = failure
+                            if failure == nil { draft = "" }
+                        }
                     }
                 }
                 .disabled(
@@ -150,6 +159,8 @@ struct MemoryView: View {
         .refreshable { await store.refresh() }
         .onChange(of: searchText) { updateMemorySearch() }
         .onChange(of: searchKind) { updateMemorySearch() }
+        .onChange(of: draft) { saveError = nil }
+        .onChange(of: newKind) { saveError = nil }
         .onChange(of: saveKinds) {
             if !saveKinds.contains(newKind) { newKind = saveKinds.first ?? "fact" }
         }

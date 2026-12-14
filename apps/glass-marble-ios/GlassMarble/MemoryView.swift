@@ -179,8 +179,10 @@ struct MemoryView: View {
     }
 
     private var memoryCharacterLimit: Int {
-        let configured = store.memory.limits?.factChars ?? 0
-        return configured > 0 ? configured : 2_000
+        MarbleMemoryCapabilities.factCharacterLimit(
+            limits: store.memory.limits,
+            advertisedKinds: store.memory.kinds
+        )
     }
 
     private var scopedFacts: [MarbleMemoryFact] {
@@ -570,8 +572,10 @@ struct SavedKnowledgeView: View {
     }
 
     private var memoryCharacterLimit: Int {
-        let configured = store.memory.limits?.factChars ?? 0
-        return configured > 0 ? configured : 2_000
+        MarbleMemoryCapabilities.factCharacterLimit(
+            limits: store.memory.limits,
+            advertisedKinds: store.memory.kinds
+        )
     }
 
     private var canSave: Bool {

@@ -648,14 +648,13 @@ struct MarbleConnectorGrant: Decodable, Equatable, Identifiable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
-        scope = try container.decodeIfPresent(String.self, forKey: .scope) ?? "read"
+        scope = try container.decode(String.self, forKey: .scope)
         createdAt = try container.decodeIfPresent(UInt64.self, forKey: .createdAt) ?? 0
         uses = try container.decodeIfPresent(UInt64.self, forKey: .uses) ?? 0
     }
 
     var scopeLabel: String {
         switch scope {
-        case "read": return "Read"
         case "write": return "Write"
         case "send": return "Send"
         case "delete": return "Delete"

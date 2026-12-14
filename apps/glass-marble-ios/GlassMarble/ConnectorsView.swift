@@ -244,7 +244,6 @@ private struct ConnectorSection: View {
 
     private func scopeLabel(_ scope: String) -> String {
         switch scope {
-        case "read": return "Read"
         case "write": return "Write"
         case "send": return "Send"
         case "delete": return "Delete"

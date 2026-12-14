@@ -255,6 +255,9 @@ and are not routed as public documentation.
   local diagnostic result artifacts.
 - [Knowledge schema](schema/knowledge-v1.schema.json) — machine-readable stored
   knowledge contract.
+- [Marble parity API contract](marble-parity-spec.md) — host routes, agent
+  tools, and JSON shapes for routines, connectors, memory, orchestration,
+  sign-in handoff, Pages, media, channels, and usage.
 
 ## Browser operations and safety
 

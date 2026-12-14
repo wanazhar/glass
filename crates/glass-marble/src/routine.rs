@@ -269,10 +269,10 @@ fn parse_cron_number(
     if let Some((_, value)) = names.iter().find(|(name, _)| *name == upper) {
         return Some(*value);
     }
-    let mut value: usize = token.parse().ok()?;
-    if max == 7 && value == 7 {
-        value = 0;
-    }
+    let value: usize = token.parse().ok()?;
+    // Weekday 7 stays 7 here: cron accepts both 0 and 7 for Sunday, and
+    // remapping before the range check would reject a range ending in 7 such
+    // as `5-7`. The bit for 7 is folded onto 0 after the field is filled.
     (min..=max).contains(&value).then_some(value)
 }
 
@@ -338,6 +338,10 @@ fn parse_cron_field(
             (from, to)
         };
         fill_cron_range(&mut values, min, max, from, to, step);
+    }
+    if max == 7 && values.len() > 7 && values[7] {
+        // Sunday is 0 or 7 in cron; matching only ever reads indices 0..=6.
+        values[0] = true;
     }
     if values.iter().all(|value| !value) {
         return None;
@@ -1404,6 +1408,17 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(legacy, bounded);
+    }
+
+    #[test]
+    fn cron_weekday_ranges_may_end_in_seven() {
+        let fields = parse_cron("0 9 * * 5-7").expect("Friday-through-Sunday is valid cron");
+        assert!(fields.weekdays[5], "Friday is in the range");
+        assert!(fields.weekdays[6], "Saturday is in the range");
+        assert!(fields.weekdays[0], "Sunday is 7 folded onto 0");
+        let sunday = parse_cron("0 9 * * 7").expect("a bare 7 is Sunday");
+        assert!(sunday.weekdays[0]);
+        assert!(parse_cron("0 9 * * 5-8").is_none(), "8 is out of range");
     }
 
     #[test]

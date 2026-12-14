@@ -25,7 +25,28 @@ enum MarbleMemoryCapabilities {
     /// Matches the host's duplicate-memory comparison: whitespace is
     /// collapsed and ASCII letter case is ignored within one owner's memories.
     static func normalizedKey(_ text: String) -> String {
-        asciiLowercased(text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
+        asciiLowercased(normalizedText(text))
+    }
+
+    static func normalizedCharacterCount(_ text: String) -> Int {
+        normalizedText(text).unicodeScalars.count
+    }
+
+    private static func normalizedText(_ text: String) -> String {
+        var result = ""
+        var pendingSpace = false
+        for scalar in text.unicodeScalars {
+            if scalar.properties.isWhitespace {
+                if !result.isEmpty { pendingSpace = true }
+            } else {
+                if pendingSpace {
+                    result.append(" ")
+                    pendingSpace = false
+                }
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
     }
 
     private static func asciiLowercased(_ text: String) -> String {
@@ -40,10 +61,14 @@ enum MarbleMemoryCapabilities {
         return result
     }
 
+    private static func normalizedBytes(_ text: String) -> [UInt8] {
+        Array(normalizedKey(text).utf8)
+    }
+
     static func fact(matching text: String, owner: String, in facts: [MarbleMemoryFact]) -> MarbleMemoryFact? {
-        let key = normalizedKey(text)
+        let key = normalizedBytes(text)
         guard !key.isEmpty else { return nil }
-        return facts.first { $0.owner == owner && normalizedKey($0.text) == key }
+        return facts.first { $0.owner == owner && normalizedBytes($0.text) == key }
     }
 
     static func conflictingKind(

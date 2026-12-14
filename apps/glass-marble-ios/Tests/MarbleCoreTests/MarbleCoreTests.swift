@@ -861,6 +861,15 @@ final class MarbleNavigationTests: XCTestCase {
         XCTAssertEqual(nav, before)
     }
 
+    func testOpenEveryoneConversationUsesSharedLiveTimeline() {
+        var nav = MarbleNavigation()
+        nav.openConversation(everyoneConversationId)
+        XCTAssertEqual(nav.everyonePath, [.everyoneLive])
+        var internalNav = MarbleNavigation()
+        internalNav.openConversation("everyone-session-123")
+        XCTAssertEqual(internalNav.everyonePath, [.everyoneLive])
+    }
+
     func testNewChatPushesDraftAndDraftResolves() {
         var nav = MarbleNavigation()
         nav.newChat()

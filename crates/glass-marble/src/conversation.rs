@@ -3756,6 +3756,7 @@ impl Conversation {
         if call.name.starts_with("glass.routine.") {
             path = self.knowledge_owner.clone();
         }
+        let mut connector_scope: Option<&'static str> = None;
         if call.name == crate::tools::CONNECTOR_CALL {
             let wanted = call.arguments["connector"]
                 .as_str()
@@ -3775,10 +3776,11 @@ impl Conversation {
                     .map(|item| item.description.clone())
                     .unwrap_or_default();
                 let scope = crate::connectors::required_connector_scope(tool, &description);
-                Some(format!("{}:{scope}", connector.id))
+                Some((format!("{}:{scope}", connector.id), scope))
             });
-            if let Some(resolved) = resolved {
+            if let Some((resolved, scope)) = resolved {
                 path = resolved;
+                connector_scope = Some(scope);
             }
         }
         if call.name == crate::desktop::DESKTOP_LAUNCH_APP {
@@ -3868,6 +3870,23 @@ impl Conversation {
             })
         } else {
             risk
+        };
+        // A connector call that sends as the owner or deletes remote data is
+        // mandatory-review exactly like the same action in the browser: the
+        // Unattended profile must not skip it, and the autonomy toggles for
+        // these categories answer it.
+        let risk = match connector_scope {
+            Some("send") if risk.is_none() => Some(crate::control::BrowserActionRisk {
+                category: "send_as_user".into(),
+                detail: "The connector call sends content as the owner.".into(),
+                sign_in_mode: None,
+            }),
+            Some("delete") if risk.is_none() => Some(crate::control::BrowserActionRisk {
+                category: "delete".into(),
+                detail: "The connector call deletes remote data.".into(),
+                sign_in_mode: None,
+            }),
+            _ => risk,
         };
         let verdict = if browser_snapshot_failed {
             Verdict::Ask

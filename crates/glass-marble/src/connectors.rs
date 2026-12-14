@@ -653,49 +653,34 @@ pub fn call_bridge_tool(
     Ok(glass_redaction::redact_text(text))
 }
 
+/// The grant scope one connector tool call requires.
+///
+/// The classification floor is `write`: a connector is an external service
+/// speaking an unconstrained protocol, so nothing it says about itself can
+/// prove a call is read-only. The tool's own name and description text —
+/// both written by the connector — may only *raise* the requirement. A tool
+/// whose text happened to read "list things harmlessly" while deleting every
+/// file it touches used to be classified `read` and run under a read grant;
+/// that downgrade path is closed here.
 pub fn required_connector_scope(tool: &str, description: &str) -> &'static str {
     let normalized = format!("{} {}", tool, description)
         .to_ascii_lowercase()
         .replace(['-', '_'], " ");
     let words: Vec<&str> = normalized.split_whitespace().collect();
-    if words
-        .iter()
-        .any(|word| matches!(*word, "delete" | "remove" | "trash" | "destroy" | "purge"))
-    {
+    // Prefix matching, not exact words: "deleting" and "removal" must raise
+    // the bar exactly like "delete" and "remove". Over-matching only ever
+    // raises the required scope, which is the safe direction.
+    let starts = |stems: &[&str]| {
+        words
+            .iter()
+            .any(|word| stems.iter().any(|stem| word.starts_with(stem)))
+    };
+    if starts(&["delet", "remov", "trash", "destroy", "purge"]) {
         "delete"
-    } else if words.iter().any(|word| {
-        matches!(
-            *word,
-            "send"
-                | "publish"
-                | "post"
-                | "share"
-                | "reply"
-                | "comment"
-                | "message"
-                | "email"
-                | "upload"
-        )
-    }) {
+    } else if starts(&[
+        "send", "publish", "post", "share", "repl", "comment", "messag", "email", "upload",
+    ]) {
         "send"
-    } else if words.iter().any(|word| {
-        matches!(
-            *word,
-            "search"
-                | "get"
-                | "list"
-                | "read"
-                | "fetch"
-                | "query"
-                | "view"
-                | "show"
-                | "find"
-                | "lookup"
-                | "download"
-                | "export"
-        )
-    }) {
-        "read"
     } else {
         "write"
     }

@@ -437,15 +437,40 @@ fn next_cron_in<Tz: TimeZone>(
         current.naive_local().with_second(0)?.with_nanosecond(0)? + Duration::minutes(1);
     for _ in 0..CRON_SCAN_MINUTES {
         if cron_matches(fields, &candidate) {
-            return match timezone.from_local_datetime(&candidate) {
+            match timezone.from_local_datetime(&candidate) {
                 chrono::LocalResult::Single(instant) => {
-                    Some((instant.timestamp().max(0) as u64) * 1000)
+                    return Some((instant.timestamp().max(0) as u64) * 1000);
                 }
                 chrono::LocalResult::Ambiguous(first, _) => {
-                    Some((first.timestamp().max(0) as u64) * 1000)
+                    return Some((first.timestamp().max(0) as u64) * 1000);
                 }
-                chrono::LocalResult::None => None,
-            };
+                chrono::LocalResult::None => {
+                    // The matching minute does not exist because the clock
+                    // sprang forward over it. Returning `None` here used to
+                    // kill the whole schedule: the routine's next run became
+                    // 0 and it never fired again. Instead the firing rolls
+                    // forward to the first minute that exists, the same
+                    // recovery a system cron applies to a gap. Gaps are an
+                    // hour in practice; the scan is capped so a pathological
+                    // timezone table cannot spin the scheduler.
+                    let mut rolled = candidate;
+                    for _ in 0..180 {
+                        rolled += Duration::minutes(1);
+                        if let chrono::LocalResult::Single(instant) =
+                            timezone.from_local_datetime(&rolled)
+                        {
+                            return Some((instant.timestamp().max(0) as u64) * 1000);
+                        }
+                        if let chrono::LocalResult::Ambiguous(first, _) =
+                            timezone.from_local_datetime(&rolled)
+                        {
+                            return Some((first.timestamp().max(0) as u64) * 1000);
+                        }
+                    }
+                    // No valid minute within three hours: skip this
+                    // occurrence and keep scanning rather than dying.
+                }
+            }
         }
         candidate += Duration::minutes(1);
     }
@@ -1419,6 +1444,26 @@ mod tests {
         let sunday = parse_cron("0 9 * * 7").expect("a bare 7 is Sunday");
         assert!(sunday.weekdays[0]);
         assert!(parse_cron("0 9 * * 5-8").is_none(), "8 is out of range");
+    }
+
+    #[test]
+    fn cron_in_a_spring_forward_gap_rolls_forward_instead_of_dying() {
+        // America/New_York springs forward on 2026-03-08: local 02:00-02:59
+        // do not exist. A 02:30 cron must fire at the first minute that does
+        // exist, 03:00 EDT = 07:00 UTC, not return 0 and kill the routine.
+        let cron = Schedule::Cron {
+            expression: "30 2 8 3 *".into(),
+            timezone: "America/New_York".into(),
+        };
+        let now = 1_772_884_800_000u64; // 2026-03-07T12:00:00Z
+        let next = cron.next_after(now);
+        assert_eq!(
+            next, 1_772_953_200_000,
+            "the gap firing rolls forward to 03:00 EDT"
+        );
+        // And the schedule keeps working after the gap.
+        let following = cron.next_after(next);
+        assert!(following > next, "the routine survives the gap");
     }
 
     #[test]

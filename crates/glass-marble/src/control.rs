@@ -2367,7 +2367,11 @@ impl ControlState {
             };
         }
         // Asking another Marble for help is governed internally — refusal,
-        // depth, and count live in the pool, not on an approval card.
+        // depth, and count live in the pool, not on an approval card. Skills
+        // and connector calls are deliberately absent here: saving or running
+        // a skill executes code, and a connector call reaches an external
+        // service, so all three answer to the same profile and grant policy as
+        // any other write instead of bypassing every posture.
         if crate::tools::MARBLE_TOOLS.contains(&tool)
             && !crate::desktop::DESKTOP_TOOLS.contains(&tool)
             && !matches!(
@@ -2375,6 +2379,9 @@ impl ControlState {
                 crate::tools::ROUTINE_CREATE
                     | crate::tools::ROUTINE_UPDATE
                     | crate::tools::ROUTINE_DELETE
+                    | crate::tools::SKILL_SAVE
+                    | crate::tools::SKILL_RUN
+                    | crate::tools::CONNECTOR_CALL
             )
         {
             return Verdict::Allow {
@@ -2782,6 +2789,52 @@ mod reference_matching_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skills_and_connector_calls_obey_the_profile_on_every_posture() {
+        for profile in [
+            ControlProfile::Observe,
+            ControlProfile::Workspace,
+            ControlProfile::Unattended,
+        ] {
+            let control = ControlState {
+                profile,
+                ..ControlState::default()
+            };
+            for tool in [
+                crate::tools::SKILL_SAVE,
+                crate::tools::SKILL_RUN,
+                crate::tools::CONNECTOR_CALL,
+            ] {
+                let verdict = control.classify(tool, "");
+                match profile {
+                    // A read-only posture cannot run code or touch external
+                    // services at all — these used to bypass even this.
+                    ControlProfile::Observe => assert!(
+                        matches!(verdict, Verdict::Deny { .. }),
+                        "{profile:?} must deny {tool}: {verdict:?}"
+                    ),
+                    // Workspace asks because nothing granted the call yet.
+                    ControlProfile::Workspace => assert!(
+                        matches!(verdict, Verdict::Ask),
+                        "{profile:?} must ask for {tool}: {verdict:?}"
+                    ),
+                    // Unattended stands alone for writes that carry no
+                    // mandatory-review category.
+                    ControlProfile::Unattended => assert!(
+                        matches!(verdict, Verdict::Allow { .. }),
+                        "{profile:?} answers {tool}: {verdict:?}"
+                    ),
+                }
+            }
+        }
+        // Internal-only marble tools keep the fast path.
+        let control = ControlState::default();
+        assert!(matches!(
+            control.classify(crate::tools::ROUTINE_LIST, ""),
+            Verdict::Allow { .. }
+        ));
+    }
 
     #[test]
     fn observe_is_read_only_and_never_prompts() {

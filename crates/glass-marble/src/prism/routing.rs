@@ -406,17 +406,6 @@ impl PrismPool {
             .get("catchUp")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let triggers = arguments
-            .get("triggers")
-            .and_then(Value::as_array)
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
         let outcome = {
             let mut state = self.lock_state();
             let outcome = state.routines.add_schedule(
@@ -427,7 +416,6 @@ impl PrismPool {
                 conversation_id,
                 delivery,
                 catch_up,
-                triggers,
             );
             if outcome.is_ok() {
                 state.bump();
@@ -492,16 +480,6 @@ impl PrismPool {
                 .filter(|id| !id.trim().is_empty())
                 .map(str::to_owned)
         });
-        let triggers = arguments
-            .get("triggers")
-            .and_then(Value::as_array)
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            });
         let patch = crate::routine::RoutinePatch {
             marble_id: None,
             title: arguments
@@ -517,7 +495,6 @@ impl PrismPool {
             enabled: arguments.get("enabled").and_then(Value::as_bool),
             catch_up: arguments.get("catchUp").and_then(Value::as_bool),
             delivery,
-            triggers,
         };
         let outcome = {
             let mut state = self.lock_state();

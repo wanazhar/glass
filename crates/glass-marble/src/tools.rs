@@ -792,8 +792,7 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
                         "additionalProperties": false
                     },
                     "conversationId": {"type": "string"},
-                    "catchUp": {"type": "boolean"},
-                    "triggers": {"type": "array", "items": {"type": "string"}}
+                    "catchUp": {"type": "boolean"}
                 },
                 "required": ["title", "prompt", "schedule"],
                 "additionalProperties": false
@@ -835,8 +834,7 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
                     },
                     "conversationId": {"type": ["string", "null"]},
                     "enabled": {"type": "boolean"},
-                    "catchUp": {"type": "boolean"},
-                    "triggers": {"type": "array", "items": {"type": "string"}}
+                    "catchUp": {"type": "boolean"}
                 },
                 "required": ["id"],
                 "additionalProperties": false

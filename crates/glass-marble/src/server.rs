@@ -5937,17 +5937,6 @@ impl MarbleServer {
             .get("catchUp")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let triggers = parsed
-            .get("triggers")
-            .and_then(Value::as_array)
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
         let outcome = {
             let mut guard = self.lock_state();
             if marble_id != "marble" && guard.prism.get(&marble_id).is_none() {
@@ -5966,7 +5955,6 @@ impl MarbleServer {
                 conversation_id,
                 delivery,
                 catch_up,
-                triggers,
             );
             if outcome.is_ok() {
                 guard.bump();
@@ -6034,16 +6022,6 @@ impl MarbleServer {
                 .filter(|id| !id.trim().is_empty())
                 .map(str::to_owned)
         });
-        let triggers = parsed
-            .get("triggers")
-            .and_then(Value::as_array)
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            });
         let patch = crate::routine::RoutinePatch {
             marble_id: parsed
                 .get("marbleId")
@@ -6062,7 +6040,6 @@ impl MarbleServer {
             enabled: parsed.get("enabled").and_then(Value::as_bool),
             catch_up: parsed.get("catchUp").and_then(Value::as_bool),
             delivery,
-            triggers,
         };
         let outcome = {
             let mut guard = self.lock_state();

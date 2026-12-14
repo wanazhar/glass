@@ -545,7 +545,7 @@ final class MarbleDesktopTests: XCTestCase {
         XCTAssertEqual(malformed.signIn?.fields, [])
 
         let body = MarbleApprovalDecisionBody(
-            remember: true,
+            grantMode: .always,
             credentials: ["email": "person@example.com", "otp": "123456"]
         )
         let encoded = try XCTUnwrap(

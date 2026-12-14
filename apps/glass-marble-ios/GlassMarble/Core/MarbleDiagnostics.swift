@@ -1,5 +1,13 @@
 import Foundation
 
+/// The narrow upload surface the diagnostics journal needs from the app-level
+/// host client. Keeping this as a protocol lets the host-test Core package
+/// compile without pulling SwiftUI-era client code into the Core target.
+protocol MarbleDiagnosticsUploading: AnyObject {
+    var endpoint: MarbleEndpoint { get }
+    func uploadDiagnostics(deviceId: String, records: [[String: Any]]) async throws -> Int
+}
+
 /// Redacted on-device diagnostic journal uploaded to the Marble host.
 ///
 /// The journal is local debugging data, not analytics. Every value passes
@@ -55,7 +63,7 @@ final class MarbleDiagnostics: @unchecked Sendable {
 
     /// Flush pending records when the host connection is live. Calls are
     /// throttled and coalesced; failure leaves the byte cursor unchanged.
-    func flush(using client: MarbleClient, force: Bool = false) {
+    func flush(using client: any MarbleDiagnosticsUploading, force: Bool = false) {
         queue.async {
             // Records in the outbox describe the host they were written for —
             // reply previews, approvals, conversations. After the user pairs

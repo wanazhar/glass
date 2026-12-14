@@ -515,6 +515,9 @@ final class EmbeddedQueryTests: XCTestCase {
         let route = MarbleRoute.state
         let url = endpoint.url(path: route.path, query: route.query)
         XCTAssertEqual(url?.absoluteString, "http://100.64.0.5:4783/api/state?lean=1")
+        XCTAssertEqual(MarbleRoute.connectors().path, "/api/connectors")
+        XCTAssertEqual(MarbleRoute.connectors(marbleId: "ada").query.first?.name, "marbleId")
+        XCTAssertEqual(MarbleRoute.connectors(marbleId: "ada").query.first?.value, "ada")
     }
 }
 
@@ -1984,5 +1987,221 @@ final class MarbleQueuedFollowUpTests: XCTestCase {
         XCTAssertEqual(paused.queued, true)
         XCTAssertEqual(paused.queueId, "paused-9")
         XCTAssertEqual(paused.position, 1)
+    }
+}
+
+final class MarbleParityWaveOneTests: XCTestCase {
+    func testTaggedIntervalScheduleRoundTripsAsJSON() throws {
+        let schedule = MarbleRoutineSchedule.interval(everySeconds: 900, startAt: 12, endAt: 99)
+        let data = try JSONEncoder().encode(schedule)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(object["kind"] as? String, "interval")
+        XCTAssertEqual((object["everySeconds"] as? NSNumber)?.intValue, 900)
+        XCTAssertEqual((object["startAt"] as? NSNumber)?.uint64Value, 12)
+        XCTAssertEqual((object["endAt"] as? NSNumber)?.uint64Value, 99)
+
+        let decoded = try JSONDecoder().decode(MarbleRoutineSchedule.self, from: data)
+        XCTAssertEqual(decoded, schedule)
+    }
+
+    func testCronAndOnceSchedulesEncodeTheirContractFields() throws {
+        let cronData = try JSONEncoder().encode(
+            MarbleRoutineSchedule.cron(expression: "0 9 * * 1-5", timezone: "local")
+        )
+        let cron = try XCTUnwrap(JSONSerialization.jsonObject(with: cronData) as? [String: Any])
+        XCTAssertEqual(cron["kind"] as? String, "cron")
+        XCTAssertEqual(cron["expression"] as? String, "0 9 * * 1-5")
+        XCTAssertEqual(cron["timezone"] as? String, "local")
+        XCTAssertNil(cron["everySeconds"])
+
+        let onceData = try JSONEncoder().encode(
+            MarbleRoutineSchedule.once(runAt: 1_767_220_000_000, expiresAt: 1_767_223_600_000)
+        )
+        let once = try XCTUnwrap(JSONSerialization.jsonObject(with: onceData) as? [String: Any])
+        XCTAssertEqual(once["kind"] as? String, "once")
+        XCTAssertEqual((once["runAt"] as? NSNumber)?.uint64Value, 1_767_220_000_000)
+        XCTAssertEqual((once["expiresAt"] as? NSNumber)?.uint64Value, 1_767_223_600_000)
+    }
+
+    func testLegacyEveryAndDailySchedulesNormalizeToTaggedShapes() throws {
+        let decoder = JSONDecoder()
+        let every = try decoder.decode(
+            MarbleRoutineSchedule.self,
+            from: Data(#""every:30m""#.utf8)
+        )
+        XCTAssertEqual(every, .interval(everySeconds: 1_800, startAt: 0, endAt: 0))
+
+        let daily = try decoder.decode(
+            MarbleRoutineSchedule.self,
+            from: Data(#"{"kind":"legacy","spec":"daily:09:30"}"#.utf8)
+        )
+        XCTAssertEqual(daily, .cron(expression: "30 9 * * *", timezone: "local"))
+        XCTAssertEqual(MarbleRoutineSchedule.fromLegacySpec("every:0m"), .legacy("every:0m"))
+        XCTAssertThrowsError(try JSONEncoder().encode(MarbleRoutineSchedule.legacy("weekdays:09:00")))
+    }
+
+    func testCronValidationRequiresExactlyFiveFieldsAndATimezone() throws {
+        XCTAssertTrue(MarbleRoutineSchedule.isValidCronExpression("*/15 9-17 * * 1-5"))
+        XCTAssertFalse(MarbleRoutineSchedule.isValidCronExpression("0 9 * *"))
+        XCTAssertFalse(MarbleRoutineSchedule.isValidCronExpression("0 9 * * * extra"))
+        XCTAssertTrue(MarbleRoutineSchedule.isValidCronTimezone("local"))
+        XCTAssertTrue(MarbleRoutineSchedule.isValidCronTimezone(TimeZone.current.identifier))
+        XCTAssertFalse(MarbleRoutineSchedule.isValidCronTimezone("not a timezone"))
+    }
+
+    func testScheduleSummariesDescribeBoundsAndCronWeekdaysAccurately() {
+        let bounded = MarbleRoutineSchedule.interval(everySeconds: 900, startAt: 1_767_220_000_000, endAt: 1_767_223_600_000).summary
+        XCTAssertTrue(bounded.contains("Every 15 minutes"))
+        XCTAssertTrue(bounded.contains(" from "))
+        XCTAssertTrue(bounded.contains(" until "))
+        XCTAssertEqual(
+            MarbleRoutineSchedule.cron(expression: "0 9 * * 0-4", timezone: "local").summary,
+            "Sunday to Thursday at 9:00"
+        )
+        XCTAssertTrue(
+            MarbleRoutineSchedule.once(runAt: 1_767_220_000_000, expiresAt: 1_767_223_600_000)
+                .summary.contains("expires")
+        )
+    }
+
+    func testContractRoutineDecodesScheduleDeliveryOwnershipAndTrigger() throws {
+        let json = """
+        {
+          "id":"routine-1",
+          "marbleId":"ada",
+          "conversationId":"conversation-1",
+          "title":"Watch PR 177",
+          "prompt":"Check the PR and report only new failures.",
+          "schedule":{"kind":"cron","expression":"*/15 * * * *","timezone":"local"},
+          "enabled":true,
+          "catchUp":true,
+          "delivery":{"mode":"on_result","messageWhenNoResult":false},
+          "triggers":[{"id":"trigger-1","type":"email","enabled":true,"config":{"from":"ci@example.com"}}],
+          "createdAt":1,
+          "updatedAt":2,
+          "lastRunAt":3,
+          "nextRunAt":4,
+          "expiresAt":0,
+          "runs":8,
+          "lastTaskId":"task-1",
+          "lastStatus":"completed",
+          "missedRuns":2,
+          "missedLastGap":60,
+          "lastMissedAt":5
+        }
+        """
+        let routine = try JSONDecoder().decode(MarbleRoutine.self, from: Data(json.utf8))
+        XCTAssertEqual(routine.marbleId, "ada")
+        XCTAssertEqual(routine.conversationId, "conversation-1")
+        XCTAssertEqual(routine.schedule, .cron(expression: "*/15 * * * *", timezone: "local"))
+        XCTAssertEqual(routine.delivery, .onResult)
+        XCTAssertEqual(routine.triggers.count, 1)
+        XCTAssertEqual(routine.triggers[0].type, "email")
+        XCTAssertEqual(routine.catchUp, true)
+        XCTAssertEqual(routine.missedRuns, 2)
+        XCTAssertEqual(routine.lastMissedAt, 5)
+    }
+
+    func testContractRoutineListDecodesEmptyQuietHoursObject() throws {
+        let json = #"{"routines":[],"count":0,"limit":64,"offsetMinutes":0,"quietHours":{}}"#
+        let routines = try JSONDecoder().decode(MarbleRoutines.self, from: Data(json.utf8))
+        XCTAssertTrue(routines.routines.isEmpty)
+        XCTAssertEqual(routines.quietHours, .off)
+    }
+
+    func testRoutineDecodeKeepsUnknownLegacyScheduleVisible() throws {
+        let json = """
+        {
+          "id":"routine-old",
+          "title":"Old schedule",
+          "prompt":"Keep showing this routine",
+          "schedule":{"kind":"legacy","spec":"weekdays:09:00"}
+        }
+        """
+        let routine = try JSONDecoder().decode(MarbleRoutine.self, from: Data(json.utf8))
+        XCTAssertEqual(routine.schedule, .legacy("weekdays:09:00"))
+        XCTAssertEqual(routine.marbleId, "marble")
+        XCTAssertEqual(routine.delivery, .always)
+        XCTAssertTrue(routine.enabled)
+    }
+
+    func testModelListDecodesPerMarbleAssignments() throws {
+        let json = """
+        {
+          "activeModel":"provider/host",
+          "models":[{"id":"provider/host","active":true,"imageInput":true}],
+          "core":true,
+          "marbles":[{"id":"ada","model":"provider/fast","effectiveModel":"provider/fast","inherits":false}]
+        }
+        """
+        let list = try JSONDecoder().decode(MarbleModelList.self, from: Data(json.utf8))
+        XCTAssertEqual(list.activeModel, "provider/host")
+        XCTAssertTrue(list.includesMarbleAssignments)
+        XCTAssertEqual(list.marbles, [
+            MarbleModelList.MarbleAssignment(
+                id: "ada",
+                model: "provider/fast",
+                effectiveModel: "provider/fast",
+                inherits: false
+            )
+        ])
+    }
+
+    func testModelListBeforeParityStillDecodesWithoutAssignments() throws {
+        let json = #"{"activeModel":"provider/host","models":[],"core":false}"#
+        let list = try JSONDecoder().decode(MarbleModelList.self, from: Data(json.utf8))
+        XCTAssertEqual(list.activeModel, "provider/host")
+        XCTAssertFalse(list.includesMarbleAssignments)
+        XCTAssertTrue(list.marbles.isEmpty)
+    }
+
+    func testModelUpdateUsesEmptyModelToMeanInherit() throws {
+        let json = #"{"ok":true,"marbleId":"ada","model":"","effectiveModel":"provider/host","restartRequired":true}"#
+        let update = try JSONDecoder().decode(MarbleModelUpdate.self, from: Data(json.utf8))
+        XCTAssertTrue(update.ok)
+        XCTAssertEqual(update.model, "")
+        XCTAssertEqual(update.effectiveModel, "provider/host")
+        XCTAssertTrue(update.restartRequired)
+    }
+
+    func testConnectorDecodesGrantsToolsAndVaultReferenceWithoutSecretMaterial() throws {
+        let json = """
+        {
+          "id":"connector-1",
+          "marbleId":"ada",
+          "kind":"github",
+          "name":"GitHub",
+          "enabled":true,
+          "url":"https://api.github.com",
+          "scopes":["repo","read:org"],
+          "credentialRef":"marble-vault://credentials/connector-1",
+          "auth":{"status":"connected","account":"octocat"},
+          "grants":[{"id":"grant-1","scope":"read","createdAt":1,"uses":4}],
+          "tools":[{"name":"search_repositories","description":"Search repositories","inputSchema":{"type":"object"}}],
+          "createdAt":1,
+          "updatedAt":2,
+          "lastError":""
+        }
+        """
+        let connector = try JSONDecoder().decode(MarbleConnector.self, from: Data(json.utf8))
+        XCTAssertEqual(connector.credentialRef, "marble-vault://credentials/connector-1")
+        XCTAssertEqual(connector.auth.status, "connected")
+        XCTAssertEqual(connector.auth.account, "octocat")
+        XCTAssertEqual(connector.grants.count, 1)
+        XCTAssertTrue(connector.hasGrant("read"))
+        XCTAssertFalse(connector.hasGrant("write"))
+        XCTAssertEqual(connector.tools.first?.name, "search_repositories")
+    }
+
+    func testSparseConnectorUsesSafeDefaults() throws {
+        let connector = try JSONDecoder().decode(
+            MarbleConnector.self,
+            from: Data(#"{"id":"connector-sparse","name":"Local MCP"}"#.utf8)
+        )
+        XCTAssertEqual(connector.marbleId, "marble")
+        XCTAssertEqual(connector.auth, .empty)
+        XCTAssertTrue(connector.enabled)
+        XCTAssertTrue(connector.grants.isEmpty)
+        XCTAssertTrue(connector.tools.isEmpty)
     }
 }

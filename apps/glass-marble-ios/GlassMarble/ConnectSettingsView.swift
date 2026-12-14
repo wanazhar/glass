@@ -4,13 +4,14 @@ import UIKit
 /// Settings submenus, grouped by what they are for. Activity and Scheduled
 /// live here instead of in their own tabs.
 enum MarbleSettingsRoute: String, Hashable, CaseIterable {
-    case connection, marbles, autonomy, activity, scheduled, notifications, data, about
+    case connection, marbles, autonomy, connectors, activity, scheduled, notifications, data, about
 
     var title: String {
         switch self {
         case .connection: "Connection"
         case .marbles: "Agents and models"
         case .autonomy: "What Marbles can do on their own"
+        case .connectors: "Connectors"
         case .activity: "Approvals"
         case .scheduled: "Scheduled"
         case .notifications: "Notifications"
@@ -24,6 +25,7 @@ enum MarbleSettingsRoute: String, Hashable, CaseIterable {
         case .connection: "desktopcomputer"
         case .marbles: "circle.hexagongrid"
         case .autonomy: "hand.raised"
+        case .connectors: "cable.connector"
         case .activity: "checkmark.shield"
         case .scheduled: "clock"
         case .notifications: "bell"
@@ -38,6 +40,7 @@ enum MarbleSettingsRoute: String, Hashable, CaseIterable {
         case .connection: ConnectionSettingsView()
         case .marbles: MarblesModelsSettingsView()
         case .autonomy: MarbleAutonomySettingsView()
+        case .connectors: ConnectorsView()
         case .activity: ApprovalPolicySettingsView()
         case .scheduled: ScheduledView()
         case .notifications: NotificationSettingsView()
@@ -61,6 +64,7 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings.connection")
                 link(.marbles)
                 link(.autonomy)
+                link(.connectors)
             }
             .marbleRowBackground()
             Section {
@@ -545,15 +549,37 @@ struct PermissionsView: View {
     }
 }
 
-/// Model choice: empty means the host's engine default.
+/// Model choice: empty means the host's engine default. Each Marble can
+/// inherit that fallback or choose a model through the per-marble host route.
 struct ModelSettingsView: View {
+    @EnvironmentObject private var store: MarbleStore
+
     var body: some View {
         Form {
+            if let error = store.modelError {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label(error, systemImage: "exclamationmark.triangle")
+                            .font(.footnote)
+                            .foregroundStyle(MarbleTheme.problem)
+                        Button("Reload models") {
+                            Task { await store.loadModels() }
+                        }
+                    }
+                }
+                .marbleRowBackground()
+            }
             ModelPickerRow()
+            if !store.prism.marbles.isEmpty {
+                ForEach(store.prism.marbles) { marble in
+                    MarblePerMarbleModelPickerRow(marble: marble)
+                }
+            }
         }
         .marbleFormBackground()
         .navigationTitle("Model")
         .navigationBarTitleDisplayMode(.inline)
+        .task { await store.loadModels() }
     }
 }
 
@@ -602,7 +628,102 @@ struct AboutHostView: View {
         return status.ready == true ? "\(name), signed in" : "\(name), needs a key"
     }
 }
-/// Model choice from Core's model list, or a custom id; empty means the engine default.
+
+/// One Marble's model picker. Empty means the host-wide fallback above.
+private struct MarblePerMarbleModelPickerRow: View {
+    let marble: MarblePrismMarble
+    @EnvironmentObject private var store: MarbleStore
+    @State private var selection = ""
+    @State private var saving = false
+    @State private var restartRequired = false
+    @State private var customDraft = ""
+
+    var body: some View {
+        Section {
+            Picker("Model", selection: Binding(get: { selection }, set: { choose($0) })) {
+                Text("Host default").tag("")
+                if !selection.isEmpty,
+                   !store.availableModels.contains(where: { $0.id == selection }) {
+                    Text(selection)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .tag(selection)
+                }
+                ForEach(store.availableModels) { model in
+                    Text(model.id)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .tag(model.id)
+                }
+            }
+            .disabled(saving)
+
+            DisclosureGroup("Use a custom model") {
+                TextField("Custom model identifier", text: $customDraft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Use custom model") {
+                    let model = customDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if model == selection {
+                        customDraft = ""
+                    } else {
+                        choose(model, clearCustomDraft: true)
+                    }
+                }
+                .disabled(saving || customDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            Text("Answers with \(effectiveLabel)")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            if restartRequired {
+                Text("Marble restarts before using the new model.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text(marble.name)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(MarbleTheme.muted)
+                .textCase(nil)
+        } footer: {
+            Text("Host default inherits the model chosen above.")
+        }
+        .marbleRowBackground()
+        .onAppear {
+            selection = store.modelSelection(for: marble.id)
+        }
+        .onChange(of: store.modelSelection(for: marble.id)) { _, newSelection in
+            if !saving {
+                selection = newSelection
+                restartRequired = false
+            }
+        }
+    }
+
+    private var effectiveLabel: String {
+        let model = store.effectiveModel(for: marble.id)
+        return model.isEmpty ? "the engine default" : model
+    }
+
+    private func choose(_ model: String, clearCustomDraft: Bool = false) {
+        guard !saving, model != selection else { return }
+        let previous = selection
+        selection = model
+        saving = true
+        restartRequired = false
+        Task {
+            if let reply = await store.setMarbleModel(marble.id, model: model) {
+                restartRequired = reply.restartRequired
+                if clearCustomDraft { customDraft = "" }
+            } else {
+                selection = previous
+            }
+            saving = false
+        }
+    }
+}
+
+/// Host-wide model choice from Core's model list, or a custom id; empty means
+/// the engine default.
 private struct ModelPickerRow: View {
     @EnvironmentObject private var store: MarbleStore
     @State private var draft = ""
@@ -628,7 +749,6 @@ private struct ModelPickerRow: View {
             .disabled(saving)
         }
         .marbleRowBackground()
-        .task { await store.loadModels() }
         Section {
             TextField("Model identifier", text: $draft)
                 .textInputAutocapitalization(.never)

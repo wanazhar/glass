@@ -141,6 +141,15 @@ struct MarbleRoute: Equatable {
     static let presence = MarbleRoute(path: "/api/presence")
     static let memory = MarbleRoute(path: "/api/memory")
     static let routines = MarbleRoute(path: "/api/routines")
+    static func connectors(marbleId: String? = nil) -> MarbleRoute {
+        guard let marbleId, !marbleId.isEmpty else {
+            return MarbleRoute(path: "/api/connectors")
+        }
+        return MarbleRoute(
+            path: "/api/connectors",
+            query: [URLQueryItem(name: "marbleId", value: marbleId)]
+        )
+    }
     static let prism = MarbleRoute(path: "/api/prism")
 
     /// The shared chat's timeline, paged by `after` like a transcript page.

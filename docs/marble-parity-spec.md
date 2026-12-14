@@ -386,7 +386,7 @@ environment injection outside the model-visible transcript.
   "scopes":["repo"],
   "credentialRef":"marble-vault://credentials/credential-…",
   "auth":{"status":"not_required|required|pending|connected|expired|error","account":"safe display name","message":""},
-  "grants":[{"id":"grant-…","scope":"read|write|send|delete","createdAt":0,"uses":0}],
+  "grants":[{"id":"grant-…","scope":"write|send|delete","createdAt":0,"uses":0}],
   "tools":[{"name":"search_repositories","description":"…","inputSchema":{}}],
   "createdAt":0,
   "updatedAt":0,

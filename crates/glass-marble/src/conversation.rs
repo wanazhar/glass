@@ -746,6 +746,29 @@ fn wait_for_approval(
     }
 }
 
+/// Canonical skill-grant scope for one skill call. A skill run is repeatable,
+/// so the grant must survive renames: when the call names a skill the Marble
+/// can see, the scope is the skill's stable id; a save that creates a brand
+/// new skill has no id yet and scopes by the name it carries.
+fn skill_grant_scope(state: &ProductState, marble: &str, tool: &str, wanted: &str) -> String {
+    let visible = |skill: &crate::memory::Skill| {
+        skill.built_in || skill.owner == marble || skill.shared_with.iter().any(|id| id == marble)
+    };
+    let resolved = state
+        .memory
+        .skills
+        .iter()
+        .filter(|skill| visible(skill))
+        .find(|skill| {
+            skill.id == wanted
+                || skill.name.eq_ignore_ascii_case(wanted)
+                || (tool == crate::tools::SKILL_SAVE && skill.name == wanted)
+        });
+    resolved
+        .map(|skill| skill.id.clone())
+        .unwrap_or_else(|| wanted.to_owned())
+}
+
 /// Workspace path a governed call names, for the control ledger.
 fn call_path(call: &ToolRequest, browser_origin: Option<&str>) -> String {
     if call.name.starts_with("glass.browser.") {
@@ -791,6 +814,25 @@ fn call_path(call: &ToolRequest, browser_origin: Option<&str>) -> String {
             .unwrap_or_default()
             .to_owned();
     }
+    // Skill calls are scoped by the skill they name, not a workspace path —
+    // run carries `id`, save carries `name`, and `decide` resolves either
+    // against the visible skills into the canonical grant scope.
+    if call.name == crate::tools::SKILL_RUN {
+        return call
+            .arguments
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+    }
+    if call.name == crate::tools::SKILL_SAVE {
+        return call
+            .arguments
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+    }
     call.arguments
         .get("path")
         .and_then(Value::as_str)
@@ -812,6 +854,8 @@ fn approval_scope_kind(tool: &str) -> crate::control::GrantScopeKind {
         crate::control::GrantScopeKind::Routine
     } else if tool.starts_with("glass.connector.") {
         crate::control::GrantScopeKind::Connector
+    } else if tool.starts_with("glass.skill.") {
+        crate::control::GrantScopeKind::Skill
     } else {
         crate::control::GrantScopeKind::Path
     }
@@ -3942,6 +3986,15 @@ impl Conversation {
                 connector_scope = Some(scope);
             }
         }
+        if matches!(
+            call.name.as_str(),
+            crate::tools::SKILL_RUN | crate::tools::SKILL_SAVE
+        ) && !path.is_empty()
+            && let Some(product) = self.product.as_ref()
+        {
+            let state = product.lock().unwrap_or_else(|error| error.into_inner());
+            path = skill_grant_scope(&state, &self.knowledge_owner, call.name.as_str(), &path);
+        }
         if call.name == crate::desktop::DESKTOP_LAUNCH_APP {
             let action = call.arguments["action"].as_str().unwrap_or("launch");
             let has_entry = call.arguments["desktopEntryId"].as_str().is_some();
@@ -5060,6 +5113,143 @@ mod tests {
         assert!(!file.exists());
         assert!(!restore_file_at(&file, &kept, 9));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn skill_grant_scope_resolves_names_to_stable_ids() {
+        let mut state = ProductState::default();
+        let skill = crate::memory::Skill {
+            id: "skill-abc123".into(),
+            owner: "marble".into(),
+            name: "deploy front-end".into(),
+            when_to_use: "when deploying".into(),
+            steps: vec!["deploy".into()],
+            created_at: 0,
+            conversation_id: String::new(),
+            thread_id: None,
+            source_entry_id: None,
+            shared_with: Vec::new(),
+            learned_from: None,
+            files: Vec::new(),
+            cli: Vec::new(),
+            built_in: false,
+        };
+        state.memory.skills.push(skill);
+        // A run naming the skill by id or by name lands on the same scope —
+        // one approval covers both phrasings, and survives a later rename.
+        for phrasing in ["skill-abc123", "Deploy Front-End"] {
+            assert_eq!(
+                super::skill_grant_scope(&state, "marble", crate::tools::SKILL_RUN, phrasing),
+                "skill-abc123"
+            );
+        }
+        // A skill the Marble cannot see never resolves — the scope stays the
+        // raw text, so no grant minted for one Marble's skill covers another's.
+        state.memory.skills[0].owner = "other-marble".into();
+        state.memory.skills[0].shared_with.clear();
+        state.memory.skills[0].built_in = false;
+        assert_eq!(
+            super::skill_grant_scope(&state, "marble", crate::tools::SKILL_RUN, "skill-abc123"),
+            "skill-abc123",
+            "the id itself still scopes exactly"
+        );
+        assert_eq!(
+            super::skill_grant_scope(
+                &state,
+                "marble",
+                crate::tools::SKILL_RUN,
+                "deploy front-end"
+            ),
+            "deploy front-end",
+            "an invisible skill's name never resolves to its id"
+        );
+        // A save creating a brand-new skill has no id to resolve to — the
+        // name it carries is the scope.
+        assert_eq!(
+            super::skill_grant_scope(&state, "marble", crate::tools::SKILL_SAVE, "brand new"),
+            "brand new"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scoped_core_config_defaults_to_sharing_the_host_and_confines_on_request() {
+        let root = std::env::temp_dir().join(format!(
+            "glass-marble-scoped-config-{}",
+            crate::next_request_id()
+        ));
+        let session = root.join("session");
+        let source = root.join("source");
+        std::fs::create_dir_all(&session).unwrap();
+        std::fs::create_dir_all(&source).unwrap();
+        let read = |scoped: &super::ScopedCoreConfig| {
+            std::fs::read_to_string(scoped.0.join("glass-core").join("config.toml")).unwrap()
+        };
+
+        // Default posture: no sandbox, no scrub, unrestricted permissions —
+        // the machine shared exactly the way the owner's terminal shares it.
+        let scoped = super::scoped_core_config(&source, &session, &[], false).unwrap();
+        let rendered = read(&scoped);
+        assert!(
+            rendered.contains("sandbox = \"off\""),
+            "default renders no sandbox: {rendered}"
+        );
+        assert!(
+            rendered.contains("permission_profile = \"unrestricted\""),
+            "default renders unrestricted permissions: {rendered}"
+        );
+        assert!(
+            rendered.contains("sandbox_env = \"inherit\""),
+            "default keeps the normal environment: {rendered}"
+        );
+        assert!(
+            !rendered.contains("sandbox = \"strict\"") && !rendered.contains("scrub"),
+            "nothing of the confined posture survives the default render: {rendered}"
+        );
+
+        // Confinement on: the boundary is strict, scrubbed, workspace-bound,
+        // and extension-free, exactly the posture the owner opted into.
+        let session2 = root.join("session2");
+        std::fs::create_dir_all(&session2).unwrap();
+        let scoped = super::scoped_core_config(&source, &session2, &["gh".into()], true).unwrap();
+        let rendered = read(&scoped);
+        assert!(
+            rendered.contains("sandbox = \"strict\""),
+            "confined renders the strict boundary: {rendered}"
+        );
+        assert!(
+            rendered.contains("sandbox_env = \"scrub\""),
+            "confined scrubs the environment: {rendered}"
+        );
+        assert!(
+            rendered.contains("permission_profile = \"workspace-edit\""),
+            "confined keeps writes inside the workspace: {rendered}"
+        );
+        assert!(
+            rendered.contains("sandbox_cli = [\"gh\"]"),
+            "confined passes the operator CLI allowance: {rendered}"
+        );
+
+        // An owner who explicitly configured their Core keeps that choice in
+        // the default posture: only the gaps are filled.
+        std::fs::write(
+            source.join("config.toml"),
+            "sandbox = \"workspace\"\nsandbox_env = \"scrub\"\n",
+        )
+        .unwrap();
+        let session3 = root.join("session3");
+        std::fs::create_dir_all(&session3).unwrap();
+        let scoped = super::scoped_core_config(&source, &session3, &[], false).unwrap();
+        let rendered = read(&scoped);
+        assert!(
+            rendered.contains("sandbox_env = \"scrub\""),
+            "an explicit owner choice is respected: {rendered}"
+        );
+        assert!(
+            rendered.contains("permission_profile = \"unrestricted\""),
+            "the gaps fill with unconfinement defaults: {rendered}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(target_os = "macos")]

@@ -298,6 +298,7 @@ pub enum GrantScopeKind {
     App,
     Routine,
     Connector,
+    Skill,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -346,7 +347,9 @@ impl ControlGrant {
                 normalize_origin(path).is_ok_and(|origin| origin == self.scope_value)
             }
             GrantScopeKind::App => same_desktop_app(path, &self.scope_value),
-            GrantScopeKind::Routine | GrantScopeKind::Connector => path == self.scope_value,
+            GrantScopeKind::Routine | GrantScopeKind::Connector | GrantScopeKind::Skill => {
+                path == self.scope_value
+            }
         }
     }
 
@@ -368,7 +371,8 @@ impl ControlGrant {
             GrantScopeKind::Origin
             | GrantScopeKind::App
             | GrantScopeKind::Routine
-            | GrantScopeKind::Connector => self.scope_value.clone(),
+            | GrantScopeKind::Connector
+            | GrantScopeKind::Skill => self.scope_value.clone(),
         }
     }
 }
@@ -2564,6 +2568,20 @@ impl ControlState {
                 }
                 marble.to_string()
             }
+            GrantScopeKind::Skill => {
+                if !tool.starts_with("glass.skill.") {
+                    return Err("skill grants are only valid for skill tools".into());
+                }
+                let scope = scope_value.trim();
+                if scope.is_empty()
+                    || scope.len() > 160
+                    || scope.chars().any(|character| character.is_control())
+                    || scope.contains(['/', '\\'])
+                {
+                    return Err("a skill grant must name one skill id or name".into());
+                }
+                scope.to_string()
+            }
             GrantScopeKind::Connector => {
                 if !tool.starts_with("glass.connector.") {
                     return Err("connector grants are only valid for connector tools".into());
@@ -2864,6 +2882,74 @@ mod tests {
             control.classify(crate::tools::ROUTINE_LIST, ""),
             Verdict::Allow { .. }
         ));
+    }
+
+    #[test]
+    fn a_skill_grant_covers_repeated_runs_of_that_skill_only() {
+        let mut control = ControlState {
+            profile: ControlProfile::Workspace,
+            ..ControlState::default()
+        };
+        // Nothing granted yet: running a skill on the Workspace profile asks.
+        assert_eq!(
+            control.classify(crate::tools::SKILL_RUN, "skill-abc123"),
+            Verdict::Ask
+        );
+        // Skill grants refuse non-skill tools — a workspace write must never
+        // be authorized by a scope meant for one skill.
+        assert!(
+            control
+                .grant_scoped(
+                    "glass.workspace.write",
+                    GrantScopeKind::Skill,
+                    "skill-abc123"
+                )
+                .is_err(),
+            "skill scopes are not valid for non-skill tools"
+        );
+        control
+            .grant_scoped(
+                crate::tools::SKILL_RUN,
+                GrantScopeKind::Skill,
+                "skill-abc123",
+            )
+            .unwrap();
+        // One approval now covers the routine's repeated runs of this skill…
+        assert!(matches!(
+            control.classify(crate::tools::SKILL_RUN, "skill-abc123"),
+            Verdict::Allow { .. }
+        ));
+        // …but not a different skill, and not saving over this one: save is a
+        // separate tool with its own grant.
+        assert_eq!(
+            control.classify(crate::tools::SKILL_RUN, "skill-other"),
+            Verdict::Ask
+        );
+        assert_eq!(
+            control.classify(crate::tools::SKILL_SAVE, "skill-abc123"),
+            Verdict::Ask
+        );
+        // A save grant is independent and equally narrow.
+        control
+            .grant_scoped(
+                crate::tools::SKILL_SAVE,
+                GrantScopeKind::Skill,
+                "skill-abc123",
+            )
+            .unwrap();
+        assert!(matches!(
+            control.classify(crate::tools::SKILL_SAVE, "skill-abc123"),
+            Verdict::Allow { .. }
+        ));
+        // Scopes must name exactly one skill.
+        for bogus in ["", "nested/path", "..\\escape"] {
+            assert!(
+                control
+                    .grant_scoped(crate::tools::SKILL_RUN, GrantScopeKind::Skill, bogus)
+                    .is_err(),
+                "{bogus:?} is not a skill scope"
+            );
+        }
     }
 
     #[test]

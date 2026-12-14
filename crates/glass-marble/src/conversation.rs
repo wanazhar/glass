@@ -4846,8 +4846,39 @@ fn privacy_safe_desktop_approval_detail(
     ) {
         return detail.to_owned();
     }
-    let location = desktop_app
+    let mut conflicting_apps = false;
+    let explicit_app = arguments["app"]
+        .as_str()
         .filter(|app| !app.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            let mut first = None;
+            for app in ["steps", "actions"]
+                .into_iter()
+                .flat_map(|key| arguments[key].as_array().into_iter())
+                .flatten()
+                .filter_map(|step| step["app"].as_str())
+                .filter(|app| !app.trim().is_empty())
+            {
+                match &first {
+                    None => first = Some(app.to_owned()),
+                    Some(existing) if existing == app => {}
+                    Some(_) => {
+                        conflicting_apps = true;
+                        return None;
+                    }
+                }
+            }
+            first
+        });
+    let focused_app = if conflicting_apps {
+        None
+    } else {
+        desktop_app.filter(|app| !app.trim().is_empty())
+    };
+    let location = explicit_app
+        .as_deref()
+        .or(focused_app)
         .map(|app| format!(" in {app}"))
         .unwrap_or_else(|| " on the computer".into());
     let action = arguments["action"].as_str().unwrap_or_default();
@@ -5279,6 +5310,50 @@ mod tests {
                 None,
             ),
             "send a message to text=Save"
+        );
+
+        let targeted_batch = serde_json::json!({
+            "steps":[
+                {"action":"text","text":"typed secret","app":"Text Editor"},
+                {"action":"key-tap","key":"Enter","app":"Text Editor"}
+            ]
+        });
+        assert_eq!(
+            super::privacy_safe_desktop_approval_detail(
+                crate::desktop::DESKTOP_INPUT,
+                &targeted_batch,
+                "send desktop input in Terminal",
+                Some("Terminal"),
+            ),
+            "type text in Text Editor"
+        );
+
+        let top_level_target =
+            serde_json::json!({"app":"Notes","action":"text","text":"typed secret"});
+        assert_eq!(
+            super::privacy_safe_desktop_approval_detail(
+                crate::desktop::DESKTOP_INPUT,
+                &top_level_target,
+                "send desktop input in Terminal",
+                Some("Terminal"),
+            ),
+            "type text in Notes"
+        );
+
+        let split_batch = serde_json::json!({
+            "steps":[
+                {"action":"text","text":"typed secret","app":"Text Editor"},
+                {"action":"key-tap","key":"Enter","app":"Notes"}
+            ]
+        });
+        assert_eq!(
+            super::privacy_safe_desktop_approval_detail(
+                crate::desktop::DESKTOP_INPUT,
+                &split_batch,
+                "send desktop input in Terminal",
+                Some("Terminal"),
+            ),
+            "type text on the computer"
         );
 
         let risk = crate::control::BrowserActionRisk {

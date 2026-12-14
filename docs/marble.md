@@ -194,6 +194,7 @@ code disagree, so this table cannot drift.
 | Tool discovery and manuals | — | `glass.tools.list`, `glass.tools.describe` and `glass.tools.tip`; a manual generated from the agent's real tools is rebuilt every turn | Tool tips are listed and cleared in Agent Profile |
 | Durable turns and checkpoints | `durable/create`, `durable/configure`, `durable/submit`, `durable/run`, `durable/inspect` | Every chat owns a durable Core conversation; instructions are refreshed per turn | Transcript, crash recovery and retry |
 | Cancellation | `durable/abort`, `tool/cancelled` | Stop cancels the exact task; a stopped host tool is acknowledged as `executionStatus: unknown` | Composer stop, Activity |
+| Background shell jobs | `durable/jobs` | `glass.jobs.list` reports redacted job state; job completion resumes the owning Marble lane in the same conversation; a chat that closes with watched jobs keeps its scoped runtime until they settle | Job state in task objects and Activity |
 | Live steering | `turn/steer` | `POST /api/turns/steer` targets the running task | Correcting a running turn |
 | Native image and file results | — | Host tools return image blocks to Core and attach images, charts and files to the Marble's reply | Inline images and file cards |
 | Fork | `durable/fork` | `POST /api/conversations/{id}/fork` forks inside a copy of the chat's Core store; messages a rewind dropped stay out of the fork's context, and a fork from a message keeps only the memories saved before it | Chat options → Fork chat |
@@ -644,11 +645,21 @@ current one; Marble's own pause queue already covers that, so it is not wired.
 
 ## Routines
 
-A routine is a saved prompt plus a small schedule:
+A routine is a saved prompt plus a schedule. The wire shape is a tagged object:
 
-```text
-every:30m      every:2h      every:1d      daily:09:30
+```json
+{"kind":"interval","everySeconds":900,"startAt":0,"endAt":0}
+{"kind":"cron","expression":"*/15 * * * *","timezone":"local"}
+{"kind":"once","runAt":1734000000000,"expiresAt":0}
 ```
+
+Interval bounds (`startAt`, `endAt`) are optional millisecond timestamps; a
+`once` routine fires a single time and then expires. The legacy text aliases
+`every:30m`, `every:2h`, `every:1d`, and `daily:09:30` are still accepted
+everywhere a schedule is entered and are normalized to the object shape when
+the routine is saved. Event triggers (webhook, GitHub, email, Devin session)
+are a later-wave surface: wave 1 routine objects carry no triggers, and the
+create routes and tool schemas do not accept them.
 
 The scheduler wakes every 20 seconds, finds the routines that are due, and admits
 each one through the same turn channel and pause queue as a typed message, tagged
@@ -671,6 +682,49 @@ the routine once on that tick, announcing how many runs it caught up on. A
 routine with catch-up turned off records the same counts and silently resumes its
 schedule instead of starting late work. `POST /api/routines/{id}/catch-up` with
 `{"enabled": false}` chooses that, and both surfaces show what was missed.
+
+## Skills
+
+A skill is a saved bundle of instructions plus the files it needs (scripts,
+templates, data), owned by one Marble and versioned in place. The model saves
+skills with `glass.skills.save`, lists and inspects them with
+`glass.skills.list` / `glass.skills.get`, and runs a skill's entry point with
+`glass.skills.run`, which executes inside the same sandbox as any shell tool.
+Both surfaces browse and edit skills over the knowledge routes: saving validates
+every file before anything is written, so a rejected save leaves the existing
+skill byte for byte intact; deleting keeps the files for a restore window, and
+restoring brings the files back with it.
+
+## Connectors and credentials
+
+A connector is a saved MCP server — stdio command or streamable HTTP — plus the
+grants a Marble has given it. Secrets live in the host vault, never in the
+connector config: the config carries `{vault}` references, and a per-process
+ticket broker serves them to the connector bridge over a same-UID Unix socket.
+A ticket never outlives the shortest-lived credential it serves, brokered
+values are scrubbed out of tool output and connector errors before either
+reaches the model, and a credential in use cannot be deleted.
+
+Grants are scopes, not a binary switch: every connector tool is classified
+`send`/`write`/`delete` from its name and description, and a call only runs
+when a recorded grant covers that class. Because the classification text comes
+from the connector itself, it can only escalate — a read-flavoured tool still
+needs the `write` grant every real write needs — and the marble's posture still
+applies on top, so an Observe host asks before any connector call that changes
+something.
+
+## Models and reasoning
+
+Each Marble carries its own model choice (`GET`/`POST /api/models` for the
+roster, `POST /api/model` for the default), and reasoning effort adapts to the
+turn instead of pinning one effort forever.
+
+## Background jobs
+
+Shell commands can run as durable jobs that outlive their turn. Completion
+resumes the owning Marble's lane in the same conversation with a digest of what
+finished, and the digest is claimed once: re-observing the same completion does
+not double-post it, but a new run of the same prompt is a new completion.
 
 ## Reaching you
 
@@ -775,6 +829,15 @@ recognition rather than falling back to a network service.
 | `/api/control/stop` | POST | Pause admission and cancel every running task |
 | `/api/control/grants` | POST | Add a standing grant (`tool`, `pathPrefix`) |
 | `/api/control/grants/{id}/revoke` | POST | Revoke one grant |
+| `/api/control/cli-tools` | POST | Set the CLIs allowed to keep their own credentials inside the sandbox (`cli` array) |
+| `/api/models` | GET / POST | Read per-Marble model choices, or set one Marble's model |
+| `/api/knowledge` | GET / POST | List skills, or save one (`name`, `instructions`, `files`) |
+| `/api/knowledge/{id}/{action}` | POST | `update`, `delete`, or `restore` one skill; deleted skills restore with their files inside the retention window |
+| `/api/credentials` | GET / POST | List credential metadata (never secret bytes), or add one (`label`, `kind`, `secret`); secret-carrying writes are refused over plaintext HTTP |
+| `/api/credentials/{id}/update` `/rotate` `/delete` | POST | Update metadata or secret, rotate the secret version, or delete when unused |
+| `/api/connectors` | GET / POST | List connectors, or add one (`kind`, `name`, transport, optional `credentialRef`) |
+| `/api/connectors/{id}/{action}` | POST | `update`, `delete`, or `test` one connector |
+| `/api/connectors/{id}/grants` | POST | Record a scope grant (`write`, `send`, or `delete`); `/grants/{grantId}/revoke` revokes |
 | `/api/memory` | GET/POST | Read memory, or remember one statement (`text`, optional `kind`) |
 | `/api/memory/{id}/update` | POST | Correct one fact in place (`text`, optional `kind`) |
 | `/api/memory/{id}/forget` | POST | Forget one fact |
@@ -1056,6 +1119,16 @@ Update Glass Core alongside Marble on macOS if you use a saved connection.
 Linux hosts use Glass Core’s configured sandbox policy for shell tools. The
 Marble per-chat macOS profile is specific to the host, regardless of which
 device connects.
+
+The sandbox scrubs credential-shaped environment variables and jails home
+directory reads, so an authenticated CLI (`gh`, `devin`, `codex`, `herdr`, …)
+cannot reach its own config directory or token by default. Operators opt in per
+CLI rather than opening the sandbox: `POST /api/control/cli-tools` with
+`{"cli":["gh"]}` records the allowance in the control document, and a skill's
+`run` declares the CLI it needs. An allowed CLI keeps exactly its own
+credential — its config directories stay readable and its token variables
+survive the scrub — while every other secret stays scrubbed and every unrelated
+directory stays jailed. Names are lowercase tool names, at most 16 entries.
 
 Build and run:
 

@@ -797,6 +797,9 @@ final class MarbleStore: ObservableObject {
             syncWorkActivity()
             errorMessage = nil
             status.refreshSucceeded()
+            if signInRoutesAvailable == nil {
+                Task { await self.probeSignInRoutes() }
+            }
             if let health = try? await healthFetch {
                 guard hostGeneration.isCurrent(generation) else { return }
                 updateHostHealth(health)
@@ -860,6 +863,7 @@ final class MarbleStore: ObservableObject {
         signInHandoffsLoading = false
         signInHandoffsLoaded = false
         signInHandoffsError = nil
+        signInRoutesAvailable = nil
         signInLoadGeneration &+= 1
         signInEventsReloadTask?.cancel()
         signInEventsReloadTask = nil
@@ -2613,8 +2617,33 @@ final class MarbleStore: ObservableObject {
     @Published private(set) var signInHandoffs: [MarbleSignInHandoff] = []
     @Published private(set) var signInHandoffsLoaded = false
     @Published private(set) var signInHandoffsLoading = false
+    @Published private(set) var signInRoutesAvailable: Bool?
     @Published var signInHandoffsError: String?
     private var signInLoadGeneration = 0
+    private var signInRouteProbeRunning = false
+
+    /// Settings advertises this surface only after lightweight probes confirm
+    /// both contract routes. A missing route means a pre-contract host; other
+    /// network failures leave the capability unknown until a later refresh retries.
+    func probeSignInRoutes() async {
+        guard let client, signInRoutesAvailable == nil, !signInRouteProbeRunning else { return }
+        let generation = hostGeneration.current
+        signInRouteProbeRunning = true
+        defer { signInRouteProbeRunning = false }
+        do {
+            async let profilesResponse = client.browserProfiles()
+            async let handoffsResponse = client.signInHandoffs(status: "active")
+            _ = try await profilesResponse
+            _ = try await handoffsResponse
+            guard hostGeneration.isCurrent(generation) else { return }
+            signInRoutesAvailable = true
+        } catch MarbleClientError.notFound {
+            guard hostGeneration.isCurrent(generation) else { return }
+            signInRoutesAvailable = false
+        } catch {
+            // Keep the capability unknown on transient network failures.
+        }
+    }
 
     func loadSignInHandoffs() async {
         guard let client else {
@@ -2659,6 +2688,13 @@ final class MarbleStore: ObservableObject {
             profilesError = error
         }
         guard generation == signInLoadGeneration else { return }
+        if activeHandoffs != nil || fetchedProfiles != nil {
+            signInRoutesAvailable = true
+        } else if [activeHandoffsError, pendingHandoffsError, profilesError].allSatisfy({
+            $0 as? MarbleClientError == .notFound
+        }) {
+            signInRoutesAvailable = false
+        }
         if let activeHandoffs {
             var seen: Set<String> = []
             var merged = (activeHandoffs + (pendingHandoffs ?? [])).filter {

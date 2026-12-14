@@ -87,21 +87,6 @@ enum MarbleChatActionMatching {
     }
 }
 
-private struct MarbleInlineTextResponse {
-    var allowed: Bool
-    var title: String
-    var detail: String
-    var approval: MarbleApproval? = nil
-    var category: MarbleNeedsYouCategory? = nil
-    var decidedAt: Date? = nil
-    var formattedTime: String? = nil
-}
-
-private struct MarbleInlineHumanInputResponse {
-    var title: String
-    var agentName: String
-}
-
 /// Inline human-action footer shared by every chat surface. Rendering all open
 /// items in the chat keeps Activity in sync through the same store state while
 /// avoiding modal sheets that can cover or swallow the active conversation.
@@ -112,10 +97,8 @@ struct MarbleInlineNeedsYou: View {
     let threadId: String?
     let entries: [MarbleEntry]
 
-    @State private var approvalResponses: [String: MarbleInlineTextResponse] = [:]
     @State private var approvalFailureCounts: [String: Int] = [:]
     @State private var approvalFailureNotes: [String: String] = [:]
-    @State private var answeredHumanInput: [String: MarbleInlineHumanInputResponse] = [:]
     @State private var showsDesktop = false
     @State private var desktopSignInNote = false
     @State private var memoryConsent: MarbleMemoryConsent?
@@ -131,15 +114,35 @@ struct MarbleInlineNeedsYou: View {
         store.state.approvals.filter {
             MarbleChatActionMatching.approval(
                 $0, surfaceConversation: conversationId, surfaceThread: threadId
-            ) && approvalResponses[$0.id] == nil
+            )
         }
+    }
+
+    /// Contract-native sign-in and send-confirmation actions own their own
+    /// interactive cards. When a compatibility approval object describes the
+    /// same request, hide that duplicate backing row rather than rendering two
+    /// pending cards for one action.
+    private var customTranscriptApprovalIDs: Set<String> {
+        var ids: Set<String> = []
+        for action in entries.compactMap(\.humanAction) where action.isPending {
+            let custom = (action.kind == "sendConfirmation" && action.channelDraftId != nil)
+                || (action.kind == "signInHandoff" && action.signInHandoffId != nil)
+            guard custom, let approval = backingApproval(for: action) else { continue }
+            ids.insert(approval.id)
+        }
+        return ids
+    }
+
+    private var visibleApprovals: [MarbleApproval] {
+        let hidden = customTranscriptApprovalIDs
+        return approvals.filter { !hidden.contains($0.id) }
     }
 
     private var humanInputRequests: [MarbleHumanInputRequest] {
         store.humanInputRequests.filter {
             MarbleChatActionMatching.humanInput(
                 $0, surfaceConversation: conversationId, surfaceThread: threadId
-            ) && answeredHumanInput[$0.ticket] == nil
+            )
         }
     }
 
@@ -205,23 +208,109 @@ struct MarbleInlineNeedsYou: View {
         store.desktopControl(for: conversationId, threadId: threadId)
     }
 
+    private var pendingTranscriptActions: [MarbleHumanAction] {
+        var seen: Set<String> = []
+        let sendApprovals = visibleApprovals.filter { $0.tool == "glass.channel.send" || $0.tool.hasSuffix(".channel.send") }.count
+        let signInApprovals = visibleApprovals.filter { $0.signIn != nil }.count
+        let ordinaryApprovals = visibleApprovals.filter {
+            $0.signIn == nil && $0.tool != "glass.channel.send" && !$0.tool.hasSuffix(".channel.send")
+        }.count
+        var representedLiveCounts: [String: Int] = [
+            "question": humanInputRequests.filter(\.isQuestion).count,
+            "secret": humanInputRequests.filter { !$0.isQuestion }.count,
+            "approval": ordinaryApprovals,
+            "sendConfirmation": sendApprovals,
+            "memoryConsent": memoryConsents.count,
+            "signInHandoff": signInApprovals,
+            "desktopControl": desktopStatus?.available == true && desktopStatus?.visibleHolder != nil ? 1 : 0,
+        ]
+        let candidates = entries.compactMap(\.humanAction).filter { action in
+            guard action.isPending, MarbleHumanAction.transcriptKinds.contains(action.kind) else { return false }
+            let entity = action.kind == "signInHandoff"
+                ? action.signInHandoffId
+                : action.connectorOAuthId ?? action.connectorId
+            guard seen.insert("\(action.kind)-\(entity ?? action.id)").inserted else { return false }
+            if action.kind == "signInHandoff",
+               let handoffId = action.signInHandoffId {
+                if let handoff = store.signInHandoff(id: handoffId), !handoff.isCurrentlyOpen {
+                    return false
+                }
+                if store.signInHandoffsLoaded && store.signInHandoff(id: handoffId) == nil {
+                    return false
+                }
+            }
+            if action.kind == "connectorOAuth",
+               let connectorId = action.connectorId ?? action.connectorOAuthFlow?.connectorId,
+               let connector = store.connectors.first(where: { $0.id == connectorId }) {
+                if connector.auth.status == "connected" { return false }
+                if store.connectorsLoaded,
+                   action.connectorOAuthId != nil,
+                   connector.auth.status != "pending" {
+                    return false
+                }
+            }
+            return true
+        }
+
+        var unmatched: [MarbleHumanAction] = []
+        for action in candidates {
+            let exactlyRepresented: Bool
+            switch action.kind {
+            case "approval":
+                exactlyRepresented = backingApproval(for: action) != nil
+            case "sendConfirmation":
+                exactlyRepresented = action.channelDraftId == nil && backingApproval(for: action) != nil
+            case "signInHandoff":
+                exactlyRepresented = action.signInHandoffId == nil && backingApproval(for: action) != nil
+            case "question", "secret":
+                exactlyRepresented = backingHumanInput(for: action) != nil
+            case "memoryConsent":
+                exactlyRepresented = backingMemoryConsent(for: action) != nil
+            case "desktopControl":
+                exactlyRepresented = desktopStatus?.available == true && desktopStatus?.visibleHolder != nil
+            default:
+                exactlyRepresented = false
+            }
+            if exactlyRepresented {
+                if let count = representedLiveCounts[action.kind], count > 0 {
+                    representedLiveCounts[action.kind] = count - 1
+                }
+            } else {
+                unmatched.append(action)
+            }
+        }
+
+        return unmatched.filter { action in
+            // Before the parity payload identifiers existed, the only safe
+            // fallback was kind-count matching. Keep that compatibility path
+            // only for actions with no recoverable identifier; an action whose
+            // payload names a different request must remain visible rather than
+            // being mistaken for another pending request of the same kind.
+            guard !actionHasPayloadIdentifier(action),
+                  let represented = representedLiveCounts[action.kind], represented > 0 else { return true }
+            representedLiveCounts[action.kind] = represented - 1
+            return false
+        }
+    }
+
     private var hasActions: Bool {
-        !approvals.isEmpty || !humanInputRequests.isEmpty || !memorySuggestions.isEmpty
+        !visibleApprovals.isEmpty || !humanInputRequests.isEmpty || !memorySuggestions.isEmpty
             || !memoryConsents.isEmpty || !memoryPruning.isEmpty
             || (desktopStatus?.available == true && desktopStatus?.visibleHolder != nil)
-            || !approvalResponses.isEmpty || !answeredHumanInput.isEmpty
+            || !pendingTranscriptActions.isEmpty
     }
 
     var body: some View {
         VStack(spacing: 10) {
             approvalRows
             humanInputRows
+            transcriptActionRows
             memoryRows
             desktopRow
         }
         .padding(.vertical, hasActions ? 4 : 0)
         .fullScreenCover(isPresented: $showsDesktop, onDismiss: { desktopSignInNote = false }) {
-            MarbleDesktopLiveView(conversationId: conversationId, signInNote: desktopSignInNote)
+            MarbleDesktopLiveView(conversationId: conversationId, threadId: threadId, signInNote: desktopSignInNote)
                 .environmentObject(store)
         }
         .sheet(item: $memoryConsent, onDismiss: grantMemoryAccess) { request in
@@ -237,83 +326,89 @@ struct MarbleInlineNeedsYou: View {
             }
         }
         .onChange(of: (conversationId ?? "") + "\u{0}" + (threadId ?? "")) {
-            approvalResponses = [:]
             approvalFailureCounts = [:]
             approvalFailureNotes = [:]
-            answeredHumanInput = [:]
         }
     }
 
     @ViewBuilder private var approvalRows: some View {
-        ForEach(approvals, id: \.id) { approval in
-            VStack(alignment: .leading, spacing: 6) {
-                ApprovalCard(approval: approval) { allow, grantMode, credentials in
-                    await decide(approval, allow: allow, grantMode: grantMode, credentials: credentials)
-                }
-                if let note = approvalFailureNotes[approval.id] {
-                    Text(note)
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                }
-            }
-            .id("approval-\(approval.id)")
+        ForEach(visibleApprovals, id: \.id) { approval in
+            approvalCardRow(approval)
         }
-        ForEach(approvalResponses.keys.sorted(), id: \.self) { id in
-            if let response = approvalResponses[id] {
-                let content = responseContent(response)
-                MarbleAdaptiveRow {
-                    Circle()
-                        .fill(response.allowed && !content.failed ? MarbleTheme.tint : MarbleTheme.muted)
-                        .frame(width: 8, height: 8)
-                        .padding(8)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(content.title)
-                            .font(.subheadline.weight(.semibold))
-                        if !content.detail.isEmpty {
-                            Text(content.detail)
-                                .font(.caption)
-                                .foregroundStyle(MarbleTheme.muted)
-                        }
-                    }
-                }
-                .accessibilityIdentifier("chat.approval.resolved")
+    }
+
+    @ViewBuilder private func approvalCardRow(_ approval: MarbleApproval) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ApprovalCard(approval: approval) { allow, grantMode, credentials in
+                await decide(approval, allow: allow, grantMode: grantMode, credentials: credentials)
+            }
+            if let note = approvalFailureNotes[approval.id] {
+                Text(note)
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
             }
         }
+        .id("approval-\(approval.id)")
     }
 
     @ViewBuilder private var humanInputRows: some View {
         ForEach(humanInputRequests, id: \.id) { request in
-            Group {
-                if request.isQuestion {
-                    MarbleHumanQuestionCard(request: request) { response in
-                        answeredHumanInput[request.ticket] = MarbleInlineHumanInputResponse(
-                            title: "You replied · \(response)",
-                            agentName: requestAgentName(request)
-                        )
-                    }
-                } else {
-                    MarbleInlineSecretCard(request: request, agentName: requestAgentName(request)) { secret in
-                        answerSecret(request, secret: secret)
-                    }
+            humanInputCardRow(request)
+        }
+    }
+
+    @ViewBuilder private func humanInputCardRow(_ request: MarbleHumanInputRequest) -> some View {
+        Group {
+            if request.isQuestion {
+                MarbleHumanQuestionCard(request: request)
+            } else {
+                MarbleInlineSecretCard(request: request, agentName: requestAgentName(request)) { secret in
+                    await answerSecret(request, secret: secret)
                 }
             }
-            .id("approval-\(request.ticket)")
         }
-        ForEach(answeredHumanInput.keys.sorted(), id: \.self) { ticket in
-            if let response = answeredHumanInput[ticket] {
-                MarbleAdaptiveRow {
-                    Circle()
-                        .fill(MarbleTheme.tint)
-                        .frame(width: 8, height: 8)
-                        .padding(8)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(response.title)
-                            .font(.subheadline.weight(.semibold))
-                        Text("Waiting for \(response.agentName) to continue.")
-                            .font(.caption)
-                            .foregroundStyle(MarbleTheme.muted)
-                    }
+        .id("approval-\(request.ticket)")
+    }
+
+    @ViewBuilder private var transcriptActionRows: some View {
+        ForEach(pendingTranscriptActions, id: \.id) { action in
+            if action.kind == "signInHandoff" {
+                SignInHandoffInlineCard(action: action) {
+                    desktopSignInNote = true
+                    showsDesktop = true
+                    Task { try? await store.setDesktopControl(.take, conversationId: conversationId, threadId: threadId) }
                 }
+            } else if action.kind == "connectorOAuth" {
+                ConnectorOAuthInlineCard(action: action) {
+                    desktopSignInNote = true
+                    showsDesktop = true
+                    Task { try? await store.setDesktopControl(.take, conversationId: conversationId, threadId: threadId) }
+                }
+            } else if action.kind == "desktopControl" {
+                DesktopControlInlineCard(action: action) {
+                    desktopSignInNote = false
+                    showsDesktop = true
+                }
+            } else if action.kind == "sendConfirmation", let draftId = action.channelDraftId {
+                SendConfirmationInlineCard(
+                    action: action,
+                    draftId: draftId,
+                    conversationId: conversationId,
+                    threadId: threadId
+                )
+            } else if let approval = backingApproval(for: action) {
+                approvalCardRow(approval)
+            } else if let request = backingHumanInput(for: action) {
+                humanInputCardRow(request)
+            } else if let consent = backingMemoryConsent(for: action) {
+                MemoryConsentInlineCard(
+                    consent: consent,
+                    ownerName: ownerName(consent.owner, agentId: consent.agentId, agentName: consent.agentName),
+                    hasMemory: hasMemory(for: consent.owner),
+                    chooseMemory: { memoryConsent = consent }
+                )
+            } else {
+                PendingHumanActionCard(action: action)
             }
         }
     }
@@ -326,31 +421,12 @@ struct MarbleInlineNeedsYou: View {
             MarblePruningCard(proposal: proposal)
         }
         ForEach(memoryConsents, id: \.id) { consent in
-            let hasMemory = store.memory.facts.contains { $0.owner == consent.owner }
-            VStack(alignment: .leading, spacing: 8) {
-                Text(hasMemory ? "Use a private memory here?" : "No private memories available")
-                    .font(.subheadline.weight(.semibold))
-                Text(hasMemory
-                     ? "Only the memory you choose can be used in this chat."
-                     : "\(ownerName(consent.owner, agentId: consent.agentId, agentName: consent.agentName)) has no saved private memory to use here.")
-                    .font(.caption)
-                    .foregroundStyle(MarbleTheme.muted)
-                HStack(spacing: 8) {
-                    Button(hasMemory ? "Not now" : "Dismiss") {
-                        Task { await store.updateKnowledge(id: consent.id, .resolveConsent) }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    if hasMemory {
-                        Button("Choose memory") { memoryConsent = consent }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                    }
-                }
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(MarbleTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            MemoryConsentInlineCard(
+                consent: consent,
+                ownerName: ownerName(consent.owner, agentId: consent.agentId, agentName: consent.agentName),
+                hasMemory: hasMemory(for: consent.owner),
+                chooseMemory: { memoryConsent = consent }
+            )
         }
     }
 
@@ -377,16 +453,73 @@ struct MarbleInlineNeedsYou: View {
             ?? owner
     }
 
-    private func answerSecret(_ request: MarbleHumanInputRequest, secret: String?) {
-        let title = secret == nil ? "Declined" : "Secret sent"
-        let agentName = requestAgentName(request)
-        answeredHumanInput[request.ticket] = MarbleInlineHumanInputResponse(title: title, agentName: agentName)
-        Task {
-            let issue = await store.answerHumanInput(request, secret: secret)
-            if issue != nil {
-                answeredHumanInput.removeValue(forKey: request.ticket)
+    private func hasMemory(for owner: String) -> Bool {
+        store.memory.facts.contains { $0.owner == owner }
+    }
+
+    private func actionHasPayloadIdentifier(_ action: MarbleHumanAction) -> Bool {
+        let keys: [String]
+        switch action.kind {
+        case "approval":
+            keys = ["requestId", "approvalId", "approval", "request", "callId", "toolCallId", "toolCall", "id"]
+        case "sendConfirmation":
+            keys = ["draftId", "channelDraftId", "draft", "channelDraft", "draft_id", "requestId", "approvalId", "approval", "request", "callId", "toolCallId", "toolCall", "id"]
+        case "signInHandoff":
+            keys = ["handoffId", "signInHandoffId", "handoff", "signInHandoff", "handoff_id", "requestId", "approvalId", "approval", "request", "callId", "toolCallId", "toolCall", "id"]
+        case "question", "secret":
+            keys = ["ticket", "humanInputRequestId", "humanInputId", "humanInput", "requestId", "request", "questionId", "secretId", "id"]
+        case "memoryConsent":
+            keys = ["consentId", "memoryConsentId", "memoryConsent", "requestId", "request", "id"]
+        default:
+            keys = ["id", "requestId", "request", "oauthId", "connectorOAuthId", "handoffId", "signInHandoffId", "draftId", "channelDraftId"]
+        }
+        return keys.contains { action.payload?.string([$0])?.isEmpty == false }
+    }
+
+    private func backingApproval(for action: MarbleHumanAction) -> MarbleApproval? {
+        guard ["approval", "sendConfirmation", "signInHandoff"].contains(action.kind) else { return nil }
+        let ids = marbleActionIdentifiers(
+            action,
+            keys: [
+                "requestId", "approvalId", "approval", "request", "callId", "toolCallId", "toolCall", "id",
+                "handoffId", "signInHandoffId", "handoff", "signInHandoff", "handoff_id",
+                "draftId", "channelDraftId", "draft", "channelDraft", "draft_id",
+            ]
+        )
+        let approvalKeys = [
+            "requestId", "approvalId", "approval", "request", "callId", "toolCallId", "toolCall", "id",
+            "handoffId", "signInHandoffId", "handoff", "signInHandoff", "handoff_id",
+            "draftId", "channelDraftId", "draft", "channelDraft", "draft_id",
+        ]
+        return approvals.first { approval in
+            if ids.contains(approval.requestId) || ids.contains(approval.callId) { return true }
+            return approvalKeys.contains { key in
+                guard let value = approval.arguments.string([key]) else { return false }
+                return ids.contains(value)
             }
         }
+    }
+
+    private func backingHumanInput(for action: MarbleHumanAction) -> MarbleHumanInputRequest? {
+        guard ["question", "secret"].contains(action.kind) else { return nil }
+        let ids = marbleActionIdentifiers(
+            action,
+            keys: ["ticket", "humanInputRequestId", "humanInputId", "humanInput", "requestId", "request", "id"]
+        )
+        return humanInputRequests.first { ids.contains($0.ticket) }
+    }
+
+    private func backingMemoryConsent(for action: MarbleHumanAction) -> MarbleMemoryConsent? {
+        guard action.kind == "memoryConsent" else { return nil }
+        let ids = marbleActionIdentifiers(
+            action,
+            keys: ["consentId", "memoryConsentId", "memoryConsent", "requestId", "request", "id"]
+        )
+        return memoryConsents.first { ids.contains($0.id) }
+    }
+
+    private func answerSecret(_ request: MarbleHumanInputRequest, secret: String?) async -> String? {
+        await store.answerHumanInput(request, secret: secret)
     }
 
     private func grantMemoryAccess() {
@@ -395,38 +528,6 @@ struct MarbleInlineNeedsYou: View {
         Task {
             await store.updateKnowledge(id: grant.requestId, .resolveConsent, .init(factId: grant.factId))
         }
-    }
-
-    private func responseContent(_ response: MarbleInlineTextResponse) -> (title: String, detail: String, failed: Bool) {
-        guard let approval = response.approval,
-              let category = response.category,
-              let decidedAt = response.decidedAt,
-              let formattedTime = response.formattedTime
-        else {
-            return (response.title, response.detail, false)
-        }
-        let detail = approval.detail ?? MarbleNeedsYouPresentation.liveActivityReason(
-            category: category,
-            detail: nil,
-            origin: approval.signIn?.origin
-        )
-        let failed = response.allowed && MarbleNeedsYouPresentation.signInFailed(
-            approval: approval,
-            decidedAt: decidedAt,
-            entries: entries
-        )
-        return (
-            MarbleNeedsYouPresentation.resolvedLine(
-                category: category,
-                detail: detail,
-                approved: response.allowed,
-                time: formattedTime,
-                origin: approval.signIn?.origin,
-                failed: failed
-            ),
-            "",
-            failed
-        )
     }
 
     private func decide(
@@ -445,88 +546,457 @@ struct MarbleInlineNeedsYou: View {
             approvalFailureNotes[approval.id] = "The decision didn’t reach the host. Try again."
             return false
         }
-        approvalResponses[approval.id] = response(
-            for: approval,
-            allowed: allow,
-            grantMode: grantMode,
-            grantCreated: outcome.grantCreated
-        )
         if !allow && outcome.grantCreated {
             approvalFailureNotes[approval.id] = "Granular grant created for the allowed parts"
         } else {
             approvalFailureNotes.removeValue(forKey: approval.id)
         }
         if allow, MarbleApprovalFlow.flow(for: approval).takesDesktopControl {
-            try? await store.setDesktopControl(.take)
+            try? await store.setDesktopControl(.take, conversationId: conversationId, threadId: threadId)
             desktopSignInNote = true
             showsDesktop = true
         }
         return true
     }
+}
 
-    private func response(
-        for approval: MarbleApproval,
-        allowed: Bool,
-        grantMode: MarbleApprovalGrantMode,
-        grantCreated: Bool
-    ) -> MarbleInlineTextResponse {
-        let decidedAt = Date.now
-        let formattedTime = decidedAt.formatted(date: .omitted, time: .shortened)
-        let flow = MarbleApprovalFlow.flow(for: approval)
-        let resolvedCategory: MarbleNeedsYouCategory?
-        switch flow {
-        case .needsYou(let category): resolvedCategory = category
-        case .browserSignIn, .desktopSignIn: resolvedCategory = .signIn
-        case .browserApproval(_), .ordinary: resolvedCategory = nil
+private func marbleActionIdentifiers(_ action: MarbleHumanAction, keys: [String]) -> [String] {
+    var values: [String] = []
+    for key in keys {
+        if let value = action.payload?.string([key]), !values.contains(value) {
+            values.append(value)
         }
-        if let category = resolvedCategory {
-            let detail = approval.detail ?? MarbleNeedsYouPresentation.liveActivityReason(
-                category: category,
-                detail: nil,
-                origin: approval.signIn?.origin
+    }
+    if !values.contains(action.id) { values.append(action.id) }
+    return values
+}
+
+private struct MemoryConsentInlineCard: View {
+    @EnvironmentObject private var store: MarbleStore
+    let consent: MarbleMemoryConsent
+    let ownerName: String
+    let hasMemory: Bool
+    let chooseMemory: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(hasMemory ? "Use a private memory here?" : "No private memories available")
+                .font(.subheadline.weight(.semibold))
+            Text(hasMemory
+                 ? "Only the memory you choose can be used in this chat."
+                 : "\(ownerName) has no saved private memory to use here.")
+                .font(.caption)
+                .foregroundStyle(MarbleTheme.muted)
+            HStack(spacing: 8) {
+                Button(hasMemory ? "Not now" : "Dismiss") {
+                    Task { await store.updateKnowledge(id: consent.id, .resolveConsent) }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                if hasMemory {
+                    Button("Choose memory", action: chooseMemory)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(MarbleTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+private struct DesktopControlInlineCard: View {
+    let action: MarbleHumanAction
+    let openDesktop: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: openDesktop) {
+                MarbleDesktopThumbnail(width: nil, height: 150, cornerRadius: 10)
+            }
+            .buttonStyle(.plain)
+            Text(action.displayTitle)
+                .font(.subheadline.weight(.semibold))
+            Text(action.body.isEmpty ? "Marble is waiting at the host desktop." : action.body)
+                .font(.caption)
+                .foregroundStyle(MarbleTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Open live desktop", action: openDesktop)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(MarbleTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.desktopControl.card")
+    }
+}
+
+private struct SendConfirmationInlineCard: View {
+    @EnvironmentObject private var store: MarbleStore
+    let action: MarbleHumanAction
+    let draftId: String
+    let conversationId: String?
+    let threadId: String?
+    @State private var working = false
+    @State private var locallyResolved = false
+
+    var body: some View {
+        if locallyResolved {
+            EmptyView()
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "paperplane")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .frame(width: 22)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(action.displayTitle)
+                            .font(.subheadline.weight(.semibold))
+                        Text(action.body.isEmpty ? "Marble is waiting for confirmation to send." : action.body)
+                            .font(.caption)
+                            .foregroundStyle(MarbleTheme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                MarbleAdaptiveRow {
+                    Button("Send") { decide(true) }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(working)
+                    Button("Don’t send", role: .cancel) { decide(false) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(working)
+                }
+                if let error = store.errorMessage {
+                    Text(error)
+                        .font(.caption2)
+                        .foregroundStyle(MarbleTheme.problem)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(MarbleTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat.sendConfirmation.card")
+        }
+    }
+
+    private func decide(_ approve: Bool) {
+        guard !working else { return }
+        working = true
+        Task {
+            let succeeded = await store.decideChannelDraft(
+                id: draftId,
+                approve: approve,
+                conversationId: conversationId,
+                threadId: threadId
             )
-            return MarbleInlineTextResponse(
-                allowed: allowed,
-                title: MarbleNeedsYouPresentation.resolvedLine(
-                    category: category,
-                    detail: detail,
-                    approved: allowed,
-                    time: formattedTime,
-                    origin: approval.signIn?.origin
-                ),
-                detail: "",
-                approval: approval,
-                category: category,
-                decidedAt: decidedAt,
-                formattedTime: formattedTime
-            )
+            working = false
+            locallyResolved = succeeded
         }
-        if !allowed {
-            return MarbleInlineTextResponse(
-                allowed: false,
-                title: "Denied",
-                detail: "Marble continued without that permission."
-            )
+    }
+}
+
+private struct PendingHumanActionCard: View {
+    let action: MarbleHumanAction
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(tint)
+                .frame(width: 22)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(action.displayTitle)
+                    .font(.subheadline.weight(.semibold))
+                Text(action.body.isEmpty ? fallbackBody : action.body)
+                    .font(.caption)
+                    .foregroundStyle(MarbleTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Text("Pending")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.orange)
         }
-        let title: String
-        switch grantMode {
-        case .always: title = grantCreated ? "Always allowed" : "Allowed"
-        case .session: title = grantCreated ? "Allowed for this session" : "Allowed"
-        case .once: title = "Allowed"
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(MarbleTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.humanAction.pending")
+    }
+
+    private var icon: String {
+        switch action.kind {
+        case "question": return "questionmark.circle"
+        case "approval": return "checkmark.shield"
+        case "secret": return "key"
+        case "memoryConsent": return "brain.head.profile"
+        case "desktopControl": return "display"
+        case "sendConfirmation": return "paperplane"
+        default: return "person.crop.circle.badge.exclamationmark"
         }
-        return MarbleInlineTextResponse(
-            allowed: true,
-            title: title,
-            detail: MarbleDecisionWords.approvalSummary(approval).action
-        )
+    }
+
+    private var tint: Color {
+        switch action.kind {
+        case "secret": return .purple
+        case "approval", "sendConfirmation": return .orange
+        default: return .blue
+        }
+    }
+
+    private var fallbackBody: String {
+        switch action.kind {
+        case "question": return "Marble is waiting for an answer."
+        case "approval": return "Marble is waiting for approval."
+        case "secret": return "Marble is waiting for a secret."
+        case "memoryConsent": return "Marble is waiting for permission to use memory."
+        case "desktopControl": return "Marble is waiting for desktop control."
+        case "sendConfirmation": return "Marble is waiting for confirmation to send."
+        default: return "Marble is waiting for you."
+        }
+    }
+}
+
+private struct SignInHandoffInlineCard: View {
+    @EnvironmentObject private var store: MarbleStore
+    let action: MarbleHumanAction
+    let openDesktop: () -> Void
+    @State private var working = false
+    @State private var locallyResolved = false
+
+    private var handoffId: String? { action.signInHandoffId }
+    private var handoff: MarbleSignInHandoff? {
+        handoffId.flatMap { store.signInHandoff(id: $0) }
+    }
+    private var originHost: String? {
+        guard var value = action.payload?.string(["origin", "site", "url"]) ?? handoff?.origin,
+              !value.isEmpty else { return nil }
+        if !value.contains("://") { value = "https://" + value }
+        return URLComponents(string: value)?.host ?? "Site"
+    }
+
+    var body: some View {
+        if locallyResolved || handoff?.isCurrentlyOpen == false {
+            EmptyView()
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                Button(action: openDesktop) {
+                    MarbleDesktopThumbnail(width: nil, height: 150, cornerRadius: 10)
+                }
+                .buttonStyle(.plain)
+                Text(action.displayTitle)
+                    .font(.subheadline.weight(.semibold))
+                if !action.body.isEmpty {
+                    Text(action.body)
+                        .font(.caption)
+                        .foregroundStyle(MarbleTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("Sign in in the host browser. Marble cannot type passwords or one-time codes.")
+                        .font(.caption)
+                        .foregroundStyle(MarbleTheme.muted)
+                }
+                if let originHost, !originHost.isEmpty {
+                    Text(originHost)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(MarbleTheme.ink)
+                        .lineLimit(1)
+                }
+                MarbleAdaptiveRow {
+                    Button("Open browser", action: openDesktop)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    if let handoffId {
+                        Button("I finished") {
+                            finish(handoffId)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(working)
+                        Button("Cancel", role: .cancel) {
+                            cancel(handoffId)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(working)
+                    }
+                }
+                if let error = store.signInHandoffsError {
+                    Text(error)
+                        .font(.caption2)
+                        .foregroundStyle(MarbleTheme.problem)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(MarbleTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat.signInHandoff.card")
+            .task {
+                await store.loadSignInHandoffs()
+                while !Task.isCancelled && handoff?.isCurrentlyOpen != false {
+                    try? await Task.sleep(for: .seconds(10))
+                    guard !Task.isCancelled else { return }
+                    await store.loadSignInHandoffs()
+                }
+            }
+        }
+    }
+
+    private func finish(_ id: String) {
+        guard !working else { return }
+        working = true
+        Task {
+            let succeeded = await store.completeSignInHandoff(id: id)
+            working = false
+            locallyResolved = succeeded
+        }
+    }
+
+    private func cancel(_ id: String) {
+        guard !working else { return }
+        working = true
+        Task {
+            let succeeded = await store.cancelSignInHandoff(id: id)
+            working = false
+            locallyResolved = succeeded
+        }
+    }
+}
+
+private struct ConnectorOAuthInlineCard: View {
+    @EnvironmentObject private var store: MarbleStore
+    let action: MarbleHumanAction
+    let openDesktop: () -> Void
+    @State private var working = false
+    @State private var locallyResolved = false
+    @State private var oauthFlow: MarbleConnectorOAuth?
+
+    private var connectorId: String? { action.connectorId ?? action.connectorOAuthFlow?.connectorId }
+    private var oauthId: String? { action.connectorOAuthId ?? action.connectorOAuthFlow?.oauthId }
+    private var connector: MarbleConnector? {
+        connectorId.flatMap { id in store.connectors.first { $0.id == id } }
+    }
+
+    var body: some View {
+        if locallyResolved || connector?.auth.status == "connected" {
+            EmptyView()
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                Button(action: openDesktop) {
+                    MarbleDesktopThumbnail(width: nil, height: 150, cornerRadius: 10)
+                }
+                .buttonStyle(.plain)
+                Text(action.displayTitle)
+                    .font(.subheadline.weight(.semibold))
+                if !action.body.isEmpty {
+                    Text(action.body)
+                        .font(.caption)
+                        .foregroundStyle(MarbleTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("Authorize \(connector?.name ?? "the connector") in the host browser. Its token stays in the host vault.")
+                        .font(.caption)
+                        .foregroundStyle(MarbleTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let account = connector?.auth.account, !account.isEmpty {
+                    Text(account)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(MarbleTheme.ink)
+                        .lineLimit(1)
+                }
+                MarbleAdaptiveRow {
+                    Button("Open browser", action: openDesktop)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    if connector != nil {
+                        Button("Sign-in screen") {
+                            startOAuth()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(working)
+                    }
+                    Button("Check", systemImage: "arrow.clockwise") {
+                        Task { await store.loadConnectors() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .labelStyle(.iconOnly)
+                    if connectorId != nil, oauthId != nil {
+                        Button("Cancel", role: .cancel) {
+                            cancelOAuth()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(working)
+                    }
+                }
+                if let error = store.connectorsError {
+                    Text(error)
+                        .font(.caption2)
+                        .foregroundStyle(MarbleTheme.problem)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(MarbleTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat.connectorOAuth.card")
+            .task {
+                await store.loadConnectors()
+                while !Task.isCancelled && connector?.auth.status != "connected" {
+                    try? await Task.sleep(for: .seconds(10))
+                    guard !Task.isCancelled else { return }
+                    await store.loadConnectors()
+                }
+            }
+            .sheet(item: $oauthFlow) { flow in
+                ConnectorOAuthView(flow: flow, connector: connector)
+            }
+        }
+    }
+
+    private func startOAuth() {
+        guard let connector, !working else { return }
+        if let existing = action.connectorOAuthFlow {
+            oauthFlow = existing
+            return
+        }
+        working = true
+        Task {
+            let flow = await store.startConnectorOAuth(connector)
+            working = false
+            if let flow { oauthFlow = flow }
+        }
+    }
+
+    private func cancelOAuth() {
+        guard let connectorId, let oauthId, !working else { return }
+        working = true
+        Task {
+            let succeeded = await store.cancelConnectorOAuth(connectorId: connectorId, oauthId: oauthId)
+            working = false
+            locallyResolved = succeeded
+        }
     }
 }
 
 private struct MarbleInlineSecretCard: View {
     let request: MarbleHumanInputRequest
     let agentName: String
-    let onAnswer: (String?) -> Void
+    let onAnswer: (String?) async -> String?
     @State private var secret = ""
+    @State private var sending = false
+    @State private var problem: String?
 
     private var title: String {
         let purpose = request.purpose.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -557,22 +1027,38 @@ private struct MarbleInlineSecretCard: View {
                 .textInputAutocapitalization(.never)
                 .padding(10)
                 .background(MarbleTheme.wash, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            if let problem {
+                Text(problem)
+                    .font(.caption2)
+                    .foregroundStyle(MarbleTheme.problem)
+            }
             HStack(spacing: 8) {
                 Button("Send") {
-                    let value = secret
-                    secret = ""
-                    onAnswer(value)
+                    answer(secret)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .disabled(secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("Don’t send", role: .cancel) { onAnswer(nil) }
+                .disabled(secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sending)
+                Button("Don’t send", role: .cancel) { answer(nil) }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(sending)
             }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(MarbleTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func answer(_ value: String?) {
+        guard !sending else { return }
+        sending = true
+        problem = nil
+        secret = ""
+        Task {
+            let issue = await onAnswer(value)
+            problem = issue
+            sending = false
+        }
     }
 }

@@ -70,6 +70,89 @@ final class MarbleTurnPresentationTests: XCTestCase {
         XCTAssertTrue(MarbleRunReconciliation.isActive(ada, settled: ["ben"], entries: [reply]))
         XCTAssertFalse(MarbleRunReconciliation.isActive(ada, settled: ["ada"], entries: []))
     }
+    func testPebblesExpandDelegationLeavesRatherThanCountingTheOuterCall() {
+        var tool = MarbleToolActivity(id: "call-1", name: "run_subagents", status: .running)
+        tool.taskID = "turn-1"
+        let delegation = MarbleTask(
+            id: "delegation-1", conversationId: "chat", status: "running", owner: "agent",
+            prompt: "Delegate", at: 1, parentId: "turn-1", kind: "delegation", title: "Delegate"
+        )
+        let first = MarbleTask(
+            id: "item-1", conversationId: "chat", status: "succeeded", owner: "agent",
+            prompt: "Inspect the API", at: 2, parentId: "delegation-1", kind: "subagent", title: "Inspect the API"
+        )
+        let second = MarbleTask(
+            id: "item-2", conversationId: "chat", status: "running", owner: "agent",
+            prompt: "Update the client", at: 3, parentId: "delegation-1", kind: "subagent", title: "Update the client"
+        )
+        let items = MarblePebblePresentation.items(for: tool, tasks: [delegation, first, second])
+        XCTAssertEqual(items.map(\.id), ["item-1", "item-2"])
+        XCTAssertEqual(items.map(\.status), ["succeeded", "running"])
+    }
+
+    func testPebblesMatchOnlyTheTasksBelongingToOneSubagentCall() {
+        var tool = MarbleToolActivity(id: "call-1", name: "run_subagents", status: .running)
+        tool.taskID = "turn-1"
+        tool.pebbleTasks = ["Inspect the API"]
+        let first = MarbleTask(
+            id: "item-1", conversationId: "chat", status: "succeeded", owner: "agent",
+            prompt: "Inspect the API", at: 2, parentId: "turn-1", kind: "subagent", title: "Inspect the API"
+        )
+        let second = MarbleTask(
+            id: "item-2", conversationId: "chat", status: "running", owner: "agent",
+            prompt: "Update the client", at: 3, parentId: "turn-1", kind: "subagent", title: "Update the client"
+        )
+        let items = MarblePebblePresentation.items(for: tool, tasks: [first, second])
+        XCTAssertEqual(items.map(\.id), ["item-1"])
+        XCTAssertEqual(items.map(\.status), ["succeeded"])
+    }
+
+    func testPebblesUseTaskItemsBeforeFallingBackToParsedArguments() {
+        var tool = MarbleToolActivity(id: "call-1", name: "subagent", status: .completed)
+        tool.taskID = "delegation-1"
+        tool.pebbleTasks = ["Fallback"]
+        let items = [MarbleTaskItem(id: "real-1", title: "Real item", status: "failed", message: "No CI")]
+        let task = MarbleTask(
+            id: "delegation-1", conversationId: "chat", status: "succeeded", owner: "agent",
+            prompt: "Delegate", at: 1, kind: "delegation", title: "Delegate", items: items
+        )
+        XCTAssertEqual(MarblePebblePresentation.items(for: tool, tasks: [task]), items)
+
+        tool.taskID = "missing"
+        let fallback = MarblePebblePresentation.items(for: tool, tasks: [task])
+        XCTAssertEqual(fallback.map(\.title), ["Fallback"])
+        XCTAssertEqual(fallback.map(\.status), ["completed"])
+    }
+
+    func testPebblesKeepAllRealItemsWhenArgumentMatchingIsPartial() {
+        var tool = MarbleToolActivity(id: "call-1", name: "run_subagents", status: .running)
+        tool.taskID = "turn-1"
+        tool.pebbleTasks = ["Inspect the API", "Missing from host items"]
+        let items = [
+            MarbleTaskItem(id: "real-1", title: "Inspect the API", status: "succeeded"),
+            MarbleTaskItem(id: "real-2", title: "Update the client", status: "running"),
+        ]
+        let turn = MarbleTask(
+            id: "turn-1", conversationId: "chat", status: "running", owner: "agent",
+            prompt: "Turn", at: 1, items: items
+        )
+        XCTAssertEqual(MarblePebblePresentation.items(for: tool, tasks: [turn]), items)
+    }
+
+    func testPendingHumanActionsStayOutOfTranscriptUntilResolved() {
+        var pendingRow = MarbleEntry(conversationId: "chat", kind: "human_action", text: "", taskId: "turn", at: 2)
+        pendingRow.humanAction = MarbleHumanAction(
+            id: "human-pending", kind: "question", status: "pending", title: "Question", createdAt: 2
+        )
+        var resolvedRow = MarbleEntry(conversationId: "chat", kind: "human_action", text: "", taskId: "turn", at: 3)
+        resolvedRow.humanAction = MarbleHumanAction(
+            id: "human-resolved", kind: "question", status: "answered", title: "Question", createdAt: 2, resolvedAt: 3
+        )
+        let association = MarbleReasoningAssociation([pendingRow, resolvedRow])
+        XCTAssertFalse(association.standalone.contains { $0.id == pendingRow.id })
+        XCTAssertTrue(association.standalone.contains { $0.id == resolvedRow.id })
+    }
+
     func testPauseHoldsOnlyChatsWithNothingRunning() {
         let tasks = [MarbleTask(id: "long", conversationId: "researcher", status: "running", owner: "prism", prompt: "", at: 1)]
         XCTAssertTrue(tasks.heldByPause(true, in: "engineer"))
@@ -285,6 +368,33 @@ final class MarbleTurnPresentationTests: XCTestCase {
         XCTAssertEqual(timeline.tools[row.id], [row])
         XCTAssertEqual(MarbleToolActivity(id: "list", name: "bash", query: "ls -l appendix.pdf",
                                           status: .running).title, "Listed appendix.pdf")
+    }
+
+    func testPebbleTasksParseNestedAndAlternateBatchShapes() throws {
+        let direct = try JSONDecoder().decode(
+            MarbleJSON.self,
+            from: Data(#"{"tasks":[{"task":"One"},{"task":"Two"},{"task":"Three"}]}"#.utf8)
+        )
+        XCTAssertEqual(MarbleToolActivity.pebbleTasks(from: direct), ["One", "Two", "Three"])
+
+        let nested = try JSONDecoder().decode(
+            MarbleJSON.self,
+            from: Data(#"{"input":"{\"items\":[{\"title\":\"One\"},{\"prompt\":\"Two\"},\"Three\"]}"}"#.utf8)
+        )
+        XCTAssertEqual(MarbleToolActivity.pebbleTasks(from: nested), ["One", "Two", "Three"])
+    }
+
+    func testRunSubagentsToolStartParsesEveryPebble() throws {
+        var calls: [MarbleToolActivity] = []
+        MarbleToolActivity.apply(
+            try toolEvent(
+                "tool_start",
+                data: #"{"callId":"batch","tool":"run_subagents","arguments":{"tasks":[{"task":"One"},{"task":"Two"},{"task":"Three"}]}}"#
+            ),
+            to: &calls
+        )
+        XCTAssertEqual(calls.first?.isSubagent, true)
+        XCTAssertEqual(calls.first?.pebbleTasks, ["One", "Two", "Three"])
     }
 
     func testShellProgressAccumulatesDeltasAndEndKeepsExitCodeAndDuration() throws {

@@ -1,7 +1,7 @@
 import Foundation
 
-/// Arbitrary JSON carried by tool arguments.
-enum MarbleJSON: Decodable, Hashable {
+/// Arbitrary JSON carried by tool arguments and structured memory metadata.
+enum MarbleJSON: Codable, Hashable {
     case string(String)
     case number(Double)
     case bool(Bool)
@@ -29,6 +29,44 @@ enum MarbleJSON: Decodable, Hashable {
                 debugDescription: "Unsupported JSON value in tool arguments"
             )
         }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .string(let value): try container.encode(value)
+        case .number(let value): try container.encode(value)
+        case .bool(let value): try container.encode(value)
+        case .object(let value): try container.encode(value)
+        case .array(let value): try container.encode(value)
+        case .null: try container.encodeNil()
+        }
+    }
+
+    var stringValue: String? {
+        if case .string(let value) = self { return value }
+        return nil
+    }
+
+    func value(_ key: String) -> MarbleJSON? {
+        guard case .object(let object) = self else { return nil }
+        return object[key]
+    }
+
+    func string(_ keys: [String]) -> String? {
+        guard case .object(let object) = self else { return nil }
+        for key in keys {
+            guard let value = object[key] else { continue }
+            if let string = value.stringValue, !string.isEmpty { return string }
+            if case .object(let nested) = value {
+                for identifierKey in ["id", "oauthId", "handoffId", "signInHandoffId", "connectorId", "draftId", "requestId", "ticket", "consentId"] {
+                    if let identifier = nested[identifierKey]?.stringValue, !identifier.isEmpty {
+                        return identifier
+                    }
+                }
+            }
+        }
+        return nil
     }
 
     /// Compact one-line rendering used by approval cards.
@@ -68,6 +106,87 @@ struct MarbleConversation: Codable, Identifiable, Equatable {
     var isInternalSession: Bool { id == everyoneConversationId || id.hasPrefix("everyone-session-") || id.hasPrefix("ticket-session-") }
 }
 
+/// Contract token and cost accounting attached to one unit of work.
+struct MarbleUsage: Decodable, Equatable {
+    var inputTokens: UInt64
+    var outputTokens: UInt64
+    var cachedInputTokens: UInt64
+    var reasoningTokens: UInt64
+    var totalTokens: UInt64
+    var costMicros: UInt64
+
+    private enum CodingKeys: String, CodingKey {
+        case inputTokens, outputTokens, cachedInputTokens, reasoningTokens, totalTokens, costMicros
+    }
+
+    init(
+        inputTokens: UInt64 = 0, outputTokens: UInt64 = 0, cachedInputTokens: UInt64 = 0,
+        reasoningTokens: UInt64 = 0, totalTokens: UInt64 = 0, costMicros: UInt64 = 0
+    ) {
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.cachedInputTokens = cachedInputTokens
+        self.reasoningTokens = reasoningTokens
+        self.totalTokens = totalTokens
+        self.costMicros = costMicros
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        inputTokens = try container.decodeIfPresent(UInt64.self, forKey: .inputTokens) ?? 0
+        outputTokens = try container.decodeIfPresent(UInt64.self, forKey: .outputTokens) ?? 0
+        cachedInputTokens = try container.decodeIfPresent(UInt64.self, forKey: .cachedInputTokens) ?? 0
+        reasoningTokens = try container.decodeIfPresent(UInt64.self, forKey: .reasoningTokens) ?? 0
+        totalTokens = try container.decodeIfPresent(UInt64.self, forKey: .totalTokens) ?? 0
+        costMicros = try container.decodeIfPresent(UInt64.self, forKey: .costMicros) ?? 0
+    }
+}
+
+struct MarbleTaskProgress: Decodable, Equatable {
+    var completed: UInt64
+    var total: UInt64
+    var message: String
+
+    private enum CodingKeys: String, CodingKey { case completed, total, message }
+
+    init(completed: UInt64 = 0, total: UInt64 = 0, message: String = "") {
+        self.completed = completed
+        self.total = total
+        self.message = message
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        completed = try container.decodeIfPresent(UInt64.self, forKey: .completed) ?? 0
+        total = try container.decodeIfPresent(UInt64.self, forKey: .total) ?? 0
+        message = try container.decodeIfPresent(String.self, forKey: .message) ?? ""
+    }
+}
+
+struct MarbleTaskItem: Decodable, Identifiable, Equatable {
+    var id: String
+    var title: String
+    var status: String
+    var message: String
+
+    private enum CodingKeys: String, CodingKey { case id, title, status, message }
+
+    init(id: String, title: String = "", status: String = "", message: String = "") {
+        self.id = id
+        self.title = title
+        self.status = status
+        self.message = message
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? ""
+        message = try container.decodeIfPresent(String.self, forKey: .message) ?? ""
+    }
+}
+
 struct MarbleTask: Decodable, Identifiable, Equatable {
     var id: String
     var conversationId: String
@@ -76,8 +195,126 @@ struct MarbleTask: Decodable, Identifiable, Equatable {
     var prompt: String
     var at: UInt64
     var marbleId: String? = nil
+    var parentId: String? = nil
+    var ownerMarbleId: String? = nil
+    var workerId: String? = nil
+    var kind: String = ""
+    var title: String = ""
+    var createdAt: UInt64 = 0
+    var updatedAt: UInt64 = 0
+    var startedAt: UInt64 = 0
+    var finishedAt: UInt64 = 0
+    var progress: MarbleTaskProgress? = nil
+    var items: [MarbleTaskItem] = []
+    var usage: MarbleUsage? = nil
+    var error: String = ""
+
+    private enum CodingKeys: String, CodingKey {
+        case id, conversationId, status, owner, prompt, at, marbleId, parentId, ownerMarbleId,
+             workerId, kind, title, createdAt, updatedAt, startedAt, finishedAt, progress,
+             items, usage, error
+    }
+
+    init(
+        id: String, conversationId: String, status: String, owner: String,
+        prompt: String, at: UInt64, marbleId: String? = nil,
+        parentId: String? = nil, ownerMarbleId: String? = nil, workerId: String? = nil,
+        kind: String = "", title: String = "", createdAt: UInt64 = 0,
+        updatedAt: UInt64 = 0, startedAt: UInt64 = 0, finishedAt: UInt64 = 0,
+        progress: MarbleTaskProgress? = nil, items: [MarbleTaskItem] = [],
+        usage: MarbleUsage? = nil, error: String = ""
+    ) {
+        self.id = id
+        self.conversationId = conversationId
+        self.status = status
+        self.owner = owner
+        self.prompt = prompt
+        self.at = at
+        self.marbleId = marbleId
+        self.parentId = parentId
+        self.ownerMarbleId = ownerMarbleId
+        self.workerId = workerId
+        self.kind = kind
+        self.title = title
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.progress = progress
+        self.items = items
+        self.usage = usage
+        self.error = error
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        conversationId = try container.decodeIfPresent(String.self, forKey: .conversationId) ?? ""
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? "queued"
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        prompt = try container.decodeIfPresent(String.self, forKey: .prompt) ?? title
+        ownerMarbleId = try container.decodeIfPresent(String.self, forKey: .ownerMarbleId)
+        marbleId = try container.decodeIfPresent(String.self, forKey: .marbleId)
+        owner = try container.decodeIfPresent(String.self, forKey: .owner)
+            ?? ownerMarbleId ?? marbleId ?? ""
+        createdAt = try container.decodeIfPresent(UInt64.self, forKey: .createdAt) ?? 0
+        at = try container.decodeIfPresent(UInt64.self, forKey: .at) ?? createdAt
+        parentId = try container.decodeIfPresent(String.self, forKey: .parentId)
+        workerId = try container.decodeIfPresent(String.self, forKey: .workerId)
+        kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        updatedAt = try container.decodeIfPresent(UInt64.self, forKey: .updatedAt) ?? 0
+        startedAt = try container.decodeIfPresent(UInt64.self, forKey: .startedAt) ?? 0
+        finishedAt = try container.decodeIfPresent(UInt64.self, forKey: .finishedAt) ?? 0
+        progress = try container.decodeIfPresent(MarbleTaskProgress.self, forKey: .progress)
+        items = try container.decodeIfPresent([MarbleTaskItem].self, forKey: .items) ?? []
+        usage = try container.decodeIfPresent(MarbleUsage.self, forKey: .usage)
+        error = try container.decodeIfPresent(String.self, forKey: .error) ?? ""
+    }
 
     var isRunning: Bool { status == "running" }
+    var isFinished: Bool { ["succeeded", "failed", "cancelled", "completed", "interrupted", "stopped"].contains(status) }
+    var isActive: Bool { ["queued", "running", "waiting", "blocked"].contains(status) }
+    var ownerId: String {
+        let explicit = ownerMarbleId ?? marbleId ?? ""
+        if !explicit.isEmpty { return explicit }
+        return ["agent", "prism", "human"].contains(owner) ? "marble" : owner
+    }
+    var displayTitle: String {
+        if !title.isEmpty { return title }
+        if !prompt.isEmpty { return prompt }
+        if !kind.isEmpty { return kind.replacingOccurrences(of: "_", with: " ").capitalized }
+        return "Task"
+    }
+    var sortDate: UInt64 { max(updatedAt, max(createdAt, at)) }
+}
+
+struct MarbleWorker: Decodable, Identifiable, Equatable {
+    var id: String
+    var marbleId: String
+    var kind: String
+    var status: String
+    var taskIds: [String]
+    var createdAt: UInt64
+    var updatedAt: UInt64
+    var lastError: String
+
+    private enum CodingKeys: String, CodingKey {
+        case id, marbleId, kind, status, taskIds, createdAt, updatedAt, lastError
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        marbleId = try container.decodeIfPresent(String.self, forKey: .marbleId) ?? "marble"
+        kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? "idle"
+        taskIds = try container.decodeIfPresent([String].self, forKey: .taskIds) ?? []
+        createdAt = try container.decodeIfPresent(UInt64.self, forKey: .createdAt) ?? 0
+        updatedAt = try container.decodeIfPresent(UInt64.self, forKey: .updatedAt) ?? 0
+        lastError = try container.decodeIfPresent(String.self, forKey: .lastError) ?? ""
+    }
+
+    var isActive: Bool { status == "running" || status == "waiting" }
 }
 
 extension Array where Element == MarbleTask {
@@ -508,11 +745,160 @@ struct MarbleConnector: Decodable, Equatable, Identifiable {
     }
 }
 
+/// One active connector OAuth flow started by the host. The authorization URL
+/// is display-only; sign-in happens in the governed browser frame on the host.
+struct MarbleConnectorOAuth: Decodable, Equatable, Identifiable {
+    struct Display: Decodable, Equatable {
+        var mode: String
+        var desktopSessionId: String?
+        var framePath: String
 
-/// Provider credential status, as Core sees it.
-/// A command the host can run in a chat, from Core's catalogue or Marble's own.
-/// A question Core asks the person mid-turn. Today it is always a masked
-/// secret for one HTTPS destination.
+        private enum CodingKeys: String, CodingKey { case mode, desktopSessionId, framePath }
+
+        init(mode: String = "browserFrame", desktopSessionId: String? = nil, framePath: String = "/api/desktop/stream") {
+            self.mode = mode
+            self.desktopSessionId = desktopSessionId
+            self.framePath = framePath
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            mode = try container.decodeIfPresent(String.self, forKey: .mode) ?? "browserFrame"
+            desktopSessionId = try container.decodeIfPresent(String.self, forKey: .desktopSessionId)
+            framePath = try container.decodeIfPresent(String.self, forKey: .framePath) ?? "/api/desktop/stream"
+        }
+    }
+
+    var ok: Bool
+    var oauthId: String
+    var connectorId: String
+    var authorizationUrl: String
+    var display: Display?
+    var expiresAt: UInt64
+
+    var id: String { oauthId }
+
+    private enum CodingKeys: String, CodingKey {
+        case ok, oauthId, connectorId, authorizationUrl, display, expiresAt
+    }
+
+    init(
+        oauthId: String, connectorId: String, authorizationUrl: String = "",
+        display: Display? = nil, expiresAt: UInt64 = 0, ok: Bool = true
+    ) {
+        self.ok = ok
+        self.oauthId = oauthId
+        self.connectorId = connectorId
+        self.authorizationUrl = authorizationUrl
+        self.display = display
+        self.expiresAt = expiresAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try container.decodeIfPresent(Bool.self, forKey: .ok) ?? true
+        oauthId = try container.decode(String.self, forKey: .oauthId)
+        connectorId = try container.decodeIfPresent(String.self, forKey: .connectorId) ?? ""
+        authorizationUrl = try container.decodeIfPresent(String.self, forKey: .authorizationUrl) ?? ""
+        display = try container.decodeIfPresent(Display.self, forKey: .display)
+        expiresAt = try container.decodeIfPresent(UInt64.self, forKey: .expiresAt) ?? 0
+    }
+}
+
+struct MarbleBrowserProfile: Decodable, Equatable, Identifiable {
+    var id: String
+    var marbleId: String
+    var name: String
+    var pathSafeName: String
+    var createdAt: UInt64
+    var lastUsedAt: UInt64
+    var persistent: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case id, marbleId, name, pathSafeName, createdAt, lastUsedAt, persistent
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        marbleId = try container.decodeIfPresent(String.self, forKey: .marbleId) ?? "marble"
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        pathSafeName = try container.decodeIfPresent(String.self, forKey: .pathSafeName) ?? name
+        createdAt = try container.decodeIfPresent(UInt64.self, forKey: .createdAt) ?? 0
+        lastUsedAt = try container.decodeIfPresent(UInt64.self, forKey: .lastUsedAt) ?? 0
+        persistent = try container.decodeIfPresent(Bool.self, forKey: .persistent) ?? true
+    }
+}
+
+/// A browser-login handoff whose browser frame stays on the host. Completing
+/// or cancelling it resumes the task paused on the owner.
+struct MarbleSignInHandoff: Decodable, Equatable, Identifiable {
+    var id: String
+    var marbleId: String
+    var conversationId: String
+    var taskId: String
+    var profileId: String
+    var origin: String
+    var status: String
+    var desktopSessionId: String?
+    var framePath: String
+    var createdAt: UInt64
+    var expiresAt: UInt64
+    var resolvedAt: UInt64
+
+    private enum CodingKeys: String, CodingKey {
+        case id, marbleId, conversationId, taskId, profileId, origin, status,
+             desktopSessionId, framePath, createdAt, expiresAt, resolvedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        marbleId = try container.decodeIfPresent(String.self, forKey: .marbleId) ?? "marble"
+        conversationId = try container.decodeIfPresent(String.self, forKey: .conversationId) ?? ""
+        taskId = try container.decodeIfPresent(String.self, forKey: .taskId) ?? ""
+        profileId = try container.decodeIfPresent(String.self, forKey: .profileId) ?? ""
+        origin = try container.decodeIfPresent(String.self, forKey: .origin) ?? ""
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? "pending"
+        desktopSessionId = try container.decodeIfPresent(String.self, forKey: .desktopSessionId)
+        framePath = try container.decodeIfPresent(String.self, forKey: .framePath) ?? "/api/desktop/stream"
+        createdAt = try container.decodeIfPresent(UInt64.self, forKey: .createdAt) ?? 0
+        expiresAt = try container.decodeIfPresent(UInt64.self, forKey: .expiresAt) ?? 0
+        resolvedAt = try container.decodeIfPresent(UInt64.self, forKey: .resolvedAt) ?? 0
+    }
+
+    var isOpen: Bool { status == "pending" || status == "active" }
+    var isCurrentlyOpen: Bool { isOpen && !isExpired }
+    var isExpired: Bool {
+        guard expiresAt > 0, isOpen else { return false }
+        let milliseconds = expiresAt >= 100_000_000_000 ? expiresAt : expiresAt * 1_000
+        return milliseconds <= UInt64(Date().timeIntervalSince1970 * 1000)
+    }
+    private var normalizedOriginComponents: URLComponents? {
+        var value = origin.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return nil }
+        if !value.contains("://") { value = "https://" + value }
+        guard var components = URLComponents(string: value),
+              components.host?.isEmpty == false else { return nil }
+        components.user = nil
+        components.password = nil
+        components.path = ""
+        components.query = nil
+        components.fragment = nil
+        return components
+    }
+
+    var displayOrigin: String {
+        normalizedOriginComponents?.string ?? originHost
+    }
+
+    var originHost: String {
+        normalizedOriginComponents?.host ?? (origin.isEmpty ? "" : "Site")
+    }
+}
+
+/// A question or secret Core asks the person mid-turn. Secret answers are
+/// write-only and are never persisted in transcripts or model context.
 struct MarbleHumanInputRequest: Decodable, Identifiable, Equatable {
     var ticket: String
     var conversationId: String?
@@ -654,6 +1040,134 @@ enum MarbleComposerDispatch: Equatable {
     }
 }
 
+/// A durable human-in-the-loop step embedded in the turn that created it.
+/// `payload` may carry routing identifiers, but never secret material.
+struct MarbleHumanAction: Codable, Identifiable, Equatable {
+    var id: String
+    var kind: String
+    var status: String
+    var title: String
+    var body: String
+    var createdAt: UInt64
+    var resolvedAt: UInt64
+    var turnId: String?
+    var taskId: String?
+    var payload: MarbleJSON?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, status, title, body, createdAt, resolvedAt, turnId, taskId, payload
+    }
+
+    init(
+        id: String, kind: String, status: String, title: String = "", body: String = "",
+        createdAt: UInt64 = 0, resolvedAt: UInt64 = 0, turnId: String? = nil,
+        taskId: String? = nil, payload: MarbleJSON? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.status = status
+        self.title = title
+        self.body = body
+        self.createdAt = createdAt
+        self.resolvedAt = resolvedAt
+        self.turnId = turnId
+        self.taskId = taskId
+        self.payload = payload
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "question"
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? "pending"
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        body = try container.decodeIfPresent(String.self, forKey: .body) ?? ""
+        createdAt = try container.decodeIfPresent(UInt64.self, forKey: .createdAt) ?? 0
+        resolvedAt = try container.decodeIfPresent(UInt64.self, forKey: .resolvedAt) ?? 0
+        turnId = try container.decodeIfPresent(String.self, forKey: .turnId)
+        taskId = try container.decodeIfPresent(String.self, forKey: .taskId)
+        payload = try container.decodeIfPresent(MarbleJSON.self, forKey: .payload)
+    }
+
+    var isPending: Bool { status == "pending" || status == "active" }
+    var isResolved: Bool { !isPending }
+
+    static let transcriptKinds: Set<String> = [
+        "question", "approval", "secret", "memoryConsent", "signInHandoff",
+        "desktopControl", "connectorOAuth", "sendConfirmation",
+    ]
+
+    var displayTitle: String {
+        if !title.isEmpty { return title }
+        switch kind {
+        case "question": return "Question"
+        case "approval": return "Approval"
+        case "secret": return "Secret request"
+        case "memoryConsent": return "Memory permission"
+        case "signInHandoff": return "Sign in"
+        case "desktopControl": return "Desktop control"
+        case "connectorOAuth": return "Connector sign-in"
+        case "sendConfirmation": return "Send confirmation"
+        default: return kind.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+}
+
+extension MarbleHumanAction {
+    func payloadString(_ keys: [String]) -> String? {
+        payload?.string(keys)
+    }
+
+    var signInHandoffId: String? {
+        payloadString(["handoffId", "handoff", "signInHandoffId", "signInHandoff", "handoff_id", "id"])
+    }
+
+    var connectorOAuthId: String? {
+        payloadString(["oauthId", "oauth", "oauthFlow", "oauth_id", "id"])
+    }
+
+    var connectorId: String? {
+        payloadString(["connectorId", "connector", "connector_id"])
+    }
+
+    var channelDraftId: String? {
+        payloadString(["draftId", "channelDraftId", "draft", "channelDraft", "draft_id"])
+    }
+
+    var connectorOAuthFlow: MarbleConnectorOAuth? {
+        guard let payload, case .object(let object) = payload else { return nil }
+        var candidates = [payload]
+        for key in ["oauth", "oauthFlow", "flow"] {
+            if let nested = object[key] { candidates.append(nested) }
+        }
+        for candidate in candidates {
+            guard let data = try? JSONEncoder().encode(candidate),
+                  var flow = try? JSONDecoder().decode(MarbleConnectorOAuth.self, from: data),
+                  !flow.oauthId.isEmpty else { continue }
+            if flow.connectorId.isEmpty, let connectorId {
+                flow.connectorId = connectorId
+            }
+            return flow
+        }
+        guard let oauthId = connectorOAuthId, let connectorId else { return nil }
+        return MarbleConnectorOAuth(oauthId: oauthId, connectorId: connectorId)
+    }
+}
+
+extension Array where Element == MarbleEntry {
+    /// Transcript and thread routes establish their scope in the URL. Inline
+    /// human-action objects in the parity contract omit that routing metadata,
+    /// so restore only missing scope before the rows enter client state.
+    func scopedToConversation(_ conversationId: String, threadId: String? = nil) -> [MarbleEntry] {
+        map { entry in
+            var scoped = entry
+            if scoped.conversationId.isEmpty { scoped.conversationId = conversationId }
+            if scoped.threadId == nil { scoped.threadId = threadId }
+            return scoped
+        }
+    }
+}
+
 struct MarbleAuthStatus: Decodable, Equatable {
     struct Core: Decodable, Equatable {
         var credentialReady: Bool?
@@ -688,12 +1202,13 @@ struct MarbleEntry: Codable, Identifiable, Equatable {
     var handoff: MarbleHandoff?
     var routing: MarbleEveryoneRouting? = nil
     var attachments: [MarbleAttachment] = []
+    var humanAction: MarbleHumanAction? = nil
 
     enum CodingKeys: String, CodingKey {
         case conversationId, kind, text, taskId, at, speaker, speakerName, handoff
         case serverID = "id"
         case clientMessageID = "client_message_id"
-        case threadId, thread, failure, cancelled, toolDetails, routing, attachments
+        case threadId, thread, failure, cancelled, toolDetails, routing, attachments, humanAction
     }
 
     init(from decoder: Decoder) throws {
@@ -708,16 +1223,74 @@ struct MarbleEntry: Codable, Identifiable, Equatable {
         failure = try container.decodeIfPresent(MarbleFailureInfo.self, forKey: .failure)
         cancelled = try container.decodeIfPresent(Bool.self, forKey: .cancelled)
         toolDetails = try container.decodeIfPresent(MarbleToolDetails.self, forKey: .toolDetails)
-        conversationId = try container.decode(String.self, forKey: .conversationId)
+        let directCreatedAt: UInt64? = try threadFields.optional("createdAt", "created_at")
+        let directBody: String? = try threadFields.optional("body")
         kind = try container.decode(String.self, forKey: .kind)
-        text = try container.decode(String.self, forKey: .text)
-        taskId = try container.decodeIfPresent(String.self, forKey: .taskId) ?? ""
-        at = try container.decode(UInt64.self, forKey: .at)
+        let actionShaped = ["human_action", "humanAction"].contains(kind)
+            || MarbleHumanAction.transcriptKinds.contains(kind)
+        if actionShaped {
+            conversationId = try container.decodeIfPresent(String.self, forKey: .conversationId) ?? ""
+            text = try container.decodeIfPresent(String.self, forKey: .text) ?? directBody ?? ""
+            at = try container.decodeIfPresent(UInt64.self, forKey: .at) ?? directCreatedAt ?? 0
+        } else {
+            conversationId = try container.decode(String.self, forKey: .conversationId)
+            text = try container.decode(String.self, forKey: .text)
+            at = try container.decode(UInt64.self, forKey: .at)
+        }
+        let decodedTaskId = try container.decodeIfPresent(String.self, forKey: .taskId) ?? ""
+        if actionShaped {
+            let actionTurnId: String? = try threadFields.optional("turnId", "turn_id")
+            if let actionTurnId, !actionTurnId.isEmpty {
+                taskId = actionTurnId
+            } else {
+                taskId = decodedTaskId
+            }
+        } else {
+            taskId = decodedTaskId
+        }
         speaker = try container.decodeIfPresent(String.self, forKey: .speaker) ?? ""
         speakerName = try container.decodeIfPresent(String.self, forKey: .speakerName) ?? ""
         handoff = try container.decodeIfPresent(MarbleHandoff.self, forKey: .handoff)
         routing = try container.decodeIfPresent(MarbleEveryoneRouting.self, forKey: .routing)
         attachments = try container.decodeIfPresent([MarbleAttachment].self, forKey: .attachments) ?? []
+        let nestedAction: MarbleHumanAction? = try threadFields.optional("human_action", "humanAction")
+        if let nestedAction {
+            humanAction = nestedAction
+        } else {
+            let flattenedStatus: String? = try threadFields.optional("status")
+            let isActionEntry = ["human_action", "humanAction"].contains(kind)
+                || MarbleHumanAction.transcriptKinds.contains(kind)
+            if let flattenedStatus, isActionEntry {
+                let explicitKind: String? = try threadFields.optional("actionKind", "action_kind")
+                let candidateKind = explicitKind
+                    ?? (MarbleHumanAction.transcriptKinds.contains(kind) ? kind : "question")
+                if MarbleHumanAction.transcriptKinds.contains(candidateKind) {
+                    let flattenedCreatedAt: UInt64? = try threadFields.optional("createdAt", "created_at")
+                    let flattenedResolvedAt: UInt64? = try threadFields.optional("resolvedAt", "resolved_at")
+                    let flattenedTurnId: String? = try threadFields.optional("turnId", "turn_id")
+                    let flattenedTaskId: String? = try threadFields.optional("humanActionTaskId", "human_action_task_id")
+                    let flattenedTitle: String? = try threadFields.optional("title")
+                    let flattenedBody: String? = try threadFields.optional("body")
+                    let flattenedPayload: MarbleJSON? = try threadFields.optional("payload")
+                    humanAction = MarbleHumanAction(
+                        id: serverID ?? "human-\(at)-\(taskId)",
+                        kind: candidateKind,
+                        status: flattenedStatus,
+                        title: flattenedTitle ?? "",
+                        body: flattenedBody ?? text,
+                        createdAt: flattenedCreatedAt ?? at,
+                        resolvedAt: flattenedResolvedAt ?? 0,
+                        turnId: flattenedTurnId,
+                        taskId: flattenedTaskId ?? (decodedTaskId.isEmpty ? nil : decodedTaskId),
+                        payload: flattenedPayload
+                    )
+                } else {
+                    humanAction = nil
+                }
+            } else {
+                humanAction = nil
+            }
+        }
     }
 
     init(
@@ -1288,6 +1861,24 @@ struct MarbleState: Decodable, Equatable {
         return transcript.filter { $0.conversationId == id }
     }
 
+    /// Inline human actions in the contract are scoped by turn rather than by
+    /// repeating the transcript route's conversation id. Recover that missing
+    /// routing metadata from the task list carried in the same state snapshot.
+    mutating func scopeInlineActionsUsingTasks() {
+        let conversationsByTask = Dictionary(tasks.map { ($0.id, $0.conversationId) }, uniquingKeysWith: { first, _ in first })
+        for index in transcript.indices where transcript[index].conversationId.isEmpty {
+            let entry = transcript[index]
+            let candidates = [
+                entry.humanAction?.turnId,
+                entry.humanAction?.taskId,
+                entry.taskId.isEmpty ? nil : entry.taskId,
+            ]
+            guard let conversationId = candidates.compactMap({ $0.flatMap { conversationsByTask[$0] } })
+                .first(where: { !$0.isEmpty }) else { continue }
+            transcript[index].conversationId = conversationId
+        }
+    }
+
     var runningTask: MarbleTask? { tasks.first(where: \.isRunning) }
 
     /// The running turn in one conversation. Several chats run at once, so a
@@ -1342,15 +1933,16 @@ extension MarbleEvent {
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        sequence = try fields.decode(UInt64.self, forKey: .sequence)
-        conversationId = try fields.decode(String.self, forKey: .conversationId)
-        taskId = try fields.decode(String.self, forKey: .taskId)
+        sequence = try fields.decodeIfPresent(UInt64.self, forKey: .sequence) ?? 0
+        conversationId = try fields.decodeIfPresent(String.self, forKey: .conversationId) ?? ""
+        taskId = try fields.decodeIfPresent(String.self, forKey: .taskId) ?? ""
         kind = try fields.decode(String.self, forKey: .kind)
-        data = try fields.decode(MarbleEventData.self, forKey: .data)
+        data = try fields.decodeIfPresent(MarbleEventData.self, forKey: .data) ?? MarbleEventData()
         at = try fields.decodeIfPresent(MarbleEventTimestamp.self, forKey: .at)
         if kind == "entry", var entry = try? fields.decode(MarbleEntry.self, forKey: .data),
            entry.serverID != nil {
-            entry.conversationId = conversationId
+            if !conversationId.isEmpty { entry.conversationId = conversationId }
+            if entry.threadId == nil { entry.threadId = data.threadId }
             entryUpdate = entry
         }
     }
@@ -1699,16 +2291,22 @@ struct MarbleMemoryFact: Decodable, Identifiable, Equatable {
     var text: String
     var kind: String
     var createdAt: UInt64
+    var updatedAt: UInt64
     var uses: UInt64
+    var explicit: Bool
     /// Empty means shared with every marble; otherwise the owning marble's id.
     var owner: String
     var conversationId: String?
     var threadId: String?
     var sourceEntryId: String?
+    var permittedThreads: [String]
     var shared: Bool
+    var confidence: String
+    var metadata: MarbleJSON?
 
     enum CodingKeys: String, CodingKey {
-        case id, text, kind, createdAt, uses, owner, conversationId, threadId, sourceEntryId, shared
+        case id, text, kind, createdAt, updatedAt, uses, explicit, owner, conversationId,
+             threadId, sourceEntryId, permittedThreads, shared, confidence, metadata
     }
 
     init(from decoder: Decoder) throws {
@@ -1717,25 +2315,49 @@ struct MarbleMemoryFact: Decodable, Identifiable, Equatable {
         text = try container.decode(String.self, forKey: .text)
         kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "fact"
         createdAt = try container.decode(UInt64.self, forKey: .createdAt)
+        updatedAt = try container.decodeIfPresent(UInt64.self, forKey: .updatedAt) ?? createdAt
         uses = try container.decodeIfPresent(UInt64.self, forKey: .uses) ?? 0
+        explicit = try container.decodeIfPresent(Bool.self, forKey: .explicit) ?? true
         owner = try container.decodeIfPresent(String.self, forKey: .owner) ?? ""
         conversationId = try container.decodeIfPresent(String.self, forKey: .conversationId)
         threadId = try container.decodeIfPresent(String.self, forKey: .threadId)
         sourceEntryId = try container.decodeIfPresent(String.self, forKey: .sourceEntryId)
+        permittedThreads = try container.decodeIfPresent([String].self, forKey: .permittedThreads) ?? []
         shared = try container.decodeIfPresent(Bool.self, forKey: .shared) ?? false
+        confidence = try container.decodeIfPresent(String.self, forKey: .confidence) ?? ""
+        metadata = try container.decodeIfPresent(MarbleJSON.self, forKey: .metadata)
     }
 
     init(
         id: String, text: String, kind: String, createdAt: UInt64,
-        uses: UInt64, owner: String = ""
+        uses: UInt64, owner: String = "", updatedAt: UInt64? = nil,
+        explicit: Bool = true, permittedThreads: [String] = [], shared: Bool = false,
+        confidence: String = "", metadata: MarbleJSON? = nil
     ) {
         self.id = id
         self.text = text
         self.kind = kind
         self.createdAt = createdAt
+        self.updatedAt = updatedAt ?? createdAt
         self.uses = uses
+        self.explicit = explicit
         self.owner = owner
-        self.shared = false
+        self.permittedThreads = permittedThreads
+        self.shared = shared
+        self.confidence = confidence
+        self.metadata = metadata
+    }
+
+    var kindLabel: String {
+        switch kind {
+        case "behaviorRule": return "Rule"
+        case "workstream": return "Workstream"
+        case "person": return "Person"
+        case "preference": return "Preference"
+        case "role": return "Role"
+        case "fact": return "Fact"
+        default: return kind.replacingOccurrences(of: "_", with: " ").capitalized
+        }
     }
 }
 
@@ -1820,11 +2442,48 @@ struct MarbleMemorySuggestion: Decodable, Identifiable, Equatable {
     var agentName: String? = nil
 }
 
+struct MarbleMemoryLimits: Decodable, Equatable {
+    var facts: Int
+    var factChars: Int
+
+    private enum CodingKeys: String, CodingKey { case facts, factChars }
+
+    init(facts: Int = 0, factChars: Int = 0) {
+        self.facts = facts
+        self.factChars = factChars
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        facts = try container.decodeIfPresent(Int.self, forKey: .facts) ?? 0
+        factChars = try container.decodeIfPresent(Int.self, forKey: .factChars) ?? 0
+    }
+}
+
+struct MarbleMemorySearchHit: Decodable, Identifiable, Equatable {
+    var memory: MarbleMemoryFact
+    var score: Double
+    var snippet: String
+
+    var id: String { memory.id }
+
+    private enum CodingKeys: String, CodingKey { case memory, score, snippet }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        memory = try container.decode(MarbleMemoryFact.self, forKey: .memory)
+        score = try container.decodeIfPresent(Double.self, forKey: .score) ?? 0
+        snippet = try container.decodeIfPresent(String.self, forKey: .snippet) ?? memory.text
+    }
+}
+
 struct MarbleMemory: Decodable, Equatable {
     var facts: [MarbleMemoryFact]
     var suggestions: [MarbleMemorySuggestion]
     var count: Int?
     var limit: Int?
+    var kinds: [String]?
+    var limits: MarbleMemoryLimits?
     var skills: [MarbleSkill]?
     var recentlyDeleted: [MarbleRecentlyDeleted]?
     var pruningProposals: [MarblePruningProposal]?

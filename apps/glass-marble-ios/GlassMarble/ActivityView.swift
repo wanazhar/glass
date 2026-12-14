@@ -154,6 +154,16 @@ struct ActivityView: View {
         .marbleHostNotices()
         .navigationTitle("Activity")
         .navigationBarTitleDisplayMode(isRootTab ? .large : .inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    TaskBoardView()
+                } label: {
+                    Image(systemName: "checklist")
+                }
+                .accessibilityLabel("Task board")
+            }
+        }
         .fullScreenCover(item: $desktopSignInApproval) { approval in
             MarbleDesktopLiveView(conversationId: approval.conversationId, signInNote: true)
                 .environmentObject(store)

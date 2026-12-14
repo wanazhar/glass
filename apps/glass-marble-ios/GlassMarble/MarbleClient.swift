@@ -164,12 +164,18 @@ final class MarbleClient: @unchecked Sendable {
                     before: String? = nil) async throws -> MarbleTranscriptPage {
         let limit = around == nil ? MarbleHistoryWindow.pageSize : nil
         let route = MarbleRoute.transcript(conversationId: conversationId, main: true, around: around)
+        func scoped(_ page: MarbleTranscriptPage) -> MarbleTranscriptPage {
+            var page = page
+            page.entries = page.entries.scopedToConversation(conversationId)
+            return page
+        }
         let page: MarbleTranscriptPage = try await fetch(try makeRequest(route: route.history(before: before, limit: limit)))
         // Older hosts already honored limit without advertising a back cursor.
         if around == nil, before == nil, page.hasMore == nil, page.entries.count == limit {
-            return try await fetch(try makeRequest(route: route))
+            let unpaged: MarbleTranscriptPage = try await fetch(try makeRequest(route: route))
+            return scoped(unpaged)
         }
-        return page
+        return scoped(page)
     }
 
     func send(text: String, conversationId: String?, threadId: String? = nil,
@@ -454,7 +460,9 @@ final class MarbleClient: @unchecked Sendable {
     func thread(id: String, before: String? = nil) async throws -> MarbleThreadPage {
         let route = MarbleRoute(path: "/api/threads/\(encoded(id))")
             .history(before: before, limit: MarbleHistoryWindow.pageSize)
-        return try await fetch(try makeRequest(route: route))
+        var page: MarbleThreadPage = try await fetch(try makeRequest(route: route))
+        page.entries = page.entries.scopedToConversation(page.thread.conversationId, threadId: id)
+        return page
     }
 
     func createThread(conversationId: String, parentEntryId: String? = nil, title: String? = nil,
@@ -586,6 +594,17 @@ final class MarbleClient: @unchecked Sendable {
         try await fetch(try makeRequest(route: .memory))
     }
 
+    private struct MemorySearchReply: Decodable {
+        var hits: [MarbleMemorySearchHit]
+    }
+
+    func searchMemory(query: String, kind: String? = nil, owner: String? = nil, limit: Int = 20) async throws -> [MarbleMemorySearchHit] {
+        let reply: MemorySearchReply = try await fetch(
+            try makeRequest(route: .memorySearch(query: query, kind: kind, owner: owner, limit: limit))
+        )
+        return reply.hits
+    }
+
     private struct MemoryReply: Decodable { var memory: MarbleMemory }
     enum KnowledgeAction: String {
         case delete, restore
@@ -618,9 +637,22 @@ final class MarbleClient: @unchecked Sendable {
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
-    func remember(text: String, owner: String = "") async throws -> MarbleMemory {
-        struct Body: Encodable { var text: String; var owner: String }
-        let reply: MemoryReply = try await postJSON("/api/memory", body: Body(text: text, owner: owner))
+    func remember(
+        text: String,
+        owner: String = "",
+        kind: String? = nil,
+        metadata: MarbleJSON? = nil
+    ) async throws -> MarbleMemory {
+        struct Body: Encodable {
+            var text: String
+            var owner: String
+            var kind: String?
+            var metadata: MarbleJSON?
+        }
+        let reply: MemoryReply = try await postJSON(
+            "/api/memory",
+            body: Body(text: text, owner: owner, kind: kind, metadata: metadata)
+        )
         return reply.memory
     }
 
@@ -799,6 +831,294 @@ final class MarbleClient: @unchecked Sendable {
         return reply.connector
     }
 
+    private struct OAuthStartBody: Encodable {
+        var redirectPreference: String
+    }
+
+    func startConnectorOAuth(id: String) async throws -> MarbleConnectorOAuth {
+        try await postJSON(
+            "/api/connectors/\(encoded(id))/oauth/start",
+            body: OAuthStartBody(redirectPreference: "inline")
+        )
+    }
+
+    private struct OAuthCompleteBody: Encodable {
+        var oauthId: String
+        var code: String?
+        var state: String?
+        var error: String?
+    }
+
+    func completeConnectorOAuth(
+        id: String,
+        oauthId: String,
+        code: String? = nil,
+        state: String? = nil,
+        error: String? = nil
+    ) async throws -> MarbleConnector {
+        let reply: ConnectorReply = try await postJSON(
+            "/api/connectors/\(encoded(id))/oauth/complete",
+            body: OAuthCompleteBody(oauthId: oauthId, code: code, state: state, error: error)
+        )
+        return reply.connector
+    }
+
+    private struct OAuthCancelBody: Encodable {
+        var oauthId: String
+    }
+
+    func cancelConnectorOAuth(id: String, oauthId: String) async throws -> MarbleConnector {
+        let reply: ConnectorReply = try await postJSON(
+            "/api/connectors/\(encoded(id))/oauth/cancel",
+            body: OAuthCancelBody(oauthId: oauthId)
+        )
+        return reply.connector
+    }
+
+    func approveChannelDraft(id: String) async throws {
+        try await post("/api/channels/drafts/\(encoded(id))/approve")
+    }
+
+    func discardChannelDraft(id: String) async throws {
+        try await post("/api/channels/drafts/\(encoded(id))/discard")
+    }
+
+    // MARK: - Browser profiles and sign-in handoffs
+
+    private struct BrowserProfilesReply: Decodable {
+        var profiles: [MarbleBrowserProfile]
+    }
+
+    private struct BrowserProfileReply: Decodable {
+        var profile: MarbleBrowserProfile
+
+        private enum CodingKeys: String, CodingKey { case profile }
+
+        init(from decoder: Decoder) throws {
+            if let container = try? decoder.container(keyedBy: CodingKeys.self),
+               let profile = try? container.decode(MarbleBrowserProfile.self, forKey: .profile) {
+                self.profile = profile
+            } else {
+                profile = try MarbleBrowserProfile(from: decoder)
+            }
+        }
+    }
+
+    func browserProfiles() async throws -> [MarbleBrowserProfile] {
+        let reply: BrowserProfilesReply = try await fetch(try makeRequest(route: .browserProfiles))
+        return reply.profiles
+    }
+
+    func createBrowserProfile(marbleId: String, name: String) async throws -> MarbleBrowserProfile {
+        struct Body: Encodable { var marbleId: String; var name: String }
+        let reply: BrowserProfileReply = try await postJSON(
+            "/api/browser/profiles",
+            body: Body(marbleId: marbleId, name: name)
+        )
+        return reply.profile
+    }
+
+    func deleteBrowserProfile(id: String) async throws {
+        try await post("/api/browser/profiles/\(encoded(id))/delete")
+    }
+
+    private struct SignInHandoffsReply: Decodable {
+        var handoffs: [MarbleSignInHandoff]
+    }
+
+    private struct SignInHandoffReply: Decodable {
+        var handoff: MarbleSignInHandoff
+
+        private enum CodingKeys: String, CodingKey { case handoff }
+
+        init(from decoder: Decoder) throws {
+            if let container = try? decoder.container(keyedBy: CodingKeys.self),
+               let handoff = try? container.decode(MarbleSignInHandoff.self, forKey: .handoff) {
+                self.handoff = handoff
+            } else {
+                handoff = try MarbleSignInHandoff(from: decoder)
+            }
+        }
+    }
+
+    func signInHandoffs(status: String? = nil) async throws -> [MarbleSignInHandoff] {
+        let reply: SignInHandoffsReply = try await fetch(
+            try makeRequest(route: .signInHandoffs(status: status))
+        )
+        return reply.handoffs
+    }
+
+    func createSignInHandoff(
+        marbleId: String,
+        profileId: String,
+        origin: String,
+        conversationId: String? = nil,
+        taskId: String? = nil
+    ) async throws -> MarbleSignInHandoff {
+        struct Body: Encodable {
+            var marbleId: String
+            var profileId: String
+            var origin: String
+            var conversationId: String?
+            var taskId: String?
+        }
+        let reply: SignInHandoffReply = try await postJSON(
+            "/api/sign-in-handoffs",
+            body: Body(
+                marbleId: marbleId,
+                profileId: profileId,
+                origin: origin,
+                conversationId: conversationId,
+                taskId: taskId
+            )
+        )
+        return reply.handoff
+    }
+
+    func completeSignInHandoff(id: String) async throws -> MarbleSignInHandoff {
+        let reply: SignInHandoffReply = try await postJSON(
+            "/api/sign-in-handoffs/\(encoded(id))/complete",
+            body: nil
+        )
+        return reply.handoff
+    }
+
+    func cancelSignInHandoff(id: String) async throws -> MarbleSignInHandoff {
+        let reply: SignInHandoffReply = try await postJSON(
+            "/api/sign-in-handoffs/\(encoded(id))/cancel",
+            body: nil
+        )
+        return reply.handoff
+    }
+
+    // MARK: - Task board
+
+    private struct TasksReply: Decodable {
+        var tasks: [MarbleTask]
+    }
+
+    private struct TaskReply: Decodable {
+        var task: MarbleTask
+
+        private enum CodingKeys: String, CodingKey { case task }
+
+        init(from decoder: Decoder) throws {
+            if let container = try? decoder.container(keyedBy: CodingKeys.self),
+               let task = try? container.decode(MarbleTask.self, forKey: .task) {
+                self.task = task
+            } else {
+                task = try MarbleTask(from: decoder)
+            }
+        }
+    }
+
+    func tasks(conversationId: String? = nil, status: String? = nil) async throws -> [MarbleTask] {
+        let reply: TasksReply = try await fetch(
+            try makeRequest(route: .tasks(conversationId: conversationId, status: status))
+        )
+        return reply.tasks
+    }
+
+    func task(id: String) async throws -> MarbleTask {
+        let reply: TaskReply = try await fetch(
+            try makeRequest(path: "/api/tasks/\(encoded(id))")
+        )
+        return reply.task
+    }
+
+    func createTask(
+        marbleId: String,
+        conversationId: String,
+        title: String,
+        prompt: String,
+        kind: String? = nil
+    ) async throws -> MarbleTask {
+        struct Body: Encodable {
+            var marbleId: String
+            var conversationId: String
+            var title: String
+            var prompt: String
+            var kind: String?
+        }
+        let reply: TaskReply = try await postJSON(
+            "/api/tasks",
+            body: Body(
+                marbleId: marbleId,
+                conversationId: conversationId,
+                title: title,
+                prompt: prompt,
+                kind: kind
+            )
+        )
+        return reply.task
+    }
+
+    func cancelBoardTask(id: String) async throws -> MarbleTask {
+        let reply: TaskReply = try await postJSON(
+            "/api/tasks/\(encoded(id))/cancel",
+            body: nil
+        )
+        return reply.task
+    }
+
+    func retryBoardTask(id: String) async throws -> MarbleTask {
+        let reply: TaskReply = try await postJSON(
+            "/api/tasks/\(encoded(id))/retry",
+            body: nil
+        )
+        return reply.task
+    }
+
+    func steerBoardTask(id: String, message: String) async throws -> MarbleTask {
+        struct Body: Encodable { var message: String }
+        let reply: TaskReply = try await postJSON(
+            "/api/tasks/\(encoded(id))/steer",
+            body: Body(message: message)
+        )
+        return reply.task
+    }
+
+    private struct WorkersReply: Decodable {
+        var workers: [MarbleWorker]
+    }
+
+    private struct WorkerReply: Decodable {
+        var worker: MarbleWorker
+
+        private enum CodingKeys: String, CodingKey { case worker }
+
+        init(from decoder: Decoder) throws {
+            if let container = try? decoder.container(keyedBy: CodingKeys.self),
+               let worker = try? container.decode(MarbleWorker.self, forKey: .worker) {
+                self.worker = worker
+            } else {
+                worker = try MarbleWorker(from: decoder)
+            }
+        }
+    }
+
+    func workers() async throws -> [MarbleWorker] {
+        let reply: WorkersReply = try await fetch(try makeRequest(route: .workers))
+        return reply.workers
+    }
+
+    func steerWorker(id: String, message: String) async throws -> MarbleWorker {
+        struct Body: Encodable { var message: String }
+        let reply: WorkerReply = try await postJSON(
+            "/api/workers/\(encoded(id))/steer",
+            body: Body(message: message)
+        )
+        return reply.worker
+    }
+
+    func stopWorker(id: String) async throws -> MarbleWorker {
+        let reply: WorkerReply = try await postJSON(
+            "/api/workers/\(encoded(id))/stop",
+            body: nil
+        )
+        return reply.worker
+    }
+
     // MARK: - Prism and tooling
 
     func prism() async throws -> MarblePrism {
@@ -923,9 +1243,11 @@ final class MarbleClient: @unchecked Sendable {
 
     /// The shared chat's timeline, newest entries after `after`.
     func everyone(before: String? = nil) async throws -> MarbleEveryonePage {
-        try await fetch(try makeRequest(route: .everyone(
+        var page: MarbleEveryonePage = try await fetch(try makeRequest(route: .everyone(
             after: nil, main: true, before: before, limit: MarbleHistoryWindow.pageSize
         )))
+        page.entries = page.entries.scopedToConversation(everyoneConversationId)
+        return page
     }
 
     /// Empty the shared Everyone timeline; other chats are untouched.

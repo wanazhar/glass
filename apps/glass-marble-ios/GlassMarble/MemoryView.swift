@@ -7,19 +7,64 @@ struct MemoryView: View {
     @State private var editing: MarbleMemoryFact?
     @State private var forgetting: MarbleMemoryFact?
     @State private var skill: MarbleSkill?
+    @State private var searchText = ""
+    @State private var searchKind = MarbleMemoryKindFilter.all
+    @State private var newKind = "fact"
+    @State private var savingMemory = false
 
     var body: some View {
         List {
-            if let marbleId {
-                factSection(owner: marbleId, facts: store.memory.facts.filter { $0.owner == marbleId })
+            Section {
+                TextField("Search memory", text: $searchText)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Picker("Kind", selection: $searchKind) {
+                    ForEach(MarbleMemoryKindFilter.allCases) { kind in
+                        Text(kind.title).tag(kind)
+                    }
+                }
+            } footer: {
+                Text("Search runs on the host and respects the same sharing and thread permissions.")
+            }
+            .marbleRowBackground()
+
+            if searching {
+                Section {
+                    if store.memorySearchLoading {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Searching memory…")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let error = store.memorySearchError {
+                        Label(error, systemImage: "exclamationmark.triangle")
+                            .font(.footnote)
+                            .foregroundStyle(MarbleTheme.problem)
+                    } else if store.memorySearchHits.isEmpty {
+                        Text("No memories match.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(store.memorySearchHits) { hit in
+                            MemoryFactRow(
+                                fact: hit.memory,
+                                snippet: hit.snippet,
+                                showsOwner: marbleId == nil || hit.memory.owner.isEmpty,
+                                edit: { editing = hit.memory },
+                                forget: { forgetting = hit.memory }
+                            )
+                        }
+                    }
+                } header: {
+                    MarbleSectionHeader("Search")
+                }
+                .marbleRowBackground()
             } else {
-                ForEach(store.prism.marbles.filter { marble in
-                    store.memory.facts.contains { $0.owner == marble.id }
-                }) { marble in
-                    factSection(owner: marble.id, facts: store.memory.facts.filter { $0.owner == marble.id })
+                ForEach(factGroups) { group in
+                    factSection(group: group)
                 }
             }
-            factSection(owner: "", facts: store.memory.facts.filter { $0.owner.isEmpty })
             Section {
                 let skills = (store.memory.skills ?? []).filter { marbleId == nil || $0.owner == marbleId || $0.sharedWith.contains(marbleId ?? "") }
                 if skills.isEmpty {
@@ -63,14 +108,33 @@ struct MemoryView: View {
             }
             .marbleRowBackground()
             Section(marbleId.map { store.memoryScope($0) } ?? "Add a shared memory") {
+                Picker("Kind", selection: $newKind) {
+                    ForEach(MarbleMemoryKindFilter.saveKinds, id: \.self) { kind in
+                        Text(MarbleMemoryKindFilter.title(for: kind)).tag(kind)
+                    }
+                }
                 TextField("What should \(marbleId.map(store.knowledgeAgentName) ?? "Marble") remember?",
                           text: $draft, prompt: Text("Memory"), axis: .vertical)
+                if draft.count > memoryCharacterLimit {
+                    Text("Memories can be up to \(memoryCharacterLimit) characters.")
+                        .font(.caption)
+                        .foregroundStyle(MarbleTheme.problem)
+                }
                 Button("Save memory") {
                     let text = draft
-                    draft = ""
-                    Task { await store.remember(text, owner: marbleId ?? "") }
+                    let kind = newKind
+                    savingMemory = true
+                    Task {
+                        let saved = await store.remember(text, owner: marbleId ?? "", kind: kind)
+                        savingMemory = false
+                        if saved && draft == text { draft = "" }
+                    }
                 }
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(
+                    draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || draft.count > memoryCharacterLimit
+                        || savingMemory
+                )
             }
             .marbleRowBackground()
         }
@@ -78,6 +142,13 @@ struct MemoryView: View {
         .navigationTitle("Memory & Skills")
         .navigationBarTitleDisplayMode(.inline)
         .task { await store.refresh() }
+        .refreshable { await store.refresh() }
+        .onChange(of: searchText) { updateMemorySearch() }
+        .onChange(of: searchKind) { updateMemorySearch() }
+        .onChange(of: store.memory.facts) {
+            if searching { updateMemorySearch() }
+        }
+        .onDisappear { store.clearMemorySearch() }
         .sheet(item: $editing) { fact in
             SavedKnowledgeView(item: .memory(fact), titleOverride: "Edit memory")
         }
@@ -91,35 +162,192 @@ struct MemoryView: View {
         }
     }
 
-    private func factSection(owner: String, facts: [MarbleMemoryFact]) -> some View {
-        Section(store.memoryScope(owner)) {
-            if facts.isEmpty {
+    private var searching: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var memoryCharacterLimit: Int {
+        let configured = store.memory.limits?.factChars ?? 0
+        return configured > 0 ? configured : 2_000
+    }
+
+    private var scopedFacts: [MarbleMemoryFact] {
+        let facts = marbleId.map { store.memories(for: $0) } ?? store.memory.facts
+        return facts.sorted {
+            ($0.updatedAt > 0 ? $0.updatedAt : $0.createdAt)
+                > ($1.updatedAt > 0 ? $1.updatedAt : $1.createdAt)
+        }
+    }
+
+    private var factGroups: [MemoryFactGroup] {
+        let order: [(kind: String, title: String)] = [
+            ("behaviorRule", "Rules"),
+            ("workstream", "Workstreams"),
+            ("person", "People"),
+            ("preference", "Preferences"),
+            ("role", "Roles"),
+            ("fact", "Facts"),
+        ]
+        var groups = order.compactMap { kind, title -> MemoryFactGroup? in
+            let facts = scopedFacts.filter { $0.kind == kind }
+            return facts.isEmpty ? nil : MemoryFactGroup(kind: kind, title: title, facts: facts)
+        }
+        let known = Set(order.map(\.kind))
+        let other = scopedFacts.filter { !known.contains($0.kind) }
+        if !other.isEmpty {
+            groups.append(MemoryFactGroup(kind: "other", title: "Other", facts: other))
+        }
+        if groups.isEmpty {
+            groups.append(MemoryFactGroup(kind: "empty", title: "Memory", facts: []))
+        }
+        return groups
+    }
+
+    private func updateMemorySearch() {
+        store.searchMemory(
+            query: searchText,
+            kind: searchKind.apiValue,
+            owner: marbleId
+        )
+    }
+
+    private func factSection(group: MemoryFactGroup) -> some View {
+        Section(group.title) {
+            if group.facts.isEmpty {
                 Text("Nothing remembered yet.").foregroundStyle(MarbleTheme.muted)
             }
-            ForEach(facts) { fact in
-                Button {
-                    editing = fact
-                } label: {
-                    HStack(alignment: .firstTextBaseline) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(fact.text).foregroundStyle(MarbleTheme.ink)
-                            Text(store.knowledgeSource(conversationId: fact.conversationId, threadId: fact.threadId, date: fact.createdAt))
-                                .font(.footnote).foregroundStyle(MarbleTheme.muted)
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                        Image(systemName: "pencil").foregroundStyle(MarbleTheme.tint)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("Edit memory")
-                .swipeActions {
-                    Button("Forget", role: .destructive) { forgetting = fact }
-                }
+            ForEach(group.facts) { fact in
+                MemoryFactRow(
+                    fact: fact,
+                    showsOwner: marbleId == nil || fact.owner.isEmpty,
+                    edit: { editing = fact },
+                    forget: { forgetting = fact }
+                )
             }
         }
         .marbleRowBackground()
+    }
+}
+
+private enum MarbleMemoryKindFilter: String, CaseIterable, Identifiable {
+    case all
+    case behaviorRule
+    case workstream
+    case person
+    case preference
+    case role
+    case fact
+
+    var id: String { rawValue }
+    var apiValue: String? { self == .all ? nil : rawValue }
+
+    var title: String {
+        Self.title(for: rawValue)
+    }
+
+    static let saveKinds = ["fact", "preference", "role", "behaviorRule", "workstream", "person"]
+
+    static func title(for kind: String) -> String {
+        switch kind {
+        case "all": return "All kinds"
+        case "behaviorRule": return "Rules"
+        case "workstream": return "Workstreams"
+        case "person": return "People"
+        case "preference": return "Preferences"
+        case "role": return "Roles"
+        case "fact": return "Facts"
+        default: return kind.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+}
+
+private struct MemoryFactGroup: Identifiable {
+    var kind: String
+    var title: String
+    var facts: [MarbleMemoryFact]
+    var id: String { kind }
+}
+
+private struct MemoryFactRow: View {
+    @EnvironmentObject private var store: MarbleStore
+    let fact: MarbleMemoryFact
+    var snippet: String? = nil
+    var showsOwner = true
+    let edit: () -> Void
+    let forget: () -> Void
+
+    var body: some View {
+        Button(action: edit) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(displayText)
+                        .foregroundStyle(MarbleTheme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 6) {
+                        Text(fact.kindLabel)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(MarbleTheme.tint)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(MarbleTheme.wash, in: Capsule())
+                        if !fact.confidence.isEmpty {
+                            Text("\(fact.confidence.capitalized) confidence")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if !fact.explicit {
+                            Text("Learned")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if fact.shared {
+                            Text("Shared")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Text(detail)
+                        .font(.footnote)
+                        .foregroundStyle(MarbleTheme.muted)
+                        .lineLimit(2)
+                    if let metadataSummary {
+                        Text(metadataSummary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "pencil")
+                    .foregroundStyle(MarbleTheme.tint)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Edit memory")
+        .swipeActions {
+            Button("Forget", role: .destructive, action: forget)
+        }
+    }
+
+    private var displayText: String {
+        if let snippet, !snippet.isEmpty { return snippet }
+        return fact.text
+    }
+
+    private var detail: String {
+        let source = store.knowledgeSource(
+            conversationId: fact.conversationId,
+            threadId: fact.threadId,
+            date: fact.updatedAt > 0 ? fact.updatedAt : fact.createdAt
+        )
+        guard showsOwner else { return source }
+        return "\(store.memoryScope(fact.owner)) · \(source)"
+    }
+
+    private var metadataSummary: String? {
+        guard let metadata = fact.metadata, case .object(let object) = metadata, !object.isEmpty else { return nil }
+        return metadata.summary
     }
 }
 
@@ -202,8 +430,31 @@ struct SavedKnowledgeView: View {
                     Section {
                         TextField("Memory", text: $text, axis: .vertical)
                             .accessibilityIdentifier("knowledge.memory.text")
+                        if text.count > memoryCharacterLimit {
+                            Text("Memories can be up to \(memoryCharacterLimit) characters.")
+                                .font(.caption)
+                                .foregroundStyle(MarbleTheme.problem)
+                        }
                         Text(store.knowledgeSource(conversationId: fact.conversationId, threadId: fact.threadId, date: fact.createdAt))
                             .font(.caption).foregroundStyle(MarbleTheme.muted)
+                        LabeledContent("Kind", value: fact.kindLabel)
+                        if !fact.confidence.isEmpty {
+                            LabeledContent("Confidence", value: fact.confidence.capitalized)
+                        }
+                        if !fact.permittedThreads.isEmpty {
+                            LabeledContent("Allowed threads", value: "\(fact.permittedThreads.count)")
+                        }
+                        if let metadata = fact.metadata, case .object(let object) = metadata, !object.isEmpty {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Details")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text(metadata.summary)
+                                    .font(.footnote)
+                                    .foregroundStyle(MarbleTheme.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                     } header: {
                         MarbleSectionHeader("Memory")
                     }
@@ -306,8 +557,16 @@ struct SavedKnowledgeView: View {
         switch item { case .memory: "Remembered"; case .skill: "Skill saved" }
     }
 
+    private var memoryCharacterLimit: Int {
+        let configured = store.memory.limits?.factChars ?? 0
+        return configured > 0 ? configured : 2_000
+    }
+
     private var canSave: Bool {
-        if case .memory = item { return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if case .memory = item {
+            return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && text.count <= memoryCharacterLimit
+        }
         return true
     }
 

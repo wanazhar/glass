@@ -1496,6 +1496,7 @@
         "docs/kernels.md",
         "docs/knowledge.md",
         "docs/maintainers/README.md",
+        "docs/marble-parity-spec.md",
         "docs/marble.md",
         "docs/mcp-schema-budget.md",
         "docs/mcp-tools.md",
@@ -4809,6 +4810,249 @@
           "level": "2",
           "title": "Failure and recovery",
           "anchor": "failure-and-recovery"
+        }
+      ]
+    },
+    {
+      "path": "docs/marble-parity-spec.md",
+      "class": "current",
+      "topic": "reference",
+      "audience": "glass-user",
+      "status": "current-source-guidance",
+      "recommendation": "KEEP_PUBLIC",
+      "recommendationReason": "Current source, contributor, or product documentation has a canonical repository route; consolidate claims at the owning guide.",
+      "canonicalSuccessor": null,
+      "consumers": [
+        "docs/INDEX.md"
+      ],
+      "dependencies": [],
+      "topicRoute": "docs/INDEX.md#glass-documentation",
+      "route": "docs/marble-parity-spec.md#marble-parity-api-contract",
+      "sections": [
+        {
+          "level": "1",
+          "title": "Marble parity API contract",
+          "anchor": "marble-parity-api-contract"
+        },
+        {
+          "level": "2",
+          "title": "Shared shapes",
+          "anchor": "shared-shapes"
+        },
+        {
+          "level": "3",
+          "title": "Marble ref",
+          "anchor": "marble-ref"
+        },
+        {
+          "level": "3",
+          "title": "Inline human action",
+          "anchor": "inline-human-action"
+        },
+        {
+          "level": "3",
+          "title": "Usage amount",
+          "anchor": "usage-amount"
+        },
+        {
+          "level": "2",
+          "title": "Models and reasoning",
+          "anchor": "models-and-reasoning"
+        },
+        {
+          "level": "3",
+          "title": "Routes",
+          "anchor": "routes"
+        },
+        {
+          "level": "3",
+          "title": "Behavior contract",
+          "anchor": "behavior-contract"
+        },
+        {
+          "level": "2",
+          "title": "Routines and schedules",
+          "anchor": "routines-and-schedules"
+        },
+        {
+          "level": "3",
+          "title": "Schedule shape",
+          "anchor": "schedule-shape"
+        },
+        {
+          "level": "3",
+          "title": "Routine object",
+          "anchor": "routine-object"
+        },
+        {
+          "level": "3",
+          "title": "Routes",
+          "anchor": "routes-1"
+        },
+        {
+          "level": "3",
+          "title": "Agent tools",
+          "anchor": "agent-tools"
+        },
+        {
+          "level": "2",
+          "title": "Trigger objects and routes",
+          "anchor": "trigger-objects-and-routes"
+        },
+        {
+          "level": "2",
+          "title": "Background shell jobs",
+          "anchor": "background-shell-jobs"
+        },
+        {
+          "level": "3",
+          "title": "Agent tools",
+          "anchor": "agent-tools-1"
+        },
+        {
+          "level": "2",
+          "title": "Skills with files",
+          "anchor": "skills-with-files"
+        },
+        {
+          "level": "3",
+          "title": "Skill object",
+          "anchor": "skill-object"
+        },
+        {
+          "level": "3",
+          "title": "Routes",
+          "anchor": "routes-2"
+        },
+        {
+          "level": "3",
+          "title": "Agent tools",
+          "anchor": "agent-tools-2"
+        },
+        {
+          "level": "2",
+          "title": "Connectors, OAuth, and credentials",
+          "anchor": "connectors-oauth-and-credentials"
+        },
+        {
+          "level": "3",
+          "title": "Credential metadata",
+          "anchor": "credential-metadata"
+        },
+        {
+          "level": "3",
+          "title": "Connector object",
+          "anchor": "connector-object"
+        },
+        {
+          "level": "3",
+          "title": "OAuth flow",
+          "anchor": "oauth-flow"
+        },
+        {
+          "level": "3",
+          "title": "Agent tools",
+          "anchor": "agent-tools-3"
+        },
+        {
+          "level": "2",
+          "title": "Persistent browser profiles and sign-in handoff",
+          "anchor": "persistent-browser-profiles-and-sign-in-handoff"
+        },
+        {
+          "level": "3",
+          "title": "Browser profile object",
+          "anchor": "browser-profile-object"
+        },
+        {
+          "level": "3",
+          "title": "Sign-in handoff object",
+          "anchor": "sign-in-handoff-object"
+        },
+        {
+          "level": "2",
+          "title": "Memory, recall, and transcript search",
+          "anchor": "memory-recall-and-transcript-search"
+        },
+        {
+          "level": "3",
+          "title": "Memory object",
+          "anchor": "memory-object"
+        },
+        {
+          "level": "3",
+          "title": "Agent tools",
+          "anchor": "agent-tools-4"
+        },
+        {
+          "level": "2",
+          "title": "Tasks, workers, and pebbles",
+          "anchor": "tasks-workers-and-pebbles"
+        },
+        {
+          "level": "3",
+          "title": "Task object",
+          "anchor": "task-object"
+        },
+        {
+          "level": "3",
+          "title": "Worker object",
+          "anchor": "worker-object"
+        },
+        {
+          "level": "3",
+          "title": "Agent tools",
+          "anchor": "agent-tools-5"
+        },
+        {
+          "level": "2",
+          "title": "Pages and media",
+          "anchor": "pages-and-media"
+        },
+        {
+          "level": "3",
+          "title": "Page object",
+          "anchor": "page-object"
+        },
+        {
+          "level": "3",
+          "title": "Agent tools",
+          "anchor": "agent-tools-6"
+        },
+        {
+          "level": "3",
+          "title": "Media",
+          "anchor": "media"
+        },
+        {
+          "level": "2",
+          "title": "Channels",
+          "anchor": "channels"
+        },
+        {
+          "level": "3",
+          "title": "Channel object",
+          "anchor": "channel-object"
+        },
+        {
+          "level": "3",
+          "title": "Draft object",
+          "anchor": "draft-object"
+        },
+        {
+          "level": "3",
+          "title": "Agent tools",
+          "anchor": "agent-tools-7"
+        },
+        {
+          "level": "2",
+          "title": "Usage and quota awareness",
+          "anchor": "usage-and-quota-awareness"
+        },
+        {
+          "level": "2",
+          "title": "Security and privacy invariants",
+          "anchor": "security-and-privacy-invariants"
         }
       ]
     },

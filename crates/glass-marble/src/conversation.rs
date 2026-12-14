@@ -6036,7 +6036,17 @@ mod tests {
         conversation.drain_steering(&mut Vec::new());
         drop(conversation);
 
-        let written = std::fs::read_to_string(&writes).unwrap();
+        // The fake runtime is `cat` behind a pipe: dropping the conversation
+        // closes the pipe, but cat flushes and exits on its own schedule.
+        // Wait for the writes to land instead of reading ahead of them.
+        let mut written = String::new();
+        for _ in 0..200 {
+            written = std::fs::read_to_string(&writes).unwrap_or_default();
+            if written.contains("human-ordered") && written.contains("turn/steer") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         let answer_at = written.find("human-ordered").expect("answer was written");
         let steer_at = written.find("turn/steer").expect("steer was written");
         assert!(answer_at < steer_at, "{written}");

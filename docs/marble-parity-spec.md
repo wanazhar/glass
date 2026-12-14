@@ -143,6 +143,10 @@ Rules:
 
 ### Routine object
 
+Wave 1 routines are schedule-only: the object carries no `triggers` field, and
+neither the create route nor `glass.routine.create` accepts one. Event triggers
+arrive with the trigger objects below in a later wave.
+
 ```json
 {
   "id":"routine-…",
@@ -154,7 +158,6 @@ Rules:
   "enabled":true,
   "catchUp":true,
   "delivery":{"mode":"on_result","messageWhenNoResult":false},
-  "triggers":[],
   "createdAt":0,
   "updatedAt":0,
   "lastRunAt":0,
@@ -176,7 +179,7 @@ silently and is visible only in routine status and the audit trail.
 ### Routes
 
 - `GET /api/routines` → `{"routines":[Routine],"count":0,"limit":64,"offsetMinutes":0,"quietHours":{}}`
-- `POST /api/routines` with `{marbleId,conversationId?,title,prompt,schedule,delivery?,catchUp?,triggers?}` → `202 {"ok":true,"routine":Routine}`
+- `POST /api/routines` with `{marbleId,conversationId?,title,prompt,schedule,delivery?,catchUp?}` → `202 {"ok":true,"routine":Routine}`
 - `POST /api/routines/{id}/update` with any writable routine fields → `{"ok":true,"routine":Routine}`
 - `POST /api/routines/{id}/enable` and `/disable` → `{"ok":true,"routine":Routine}`
 - `POST /api/routines/{id}/run` → `202 {"ok":true,"routineId":"…","taskId":"task-…"}`
@@ -196,8 +199,7 @@ Events: `routine.created`, `routine.updated`, `routine.deleted`,
   "prompt":"Check the PR and report only new failures.",
   "schedule":{"kind":"interval","everySeconds":900},
   "delivery":{"mode":"on_result"},
-  "conversationId":"optional",
-  "triggers":[]
+  "conversationId":"optional"
 }
 ```
 

@@ -203,28 +203,41 @@ final class MarbleDiagnostics: @unchecked Sendable {
         }
     }
 
-    /// Rewrite an outbox written by an older build with the current privacy
-    /// rules before any new upload can copy it forward. Rows that cannot be
-    /// parsed become size metadata rather than remaining searchable text.
-    private func scrubExistingOutbox() {
-        guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else { return }
-        var scrubbed = Data()
-        var lines = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
-        if lines.last?.isEmpty == true {
-            lines.removeLast()
+    struct ScrubbedOutbox {
+        var data: Data
+        var uploadedOffset: Int
+    }
+
+    /// Scrub rows and translate the byte cursor through the rewrite. Redaction
+    /// changes row lengths, but upload acknowledgements are always line ends;
+    /// carrying each old line end to its rewritten line end keeps accepted rows
+    /// from becoming pending duplicates while still uploading rows the host has
+    /// not accepted.
+    static func scrubbedOutbox(data: Data, uploadedOffset: Int) -> ScrubbedOutbox {
+        let newline = UInt8(ascii: "\n")
+        var lines: [(line: Data, endOffset: Int)] = []
+        var lineStart = 0
+        for (index, byte) in data.enumerated() where byte == newline {
+            lines.append((data.subdata(in: lineStart..<index), index + 1))
+            lineStart = index + 1
         }
-        for line in lines {
-            guard !line.isEmpty else {
-                scrubbed.append(UInt8(ascii: "\n"))
-                continue
-            }
-            if let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-               JSONSerialization.isValidJSONObject(object),
-               var bytes = try? JSONSerialization.data(
-                   withJSONObject: Self.redactValue(object),
-                   options: [.sortedKeys]
-               ) {
-                bytes.append(UInt8(ascii: "\n"))
+        if lineStart < data.count {
+            lines.append((data.subdata(in: lineStart..<data.count), data.count))
+        }
+
+        var scrubbed = Data()
+        var rewrittenLineEnds: [Int: Int] = [:]
+        for entry in lines {
+            let line = entry.line
+            if line.isEmpty {
+                scrubbed.append(newline)
+            } else if let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                      JSONSerialization.isValidJSONObject(object),
+                      var bytes = try? JSONSerialization.data(
+                          withJSONObject: redactValue(object),
+                          options: [.sortedKeys]
+                      ) {
+                bytes.append(newline)
                 scrubbed.append(bytes)
             } else {
                 let row: [String: Any] = [
@@ -232,17 +245,45 @@ final class MarbleDiagnostics: @unchecked Sendable {
                     "redacted": true,
                     "lengthBytes": line.count,
                 ]
-                guard var bytes = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) else {
-                    continue
+                if var bytes = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) {
+                    bytes.append(newline)
+                    scrubbed.append(bytes)
                 }
-                bytes.append(UInt8(ascii: "\n"))
-                scrubbed.append(bytes)
             }
+            rewrittenLineEnds[entry.endOffset] = scrubbed.count
         }
-        guard scrubbed != data else { return }
-        try? scrubbed.write(to: fileURL, options: .atomic)
+
+        let oldOffset = max(0, uploadedOffset)
+        let mappedOffset: Int
+        if oldOffset == 0 {
+            mappedOffset = 0
+        } else if let exact = rewrittenLineEnds[oldOffset] {
+            mappedOffset = exact
+        } else if let nextLineEnd = rewrittenLineEnds.keys.filter({ $0 > oldOffset }).min(),
+                  let next = rewrittenLineEnds[nextLineEnd] {
+            // A cursor inside a row is not a complete acknowledgement. Move to
+            // the next row boundary rather than replaying rows the host may
+            // already have accepted.
+            mappedOffset = next
+        } else {
+            mappedOffset = scrubbed.count
+        }
+        return ScrubbedOutbox(data: scrubbed, uploadedOffset: mappedOffset)
+    }
+
+    /// Rewrite an outbox written by an older build with the current privacy
+    /// rules before any new upload can copy it forward. Rows that cannot be
+    /// parsed become size metadata rather than remaining searchable text.
+    private func scrubExistingOutbox() {
+        guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else { return }
+        let result = Self.scrubbedOutbox(
+            data: data,
+            uploadedOffset: UserDefaults.standard.integer(forKey: offsetKey)
+        )
+        guard result.data != data else { return }
+        try? result.data.write(to: fileURL, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
-        UserDefaults.standard.set(0, forKey: offsetKey)
+        UserDefaults.standard.set(result.uploadedOffset, forKey: offsetKey)
         generation += 1
     }
 

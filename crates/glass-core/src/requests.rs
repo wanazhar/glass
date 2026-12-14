@@ -1321,6 +1321,7 @@ mod tests {
             &model_path,
             concat!(
                 "{\"kind\":\"model_request\",\"messages\":[{\"role\":\"assistant\",\"type\":\"tool_call\",\"name\":\"desktop_input\",\"arguments\":\"{\\\"action\\\":\\\"text\\\",\\\"text\\\":\\\"typed-secret\\\",\\\"x\\\":0.5}\"},{\"role\":\"user\",\"type\":\"tool_result\",\"name\":\"desktop_input\",\"body\":\"could not type typed-secret\"}]}\n",
+                "{\"kind\":\"model_request\",\"messages\":[],\"estimated_tokens\":321,\"estimated_token_delta\":-12,\"maxTokens\":4096,\"usage\":{\"input_tokens\":12,\"output_tokens\":7,\"access_token\":\"access-secret\"}}\n",
                 "not-json typed-secret\n"
             ),
         )
@@ -1352,6 +1353,18 @@ mod tests {
             model_journal.contains("unreadable_diagnostic"),
             "{model_journal}"
         );
+        let token_row = model_journal
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|row| row["estimated_tokens"].is_number())
+            .expect("numeric token measurements survive journal scrubbing");
+        assert_eq!(token_row["estimated_tokens"], 321);
+        assert_eq!(token_row["estimated_token_delta"], -12);
+        assert_eq!(token_row["maxTokens"], 4096);
+        assert_eq!(token_row["usage"]["input_tokens"], 12);
+        assert_eq!(token_row["usage"]["output_tokens"], 7);
+        assert_eq!(token_row["usage"]["access_token"], "[redacted]");
+        assert!(!model_journal.contains("access-secret"), "{model_journal}");
         let tool_journal = std::fs::read_to_string(&tool_path).unwrap();
         assert!(!tool_journal.contains("typed-secret"), "{tool_journal}");
         assert!(tool_journal.contains("name=Password"), "{tool_journal}");

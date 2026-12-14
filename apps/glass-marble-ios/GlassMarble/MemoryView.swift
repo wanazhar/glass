@@ -109,9 +109,14 @@ struct MemoryView: View {
             .marbleRowBackground()
             Section(marbleId.map { store.memoryScope($0) } ?? "Add a shared memory") {
                 Picker("Kind", selection: $newKind) {
-                    ForEach(MarbleMemoryKindFilter.saveKinds, id: \.self) { kind in
+                    ForEach(saveKinds, id: \.self) { kind in
                         Text(MarbleMemoryKindFilter.title(for: kind)).tag(kind)
                     }
+                }
+                if saveKinds == ["fact"] {
+                    Text("This host can save facts only.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 TextField("What should \(marbleId.map(store.knowledgeAgentName) ?? "Marble") remember?",
                           text: $draft, prompt: Text("Memory"), axis: .vertical)
@@ -145,6 +150,9 @@ struct MemoryView: View {
         .refreshable { await store.refresh() }
         .onChange(of: searchText) { updateMemorySearch() }
         .onChange(of: searchKind) { updateMemorySearch() }
+        .onChange(of: saveKinds) {
+            if !saveKinds.contains(newKind) { newKind = saveKinds.first ?? "fact" }
+        }
         .onChange(of: store.memory.facts) {
             if searching { updateMemorySearch() }
         }
@@ -164,6 +172,10 @@ struct MemoryView: View {
 
     private var searching: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var saveKinds: [String] {
+        MarbleMemoryCapabilities.saveKinds(advertised: store.memory.kinds)
     }
 
     private var memoryCharacterLimit: Int {

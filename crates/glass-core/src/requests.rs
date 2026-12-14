@@ -484,22 +484,7 @@ fn diagnostic_write_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
-fn scrub_journal_once(path: &Path) {
-    static SCRUBBED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
-        std::sync::OnceLock::new();
-    let first = {
-        let mut scrubbed = SCRUBBED
-            .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if scrubbed.len() >= 4096 {
-            scrubbed.clear();
-        }
-        scrubbed.insert(path.to_path_buf())
-    };
-    if !first {
-        return;
-    }
+fn scrub_journal_family(path: &Path) -> bool {
     let mut complete = true;
     for candidate in (0..=2).map(|index| {
         if index == 0 {
@@ -512,20 +497,14 @@ fn scrub_journal_once(path: &Path) {
             complete = false;
         }
     }
-    if !complete {
-        let mut scrubbed = SCRUBBED
-            .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        scrubbed.remove(path);
-    }
+    complete
 }
 
 fn append(path: &Path, value: &serde_json::Value) -> Result<(), String> {
     const MAX_LOG_BYTES: u64 = 16 * 1024 * 1024;
     const LOG_BACKUPS: usize = 2;
     let _write = diagnostic_write_lock();
-    scrub_journal_once(path);
+    let scrubbed_clean = scrub_journal_family(path);
     let _ = glass_redaction::rotate_jsonl_journal_file(path, 1, MAX_LOG_BYTES, LOG_BACKUPS);
     let mut options = std::fs::OpenOptions::new();
     options.append(true).create(true);
@@ -543,7 +522,9 @@ fn append(path: &Path, value: &serde_json::Value) -> Result<(), String> {
     let mut bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
     file.write_all(&bytes).map_err(|e| e.to_string())?;
-    let _ = glass_redaction::mark_jsonl_journal_scrubbed(path);
+    if scrubbed_clean {
+        let _ = glass_redaction::mark_jsonl_journal_scrubbed(path);
+    }
     Ok(())
 }
 

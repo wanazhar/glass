@@ -53,10 +53,6 @@ fn marker_matches(path: &Path) -> bool {
     marker["version"] == 1 && marker["len"] == len && marker["modifiedNanos"] == modified
 }
 
-/// Record that the journal's current bytes were written by redacting code or
-/// have already passed a complete scrub. Appenders call this after appending a
-/// row that was redacted before serialization; the next startup sweep can then
-/// skip multi-megabyte clean journals instead of rewriting them once per lane.
 /// Forget a cleanliness marker when its journal is deleted or replaced.
 pub fn clear_jsonl_journal_scrubbed(path: &Path) {
     let _ = std::fs::remove_file(marker_path(path));
@@ -94,18 +90,32 @@ pub fn rotate_jsonl_journal_file(
         let from = rotated(index);
         let to = rotated(index + 1);
         if from.exists() {
+            let was_clean = marker_matches(&from);
             std::fs::rename(&from, &to)?;
-            let _ = mark_jsonl_journal_scrubbed(&to);
+            if was_clean {
+                let _ = mark_jsonl_journal_scrubbed(&to);
+            } else {
+                clear_jsonl_journal_scrubbed(&to);
+            }
         }
     }
     if path.exists() {
+        let was_clean = marker_matches(path);
         let first = rotated(1);
         std::fs::rename(path, &first)?;
-        let _ = mark_jsonl_journal_scrubbed(&first);
+        if was_clean {
+            let _ = mark_jsonl_journal_scrubbed(&first);
+        } else {
+            clear_jsonl_journal_scrubbed(&first);
+        }
     }
     Ok(())
 }
 
+/// Record that the journal's current bytes were written by redacting code or
+/// have already passed a complete scrub. Appenders call this after appending a
+/// row that was redacted before serialization; the next startup sweep can then
+/// skip multi-megabyte clean journals instead of rewriting them once per lane.
 pub fn mark_jsonl_journal_scrubbed(path: &Path) -> std::io::Result<()> {
     let (len, modified) = file_stamp(path)?;
     let marker = serde_json::json!({

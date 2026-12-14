@@ -55,6 +55,30 @@ fn rotate_if_needed(path: &Path, incoming: usize) -> std::io::Result<()> {
     glass_redaction::rotate_jsonl_journal_file(path, incoming, MAX_LOG_BYTES, LOG_BACKUPS)
 }
 
+fn rotated_journal_path(path: &Path, index: usize) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(std::ffi::OsString::from)
+        .unwrap_or_else(|| std::ffi::OsString::from("diagnostics.jsonl"));
+    if index > 0 {
+        name.push(format!(".{index}"));
+    }
+    path.with_file_name(name)
+}
+
+fn scrub_journal_family(path: &Path) -> bool {
+    let mut complete = true;
+    for index in 0..=LOG_BACKUPS {
+        let candidate = rotated_journal_path(path, index);
+        if candidate.exists()
+            && glass_redaction::scrub_jsonl_journal_file(&candidate, redacted_journal_line).is_err()
+        {
+            complete = false;
+        }
+    }
+    complete
+}
+
 fn append_jsonl_batch(path: &Path, values: &[Value]) -> std::io::Result<()> {
     static WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     let mut bytes = Vec::new();
@@ -66,6 +90,11 @@ fn append_jsonl_batch(path: &Path, values: &[Value]) -> std::io::Result<()> {
         .get_or_init(|| Mutex::new(()))
         .lock()
         .unwrap_or_else(|error| error.into_inner());
+    // Rows are redacted before serialization, but a pre-fix journal may still
+    // be dirty when a crashed or failed startup sweep left it behind. Never
+    // let one new clean row certify those old bytes; the normal marker path
+    // makes this check a cheap metadata read after the first scrub.
+    let scrubbed_clean = scrub_journal_family(path);
     rotate_if_needed(path, bytes.len())?;
     let mut options = fs::OpenOptions::new();
     options.create(true).append(true);
@@ -83,7 +112,9 @@ fn append_jsonl_batch(path: &Path, values: &[Value]) -> std::io::Result<()> {
         permissions.set_mode(0o600);
         let _ = file.set_permissions(permissions);
     }
-    let _ = glass_redaction::mark_jsonl_journal_scrubbed(path);
+    if scrubbed_clean {
+        let _ = glass_redaction::mark_jsonl_journal_scrubbed(path);
+    }
     Ok(())
 }
 

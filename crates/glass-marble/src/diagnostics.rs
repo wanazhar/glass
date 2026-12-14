@@ -59,16 +59,20 @@ fn rotate_if_needed(path: &Path, incoming: usize) -> std::io::Result<()> {
         return Ok(());
     }
     let oldest = path.with_file_name(format!("{}.{LOG_BACKUPS}", file_name(path)));
-    let _ = fs::remove_file(oldest);
+    let _ = fs::remove_file(&oldest);
+    glass_redaction::clear_jsonl_journal_scrubbed(&oldest);
     for index in (1..LOG_BACKUPS).rev() {
         let from = path.with_file_name(format!("{}.{index}", file_name(path)));
         let to = path.with_file_name(format!("{}.{}", file_name(path), index + 1));
         if from.exists() {
             fs::rename(&from, &to)?;
+            let _ = glass_redaction::mark_jsonl_journal_scrubbed(&to);
         }
     }
     if path.exists() {
-        fs::rename(path, path.with_file_name(format!("{}.1", file_name(path))))?;
+        let rotated = path.with_file_name(format!("{}.1", file_name(path)));
+        fs::rename(path, &rotated)?;
+        let _ = glass_redaction::mark_jsonl_journal_scrubbed(&rotated);
     }
     Ok(())
 }

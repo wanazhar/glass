@@ -253,7 +253,11 @@ final class MarbleDiagnostics: @unchecked Sendable {
             rewrittenLineEnds[entry.endOffset] = scrubbed.count
         }
 
-        let oldOffset = max(0, uploadedOffset)
+        // A cursor beyond EOF came from an interrupted compaction of a file
+        // these retained rows no longer correspond to. It is not evidence the
+        // host accepted them, so retry from the start just as pendingBatch
+        // does when it encounters the invalid cursor.
+        let oldOffset = uploadedOffset > data.count ? 0 : max(0, uploadedOffset)
         let mappedOffset: Int
         if oldOffset == 0 {
             mappedOffset = 0

@@ -113,13 +113,15 @@ struct TaskBoardView: View {
         .navigationTitle("Task board")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    creatingTask = true
-                } label: {
-                    Image(systemName: "plus")
+            if store.boardTaskRoutesAvailable {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        creatingTask = true
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .accessibilityLabel("New task")
                 }
-                .accessibilityLabel("New task")
             }
         }
         .task { await store.loadTaskBoard() }
@@ -393,17 +395,19 @@ private struct TaskDetailView: View {
                     }
                 }
                 if task.isActive {
-                    Button {
-                        steering = true
-                    } label: {
-                        Label("Steer task", systemImage: "text.bubble")
+                    if store.boardTaskRoutesAvailable {
+                        Button {
+                            steering = true
+                        } label: {
+                            Label("Steer task", systemImage: "text.bubble")
+                        }
                     }
                     Button(role: .destructive) {
                         run { await store.cancelBoardTask(task) }
                     } label: {
                         Label("Cancel task", systemImage: "xmark.circle")
                     }
-                } else if ["failed", "cancelled", "interrupted", "stopped"].contains(task.status) {
+                } else if store.boardTaskRoutesAvailable && ["failed", "cancelled", "interrupted", "stopped"].contains(task.status) {
                     Button {
                         run { await store.retryBoardTask(task) }
                     } label: {

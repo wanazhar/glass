@@ -150,7 +150,9 @@ fn core_journal_name(name: &str) -> bool {
     let base = name
         .rsplit_once('.')
         .filter(|(_, suffix)| {
-            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+            suffix
+                .parse::<usize>()
+                .is_ok_and(|index| (1..=LOG_BACKUPS).contains(&index))
         })
         .map(|(base, _)| base)
         .unwrap_or(name);
@@ -740,6 +742,8 @@ mod tests {
         let workspace_copy = nested.join("export.requests.jsonl.txt");
         let workspace_bytes = b"workspace export typed-launch-secret\n";
         fs::write(&workspace_copy, workspace_bytes).unwrap();
+        let dated_workspace_copy = nested.join("export.requests.jsonl.2024");
+        fs::write(&dated_workspace_copy, workspace_bytes).unwrap();
 
         sweep_core_journals(&dir);
 
@@ -767,6 +771,7 @@ mod tests {
         assert!(!requests.contains("access-secret"), "{requests}");
         assert_eq!(fs::read_to_string(&canonical).unwrap(), canonical_bytes);
         assert_eq!(fs::read(&workspace_copy).unwrap(), workspace_bytes);
+        assert_eq!(fs::read(&dated_workspace_copy).unwrap(), workspace_bytes);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

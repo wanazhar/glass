@@ -144,11 +144,19 @@ fn redacted_journal_line(line: &[u8]) -> String {
 }
 
 fn core_journal_name(name: &str) -> bool {
-    (name.contains(".tool-calls.jsonl")
-        || name.contains(".model-requests.jsonl")
-        || name.contains(".requests.jsonl"))
-        && !name.contains(".scrub-")
-        && !name.ends_with(".scrubbed-v1")
+    if name.contains(".scrub-") || name.ends_with(".scrubbed-v1") {
+        return false;
+    }
+    let base = name
+        .rsplit_once('.')
+        .filter(|(_, suffix)| {
+            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        .map(|(base, _)| base)
+        .unwrap_or(name);
+    base.ends_with(".tool-calls.jsonl")
+        || base.ends_with(".model-requests.jsonl")
+        || base.ends_with(".requests.jsonl")
 }
 
 /// Scrub dormant Core diagnostic journals anywhere beneath the product data
@@ -729,6 +737,9 @@ mod tests {
         let canonical = nested.join("old.jsonl");
         let canonical_bytes = "{\"record\":\"canonical typed-secret\"}\n";
         fs::write(&canonical, canonical_bytes).unwrap();
+        let workspace_copy = nested.join("export.requests.jsonl.txt");
+        let workspace_bytes = b"workspace export typed-launch-secret\n";
+        fs::write(&workspace_copy, workspace_bytes).unwrap();
 
         sweep_core_journals(&dir);
 
@@ -755,6 +766,7 @@ mod tests {
         let requests = fs::read_to_string(nested.join("old.requests.jsonl")).unwrap();
         assert!(!requests.contains("access-secret"), "{requests}");
         assert_eq!(fs::read_to_string(&canonical).unwrap(), canonical_bytes);
+        assert_eq!(fs::read(&workspace_copy).unwrap(), workspace_bytes);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

@@ -882,6 +882,7 @@ pub struct Conversation {
     product: Option<Arc<Mutex<ProductState>>>,
     store: Option<crate::store::StateStore>,
     /// Corrections arriving while a turn runs, drained between runtime frames.
+    turn_marble: Option<Arc<Mutex<String>>>,
     steering: Option<mpsc::Receiver<SteerRequest>>,
     /// How to start a fresh engine after the transport dies. `None` means this
     /// conversation drives a runtime it cannot replace (one-shot runs, tests).
@@ -1614,6 +1615,7 @@ impl Conversation {
             declined_secret_turns: HashSet::new(),
             product: None,
             store: None,
+            turn_marble: None,
             steering: None,
             respawn: None,
             storage_dir: storage_dir.to_path_buf(),
@@ -1673,6 +1675,25 @@ impl Conversation {
             .with_browser_policy(restricted, allowed_hosts);
         self.product = Some(product);
         self
+    }
+
+    /// Share the lane's current-turn marble cell. Worker lanes run turns for
+    /// many marbles in one long-lived engine, so the host-tool router reads
+    /// the marble identity per turn instead of trusting the lane's birth
+    /// identity — a named marble's turn must resolve connectors, grants, and
+    /// knowledge as itself, never as the default Marble.
+    pub fn with_turn_marble(mut self, cell: Arc<Mutex<String>>) -> Self {
+        self.turn_marble = Some(cell);
+        self
+    }
+
+    /// Point the lane's host tools at this turn's marble. A lane settles one
+    /// turn before the next begins, so the cell is exact for every tool the
+    /// turn executes.
+    pub fn set_turn_marble(&self, marble: &str) {
+        if let Some(cell) = &self.turn_marble {
+            *cell.lock().unwrap_or_else(|error| error.into_inner()) = marble.to_string();
+        }
     }
 
     pub(crate) fn product_state(&self) -> Option<Arc<Mutex<ProductState>>> {
@@ -5545,6 +5566,7 @@ mod tests {
             declined_secret_turns: HashSet::new(),
             product: Some(product),
             store: None,
+            turn_marble: None,
             steering: None,
             respawn: None,
             storage_dir: root.join(".runtime"),
@@ -5947,6 +5969,7 @@ for line in sys.stdin:
             declined_secret_turns: HashSet::new(),
             product: Some(product),
             store: None,
+            turn_marble: None,
             steering: None,
             respawn: None,
             storage_dir: root.join(".runtime"),

@@ -585,18 +585,12 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         };
         let command = lane_command(&binary);
         let respawn_binary = binary.clone();
-        let router = ToolRouter::new(&lane_cwd)?
-            .with_desktop(lane_desktop.clone())
-            .with_marble({
-                let pool = lane_prism.clone();
-                let root = lane_cwd.clone();
-                move |scope, name, arguments| {
-                    let Some(pool) = pool.upgrade() else {
-                        return glass_marble::tools::ToolOutcome::error("the marble pool is gone");
-                    };
-                    pool.marble_tool("marble", &root, scope, name, arguments)
-                }
-            });
+        let (lane_marble_router, turn_marble) = glass_marble::worker::lane_marble_router(
+            &lane_cwd,
+            lane_desktop.clone(),
+            lane_prism.clone(),
+        )?;
+        let router = lane_marble_router;
         let router = match lane_browser.clone() {
             Some(browser) => router.with_browser(browser),
             None => router,
@@ -614,6 +608,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         Ok(conversation
             .with_model(lane_model.clone())
             .with_product(Arc::clone(&lane_state))
+            .with_turn_marble(turn_marble)
             .with_instructions_fn(move |cwd| {
                 let persona = {
                     let guard = instructions_state

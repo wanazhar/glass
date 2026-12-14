@@ -2517,6 +2517,33 @@ final class MarbleParityWaveTwoTests: XCTestCase {
         XCTAssertEqual(state.transcript.first?.conversationId, "conversation-1")
     }
 
+    func testStateScopesInlineHumanActionsToTheirThreadParent() throws {
+        let json = """
+        {
+          "revision":1,
+          "conversations":[],
+          "tasks":[{
+            "id":"task-1","conversationId":"ticket-session-thread-1__lead","status":"waiting",
+            "owner":"agent","prompt":"Answer","at":1
+          }],
+          "approvals":[],
+          "transcript":[{
+            "id":"human-1","kind":"question","status":"pending","title":"Question",
+            "createdAt":1767220000000,"resolvedAt":0,"turnId":"turn-1","taskId":"task-1","payload":{}
+          }],
+          "threads":[{
+            "id":"thread-1","replyCount":0,"lastActivityAt":1,"conversationId":"chat-direct",
+            "parentEntryId":"entry-1","createdAt":1
+          }],
+          "taskThreads":{"task-1":"thread-1"}
+        }
+        """
+        var state = try JSONDecoder().decode(MarbleState.self, from: Data(json.utf8))
+        state.scopeInlineActionsUsingTasks()
+        XCTAssertEqual(state.transcript.first?.conversationId, "chat-direct")
+        XCTAssertEqual(state.transcript.first?.threadId, "thread-1")
+    }
+
     func testHumanActionPayloadHelpersRecoverContractIdentifiersAndOAuthFlow() {
         let action = MarbleHumanAction(
             id: "human-oauth",

@@ -252,6 +252,9 @@ enum MarbleEveryoneTimeline {
                 if update.kind != "pending" || rows[index].kind == "pending" {
                     rows[index] = update
                 }
+            } else if update.humanAction?.isResolved == true && update.at > 0 {
+                let index = rows.firstIndex { $0.at > update.at }
+                rows.insert(update, at: index ?? rows.endIndex)
             } else if isEveryone {
                 rows.append(update)
             } else {

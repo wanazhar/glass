@@ -12,6 +12,69 @@ enum MarbleRunReconciliation {
     }
 }
 
+enum MarbleHumanActionReceipts {
+    static let localPrefix = "local-human-action-receipt-"
+
+    static func receiptId(kind: String, id: String) -> String {
+        "\(localPrefix)\(kind)-\(id)"
+    }
+
+    /// Local compatibility receipts stand in only until a host persists the
+    /// contract row. Once that durable row is visible, hide the local stand-in
+    /// for the same request so the finished step appears exactly once.
+    static func deduplicating(_ entries: [MarbleEntry]) -> [MarbleEntry] {
+        let durable = entries.filter { entry in
+            guard let action = entry.humanAction, action.isResolved else { return false }
+            return !isLocalReceipt(entry)
+        }
+        guard !durable.isEmpty else { return entries }
+        var turnCounts: [String: Int] = [:]
+        for entry in durable {
+            guard let key = turnKey(entry) else { continue }
+            turnCounts[key, default: 0] += 1
+        }
+        return entries.filter { entry in
+            guard isLocalReceipt(entry), let action = entry.humanAction, action.isResolved else { return true }
+            let receiptIdentifiers = identifiers(action)
+            return !durable.contains { candidate in
+                guard let candidateAction = candidate.humanAction,
+                      candidateAction.kind == action.kind,
+                      candidate.threadId == entry.threadId else { return false }
+                if !receiptIdentifiers.isDisjoint(with: identifiers(candidateAction)) { return true }
+                guard let key = turnKey(entry), turnCounts[key] == 1 else { return false }
+                return turnKey(candidate) == key
+            }
+        }
+    }
+
+    private static func isLocalReceipt(_ entry: MarbleEntry) -> Bool {
+        entry.serverID?.hasPrefix(localPrefix) == true
+            || entry.humanAction?.id.hasPrefix(localPrefix) == true
+    }
+
+    private static func identifiers(_ action: MarbleHumanAction) -> Set<String> {
+        var values: Set<String> = [action.id]
+        for key in [
+            "id", "requestId", "approvalId", "callId", "toolCallId", "ticket",
+            "humanInputRequestId", "humanInputId", "consentId", "memoryConsentId",
+            "handoffId", "signInHandoffId", "oauthId", "draftId", "channelDraftId",
+        ] {
+            if let value = action.payload?.string([key]), !value.isEmpty {
+                values.insert(value)
+            }
+        }
+        return values
+    }
+
+    private static func turnKey(_ entry: MarbleEntry) -> String? {
+        guard let action = entry.humanAction else { return nil }
+        let explicitTurn = action.turnId ?? ""
+        let turn = explicitTurn.isEmpty ? entry.taskId : explicitTurn
+        guard !turn.isEmpty else { return nil }
+        return "\(action.kind)\u{0}\(turn)"
+    }
+}
+
 enum MarbleReplyReveal {
     static let interval: TimeInterval = 0.13
     static let maximumFrames = 10

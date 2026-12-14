@@ -2496,6 +2496,12 @@ struct MarbleMemorySearchHit: Decodable, Identifiable, Equatable {
 
     private enum CodingKeys: String, CodingKey { case memory, score, snippet }
 
+    init(memory: MarbleMemoryFact, score: Double = 0, snippet: String? = nil) {
+        self.memory = memory
+        self.score = score
+        self.snippet = snippet ?? memory.text
+    }
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         memory = try container.decode(MarbleMemoryFact.self, forKey: .memory)

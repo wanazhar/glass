@@ -1349,6 +1349,25 @@ mod tests {
             scrub_core_journal_file(&rotated).unwrap(),
             JournalScrubOutcome::AlreadyClean
         );
+
+        let dirty = dir.join("dirty.tool-calls.jsonl");
+        std::fs::write(
+            &dirty,
+            r#"{"kind":"tool_call","tool":"desktop_input","arguments":{"text":"typed-secret"}}
+"#,
+        )
+        .unwrap();
+        rotate_jsonl_journal_file(&dirty, 1, 0, 2).unwrap();
+        let dirty_rotated = dir.join("dirty.tool-calls.jsonl.1");
+        assert_eq!(
+            scrub_core_journal_file(&dirty_rotated).unwrap(),
+            JournalScrubOutcome::Scrubbed
+        );
+        assert!(
+            !std::fs::read_to_string(&dirty_rotated)
+                .unwrap()
+                .contains("typed-secret")
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -776,6 +776,23 @@ impl PrismPool {
                 files: Vec::new(),
                 built_in: false,
             };
+            // Validation before mutation: every file in the batch is checked
+            // against the store rules before anything is written or replaced,
+            // so a rejected save leaves the existing skill — metadata and
+            // bytes — exactly as it was. Only IO failures remain after this
+            // point, and those leave orphaned bytes rather than a gutted skill.
+            let validation_id = if skill.id.is_empty() {
+                "pending"
+            } else {
+                skill.id.as_str()
+            };
+            for (path, bytes, _) in &files {
+                if let Err(error) =
+                    crate::skills::validate_file(store, validation_id, 0, path, bytes)
+                {
+                    return ToolOutcome::error(error);
+                }
+            }
             if let Err(error) = state.memory.save_skill(skill) {
                 return ToolOutcome::error(error);
             }
@@ -2246,6 +2263,97 @@ fn desktop_workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_pool(root: &std::path::Path) -> Arc<PrismPool> {
+        let store = Arc::new(crate::store::StateStore::in_data_dir(root));
+        Arc::new(PrismPool::new(crate::prism::PrismPoolParts {
+            factory: Arc::new(|| panic!("skill saves never start an engine")),
+            cwd: root.to_path_buf(),
+            sessions: root.join("sessions"),
+            state: Arc::new(std::sync::Mutex::new(crate::state::ProductState::default())),
+            store: Some(store),
+            live: crate::live::LiveStore::in_data_dir(root),
+            events: crate::events::EventBus::default(),
+            cancels: crate::CancelRegistry::default(),
+            approvals: crate::ApprovalInbox::default(),
+            timeout: std::time::Duration::from_secs(1),
+        }))
+    }
+
+    fn save_args(files: Value) -> Value {
+        json!({
+            "name": "artifact",
+            "whenToUse": "when testing",
+            "steps": ["run it"],
+            "files": files,
+        })
+    }
+
+    #[test]
+    fn a_rejected_skill_save_leaves_the_existing_skill_byte_for_byte_intact() {
+        let root =
+            std::env::temp_dir().join(format!("marble-skill-save-{}", crate::next_request_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let pool = test_pool(&root);
+        let scope = ToolScope::new("chat", "task");
+        let valid = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            b"#!/bin/sh\necho hi\n",
+        );
+        let first = pool.marble_tool(
+            "marble",
+            &root,
+            &scope,
+            SKILL_SAVE,
+            &save_args(json!([{"path":"run.sh","contentBase64":valid,"executable":true}])),
+        );
+        assert!(!first.is_error, "the original save succeeds: {first:?}");
+
+        // The replacement batch carries one valid file and one file the store
+        // must refuse: the secret-content rule rejects the whole save.
+        let secret = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            b"token is ghp_0123456789abcdefghijklmnop",
+        );
+        let overwritten = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            b"#!/bin/sh\necho corrupted\n",
+        );
+        let rejected = pool.marble_tool(
+            "marble",
+            &root,
+            &scope,
+            SKILL_SAVE,
+            &save_args(json!([
+                {"path":"run.sh","contentBase64":overwritten,"executable":true},
+                {"path":"notes.txt","contentBase64":secret}
+            ])),
+        );
+        assert!(rejected.is_error, "the batch is rejected: {rejected:?}");
+
+        let state = pool.lock_state();
+        let skill = state
+            .memory
+            .skills
+            .iter()
+            .find(|skill| skill.name == "artifact")
+            .expect("the original skill survives");
+        assert_eq!(
+            skill.files.len(),
+            1,
+            "the rejected batch added no file metadata: {:?}",
+            skill.files
+        );
+        assert_eq!(skill.files[0].path, "run.sh");
+        let store = crate::store::StateStore::in_data_dir(&root);
+        let bytes = crate::skills::read_file(&store, skill, "run.sh").unwrap();
+        assert_eq!(
+            bytes, b"#!/bin/sh\necho hi\n",
+            "the original bytes are untouched"
+        );
+        drop(state);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn desktop_step_events_include_timestamp_and_turn_identity() {

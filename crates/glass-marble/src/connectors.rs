@@ -432,6 +432,7 @@ pub fn refresh_connector_config(
     let mut servers = serde_json::Map::new();
     let mut grants = serde_json::Map::new();
     let mut credential_ids = Vec::new();
+    let mut nearest_credential_expiry: Option<u64> = None;
     for connector in connectors {
         servers.insert(server_name(&connector.id), connector_server_spec(connector));
         let scopes: Vec<Value> = connector
@@ -460,6 +461,16 @@ pub fn refresh_connector_config(
                     .iter()
                     .any(|existing: &String| existing == &id)
             {
+                if let Some(expires) = state
+                    .credentials
+                    .iter()
+                    .find(|credential| credential.id == id)
+                    .and_then(|credential| credential.expires_at)
+                {
+                    nearest_credential_expiry = Some(
+                        nearest_credential_expiry.map_or(expires, |nearest| nearest.min(expires)),
+                    );
+                }
                 credential_ids.push(id);
             }
         }
@@ -475,7 +486,14 @@ pub fn refresh_connector_config(
         let broker = store
             .connector_broker()
             .ok_or_else(|| "credential broker is unavailable".to_string())?;
-        let ticket = broker.issue_ticket(credential_ids, Duration::ZERO)?;
+        // The ticket may not outlive the credentials it serves: a scoped
+        // ticket that never expires would let the broker hand out a credential
+        // long after the credential itself expired. Non-expiring credentials
+        // keep the in-memory, die-with-the-host ticket the broker documents.
+        let ttl = nearest_credential_expiry.map_or(Duration::ZERO, |expires| {
+            Duration::from_millis(expires.saturating_sub(now_millis()))
+        });
+        let ticket = broker.issue_ticket(credential_ids, ttl)?;
         document["vault"] = json!({
             "socket": broker.socket_path(),
             "ticket": ticket,

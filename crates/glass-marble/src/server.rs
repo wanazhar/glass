@@ -7314,6 +7314,7 @@ impl MarbleServer {
             "app" => crate::control::GrantScopeKind::App,
             "routine" => crate::control::GrantScopeKind::Routine,
             "connector" => crate::control::GrantScopeKind::Connector,
+            "skill" => crate::control::GrantScopeKind::Skill,
             _ => return Response::error(400, "invalid_grant_scope"),
         };
         let outcome = {

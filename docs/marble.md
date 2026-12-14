@@ -194,7 +194,7 @@ code disagree, so this table cannot drift.
 | Tool discovery and manuals | — | `glass.tools.list`, `glass.tools.describe` and `glass.tools.tip`; a manual generated from the agent's real tools is rebuilt every turn | Tool tips are listed and cleared in Agent Profile |
 | Durable turns and checkpoints | `durable/create`, `durable/configure`, `durable/submit`, `durable/run`, `durable/inspect` | Every chat owns a durable Core conversation; instructions are refreshed per turn | Transcript, crash recovery and retry |
 | Cancellation | `durable/abort`, `tool/cancelled` | Stop cancels the exact task; a stopped host tool is acknowledged as `executionStatus: unknown` | Composer stop, Activity |
-| Background shell jobs | `durable/jobs` | `glass.jobs.list` reports redacted job state; job completion resumes the owning Marble lane in the same conversation; a chat that closes with watched jobs keeps its scoped runtime until they settle | Job state in task objects and Activity |
+| Background shell jobs | `durable/jobs` | Job completion resumes the owning Marble lane in the same conversation with a redacted digest, and a chat that closes with watched jobs keeps its scoped runtime until they settle | Job state in task objects and Activity |
 | Live steering | `turn/steer` | `POST /api/turns/steer` targets the running task | Correcting a running turn |
 | Native image and file results | — | Host tools return image blocks to Core and attach images, charts and files to the Marble's reply | Inline images and file cards |
 | Fork | `durable/fork` | `POST /api/conversations/{id}/fork` forks inside a copy of the chat's Core store; messages a rewind dropped stay out of the fork's context, and a fork from a message keeps only the memories saved before it | Chat options → Fork chat |
@@ -687,13 +687,16 @@ schedule instead of starting late work. `POST /api/routines/{id}/catch-up` with
 
 A skill is a saved bundle of instructions plus the files it needs (scripts,
 templates, data), owned by one Marble and versioned in place. The model saves
-skills with `glass.skills.save`, lists and inspects them with
-`glass.skills.list` / `glass.skills.get`, and runs a skill's entry point with
-`glass.skills.run`, which executes inside the same sandbox as any shell tool.
-Both surfaces browse and edit skills over the knowledge routes: saving validates
-every file before anything is written, so a rejected save leaves the existing
-skill byte for byte intact; deleting keeps the files for a restore window, and
-restoring brings the files back with it.
+skills with `glass.skill.save` and runs a skill's entry point with
+`glass.skill.run`, which executes with the same machine access as any shell
+tool. Both surfaces browse and edit skills over the knowledge routes: saving
+validates every file before anything is written, so a rejected save leaves the
+existing skill byte for byte intact; deleting keeps the files for a restore
+window, and restoring brings the files back with it. Because a skill run
+executes code, running or saving one answers to the posture and approval
+policy like any other write — and one approval can cover repeated runs of the
+same skill: the grant is scoped to the skill's id, so a routine that runs the
+skill every hour does not ask again.
 
 ## Connectors and credentials
 
@@ -710,13 +713,13 @@ Grants are scopes, not a binary switch: every connector tool is classified
 when a recorded grant covers that class. Because the classification text comes
 from the connector itself, it can only escalate — a read-flavoured tool still
 needs the `write` grant every real write needs — and the marble's posture still
-applies on top, so an Observe host asks before any connector call that changes
-something.
+applies on top, so an Observe host denies any connector call outright.
 
 ## Models and reasoning
 
-Each Marble carries its own model choice (`GET`/`POST /api/models` for the
-roster, `POST /api/model` for the default), and reasoning effort adapts to the
+Each Marble carries its own model choice (`GET /api/models` reads the roster,
+`POST /api/prism/marbles/{id}/model` sets one Marble's model, `POST /api/model`
+sets the default new conversations use), and reasoning effort adapts to the
 turn instead of pinning one effort forever.
 
 ## Background jobs
@@ -829,9 +832,10 @@ recognition rather than falling back to a network service.
 | `/api/control/stop` | POST | Pause admission and cancel every running task |
 | `/api/control/grants` | POST | Add a standing grant (`tool`, `pathPrefix`) |
 | `/api/control/grants/{id}/revoke` | POST | Revoke one grant |
-| `/api/control/cli-tools` | POST | Set the CLIs allowed to keep their own credentials inside the sandbox (`cli` array) |
-| `/api/models` | GET / POST | Read per-Marble model choices, or set one Marble's model |
-| `/api/knowledge` | GET / POST | List skills, or save one (`name`, `instructions`, `files`) |
+| `/api/control/cli-tools` | POST | Set the CLIs allowed to keep their own credentials when confinement is on (`{"cliTools":["gh"]}`) |
+| `/api/models` | GET | Read the per-Marble model roster |
+| `/api/knowledge/{id}/files` | POST | Upload one file onto a skill |
+| `/api/knowledge/{id}/files/{path}` | GET / DELETE | Read or remove one skill file |
 | `/api/knowledge/{id}/{action}` | POST | `update`, `delete`, or `restore` one skill; deleted skills restore with their files inside the retention window |
 | `/api/credentials` | GET / POST | List credential metadata (never secret bytes), or add one (`label`, `kind`, `secret`); secret-carrying writes are refused over plaintext HTTP |
 | `/api/credentials/{id}/update` `/rotate` `/delete` | POST | Update metadata or secret, rotate the secret version, or delete when unused |

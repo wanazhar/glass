@@ -1093,7 +1093,12 @@ impl ProductState {
     }
 
     /// Remember one runtime-reported process completion for its owning lane.
-    pub fn note_job_completion(&mut self, engine_conversation_id: &str, prompt: &str) -> bool {
+    pub fn note_job_completion(
+        &mut self,
+        engine_conversation_id: &str,
+        prompt: &str,
+        job_ids: &[String],
+    ) -> bool {
         let prompt = prompt.trim();
         if engine_conversation_id.trim().is_empty() || prompt.is_empty() {
             return false;
@@ -1106,10 +1111,17 @@ impl ProductState {
         };
         let conversation_id = record.id.clone();
         let marble_id = record.marble_id.clone();
-        let digest = ring::digest::digest(
-            &ring::digest::SHA256,
-            format!("{engine_conversation_id}\0{prompt}").as_bytes(),
-        );
+        // The job identities are part of the dedupe key: two batches running
+        // the same command are different completions, while one batch's frame
+        // observed twice — once idle, once inside the follow-up's pump — is not.
+        let mut key = format!("{engine_conversation_id}\0{prompt}");
+        let mut ids: Vec<&str> = job_ids.iter().map(String::as_str).collect();
+        ids.sort_unstable();
+        for id in ids {
+            key.push('\0');
+            key.push_str(id);
+        }
+        let digest = ring::digest::digest(&ring::digest::SHA256, key.as_bytes());
         let id = digest.as_ref()[..8]
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -1127,9 +1139,16 @@ impl ProductState {
             created_at: now_millis(),
             claimed: false,
         });
-        if self.job_completions.len() > 32 {
-            let remove = self.job_completions.len() - 32;
-            self.job_completions.drain(..remove);
+        // Prune claimed notices for size only: an unclaimed one is a follow-up
+        // nobody has started yet, and dropping it would lose the job's resume.
+        const RETAINED_COMPLETIONS: usize = 64;
+        while self.job_completions.len() > RETAINED_COMPLETIONS
+            && let Some(oldest) = self
+                .job_completions
+                .iter()
+                .position(|notice| notice.claimed)
+        {
+            self.job_completions.remove(oldest);
         }
         self.bump();
         true
@@ -1146,7 +1165,21 @@ impl ProductState {
                     .is_some_and(|record| record.lane == lane)
         })?;
         self.job_completions[index].claimed = true;
-        let notice = self.job_completions.remove(index);
+        let notice = self.job_completions[index].clone();
+        // The notice stays in the list after it is claimed: the completion
+        // frame is still sitting in the lane's buffer, and the follow-up's
+        // pump observes it a second time. A removed notice would dedupe
+        // nothing and the same job would start a second follow-up. Claimed
+        // notices never fire again, so they only need pruning for size.
+        const RETAINED_COMPLETIONS: usize = 64;
+        while self.job_completions.len() > RETAINED_COMPLETIONS
+            && let Some(oldest) = self
+                .job_completions
+                .iter()
+                .position(|notice| notice.claimed)
+        {
+            self.job_completions.remove(oldest);
+        }
         self.bump();
         Some(notice)
     }
@@ -2161,6 +2194,45 @@ mod tests {
         record.remove_checkpoint("condor");
         assert!(record.checkpoint_at("condor").is_none());
         assert!(record.checkpoint_engines.is_empty());
+    }
+
+    #[test]
+    fn a_claimed_job_completion_still_dedupes_its_own_reobservation() {
+        let mut state = super::ProductState::default();
+        let mut record = ConversationRecord {
+            id: "chat-jobs".into(),
+            ..Default::default()
+        };
+        record.engine_conversation_id = "engine-jobs".into();
+        record.lane = 1;
+        state.conversations.push(record);
+        assert!(state.note_job_completion("engine-jobs", "build finished", &["7".to_string()]));
+        let taken = state
+            .take_job_completion(1)
+            .expect("the lane takes the notice");
+        // The follow-up's pump observes the same buffered frame again. The
+        // claim must still dedupe it, or one finished job starts two turns.
+        assert!(
+            !state.note_job_completion("engine-jobs", "build finished", &["7".to_string()]),
+            "the claimed notice still dedupes the re-observation"
+        );
+        assert!(
+            state
+                .job_completions
+                .iter()
+                .filter(|notice| notice.id == taken.id)
+                .count()
+                == 1,
+            "exactly one notice exists for the completion"
+        );
+        assert!(
+            state.take_job_completion(1).is_none(),
+            "a claimed notice never starts a second follow-up"
+        );
+        // A different completion of the same lane is a new notice — even when
+        // the prompt is identical, because the job identities differ.
+        assert!(state.note_job_completion("engine-jobs", "build finished", &["8".to_string()]));
+        assert!(state.take_job_completion(1).is_some());
     }
 
     #[test]

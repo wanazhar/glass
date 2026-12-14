@@ -3027,11 +3027,19 @@ impl Conversation {
         }
         let engine = event.data["conversationId"].as_str().unwrap_or_default();
         let prompt = event.data["prompt"].as_str().unwrap_or_default();
+        let job_ids: Vec<String> = event.data["jobs"]
+            .as_array()
+            .map(|jobs| {
+                jobs.iter()
+                    .filter_map(|job| job.as_u64().map(|id| id.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
         if let Some(product) = &self.product
             && product
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .note_job_completion(engine, prompt)
+                .note_job_completion(engine, prompt, &job_ids)
         {
             tracing::info!(engine, "watched background process completed");
         }

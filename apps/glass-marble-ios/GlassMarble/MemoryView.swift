@@ -24,7 +24,7 @@ struct MemoryView: View {
                     }
                 }
             } footer: {
-                Text("Search runs on the host and respects the same sharing and thread permissions.")
+                Text("Search respects the same sharing and thread permissions.")
             }
             .marbleRowBackground()
 

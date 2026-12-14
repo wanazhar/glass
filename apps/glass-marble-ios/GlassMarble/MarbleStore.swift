@@ -3566,6 +3566,11 @@ final class MarbleStore: ObservableObject {
                 memorySearchHits = hits
                 memorySearchLoading = false
                 memorySearchError = nil
+            } catch MarbleClientError.notFound {
+                guard !Task.isCancelled else { return }
+                memorySearchHits = MarbleMemoryLocalSearch.hits(in: memory.facts, query: trimmed, kind: kind, owner: owner)
+                memorySearchLoading = false
+                memorySearchError = nil
             } catch {
                 guard !Task.isCancelled else { return }
                 memorySearchHits = []

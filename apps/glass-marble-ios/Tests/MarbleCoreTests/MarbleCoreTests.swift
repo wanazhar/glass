@@ -2423,6 +2423,41 @@ final class MarbleParityWaveTwoTests: XCTestCase {
         )
     }
 
+    func testMemoryDuplicateMatchCollapsesWhitespaceAndScopesOwner() {
+        XCTAssertEqual(MarbleMemoryCapabilities.normalizedKey(" A\tZ "), "a z")
+        XCTAssertEqual(MarbleMemoryCapabilities.normalizedKey("İSTANBUL"), "İstanbul")
+        let facts = [
+            MarbleMemoryFact(id: "shared", text: "Keep status\n updates short", kind: "fact", createdAt: 1, uses: 0),
+            MarbleMemoryFact(id: "ada", text: "Keep status updates short", kind: "fact", createdAt: 1, uses: 0, owner: "ada"),
+        ]
+        XCTAssertEqual(
+            MarbleMemoryCapabilities.fact(matching: " keep   status updates SHORT ", owner: "", in: facts)?.id,
+            "shared"
+        )
+        XCTAssertEqual(
+            MarbleMemoryCapabilities.fact(matching: "keep status updates short", owner: "ada", in: facts)?.id,
+            "ada"
+        )
+        XCTAssertNil(MarbleMemoryCapabilities.fact(matching: "keep status updates short", owner: "mina", in: facts))
+        XCTAssertEqual(
+            MarbleMemoryCapabilities.conflictingKind(
+                for: "keep status updates short",
+                owner: "",
+                kind: "preference",
+                in: facts
+            )?.id,
+            "shared"
+        )
+        XCTAssertNil(
+            MarbleMemoryCapabilities.conflictingKind(
+                for: "keep status updates short",
+                owner: "",
+                kind: "fact",
+                in: facts
+            )
+        )
+    }
+
     func testNestedInlineHumanActionDecodesOnTranscriptEntry() throws {
         let json = """
         {

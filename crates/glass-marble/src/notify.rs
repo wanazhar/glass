@@ -882,6 +882,39 @@ fn post_json(url: &str, token: &str, body: &str) -> Result<u16, String> {
     Err("the webhook URL must start with http:// or https://".into())
 }
 
+fn redacted_authority(authority: &str) -> String {
+    authority
+        .rsplit_once('@')
+        .map(|(_, host)| format!("[redacted-auth]@{host}"))
+        .unwrap_or_else(|| authority.to_owned())
+}
+
+fn redacted_url_for_log(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return "[redacted-url]".into();
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.is_empty() {
+        return "[redacted-url]".into();
+    }
+    format!("{scheme}://{}", redacted_authority(authority))
+}
+
+fn redacted_delivery_error(error: &str, secrets: &[&str]) -> String {
+    let mut redacted = error.trim().to_owned();
+    for secret in secrets {
+        if !secret.is_empty() {
+            let replacement = if secret.contains("://") {
+                redacted_url_for_log(secret)
+            } else {
+                "[redacted]".into()
+            };
+            redacted = redacted.replace(secret, &replacement);
+        }
+    }
+    glass_redaction::redact_text(&redacted)
+}
+
 fn post_plain_http(rest: &str, token: &str, body: &str) -> Result<u16, String> {
     let (authority, path) = match rest.split_once('/') {
         Some((authority, tail)) => (authority, format!("/{tail}")),
@@ -890,13 +923,14 @@ fn post_plain_http(rest: &str, token: &str, body: &str) -> Result<u16, String> {
     if authority.is_empty() {
         return Err("the webhook URL has no host".into());
     }
+    let shown_authority = redacted_authority(authority);
     let address = authority
         .to_socket_addrs()
-        .map_err(|error| format!("cannot resolve {authority}: {error}"))?
+        .map_err(|error| format!("cannot resolve {shown_authority}: {error}"))?
         .next()
-        .ok_or_else(|| format!("cannot resolve {authority}"))?;
+        .ok_or_else(|| format!("cannot resolve {shown_authority}"))?;
     let mut stream = TcpStream::connect_timeout(&address, DELIVERY_TIMEOUT)
-        .map_err(|error| format!("cannot reach {authority}: {error}"))?;
+        .map_err(|error| format!("cannot reach {shown_authority}: {error}"))?;
     let _ = stream.set_read_timeout(Some(DELIVERY_TIMEOUT));
     let _ = stream.set_write_timeout(Some(DELIVERY_TIMEOUT));
     let mut request = format!(
@@ -911,7 +945,7 @@ fn post_plain_http(rest: &str, token: &str, body: &str) -> Result<u16, String> {
     request.push_str(body);
     stream
         .write_all(request.as_bytes())
-        .map_err(|error| format!("cannot write to {authority}: {error}"))?;
+        .map_err(|error| format!("cannot write to {shown_authority}: {error}"))?;
     let mut response = String::new();
     let _ = stream.read_to_string(&mut response);
     parse_status(&response)
@@ -951,7 +985,7 @@ fn post_with_curl(url: &str, token: &str, body: &str) -> Result<u16, String> {
     if code == 0 {
         return Err(format!(
             "curl could not deliver: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            redacted_delivery_error(&String::from_utf8_lossy(&output.stderr), &[url, token])
         ));
     }
     Ok(code)
@@ -1016,14 +1050,17 @@ fn push_device(
             if code == 200 {
                 Delivery::ok(
                     "apns",
-                    format!("{}…", &device.token[..8.min(device.token.len())]),
+                    format!("device token, {} chars", device.token.chars().count()),
                 )
             } else {
                 Delivery::failed(
                     "apns",
                     format!(
                         "status {code}: {}",
-                        String::from_utf8_lossy(&output.stderr).trim()
+                        redacted_delivery_error(
+                            &String::from_utf8_lossy(&output.stderr),
+                            &[device.token.as_str(), jwt.as_str()]
+                        )
                     ),
                 )
             }
@@ -1035,11 +1072,29 @@ fn push_device(
 fn temp_payload(body: &str) -> Result<String, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
     let path = std::env::temp_dir().join(format!(
-        "glass-marble-notify-{}-{sequence}.json",
+        "glass-marble-notify-{}-{sequence}-{nanos}.json",
         std::process::id()
     ));
-    std::fs::write(&path, body).map_err(|error| format!("cannot stage payload: {error}"))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options
+        .open(&path)
+        .map_err(|error| format!("cannot stage payload: {error}"))?;
+    if let Err(error) = file.write_all(body.as_bytes()) {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("cannot stage payload: {error}"));
+    }
     Ok(path.display().to_string())
 }
 
@@ -1289,6 +1344,39 @@ mod tests {
         assert_eq!(apns["marble"]["taskId"], json!("t1"));
         assert_eq!(apns["marble"]["cardId"], json!("approval/1"));
         assert_eq!(apns["marble"]["deepLink"], webhook["deepLink"]);
+    }
+
+    #[test]
+    fn delivery_errors_and_staged_payloads_do_not_expose_credentials() {
+        assert_eq!(
+            super::redacted_authority("user:webhook-secret@example.com"),
+            "[redacted-auth]@example.com"
+        );
+        let error = super::redacted_delivery_error(
+            "curl failed for https://user:webhook-secret@example.com/hook?token=abc12345 with bearer-token-123456",
+            &[
+                "https://user:webhook-secret@example.com/hook?token=abc12345",
+                "bearer-token-123456",
+            ],
+        );
+        assert!(!error.contains("webhook-secret"), "{error}");
+        assert!(!error.contains("abc12345"), "{error}");
+        assert!(!error.contains("bearer-token-123456"), "{error}");
+        assert!(
+            error.contains("https://[redacted-auth]@example.com"),
+            "{error}"
+        );
+
+        let payload = super::temp_payload("{\"body\":\"safe\"}").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&payload).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let _ = std::fs::remove_file(payload);
     }
 
     #[test]

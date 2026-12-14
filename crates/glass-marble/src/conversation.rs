@@ -41,16 +41,25 @@ const CANCELLED_APPROVAL: &str = "cancelled before this tool call ran";
 const EXPIRED_APPROVAL: &str = "no answer in time; the approval expired unanswered — the person never saw or never finished it, so ask again if the step is still needed";
 
 fn redact_tool_event(event: &mut RuntimeEvent) {
-    if event.kind != "tool_end" {
-        return;
-    }
     let tool = event.data["tool"]
         .as_str()
         .or_else(|| event.data["name"].as_str())
-        .unwrap_or_default();
-    let omission = if tool.starts_with("glass.browser.") {
+        .unwrap_or_default()
+        .to_owned();
+    if glass_redaction::is_sensitive_input_tool(&tool)
+        && let Some(object) = event.data.as_object_mut()
+        && let Some(arguments) = object.get_mut("arguments")
+    {
+        *arguments = glass_redaction::redact_tool_arguments(&tool, arguments);
+    }
+    if event.kind != "tool_end" {
+        return;
+    }
+    let omission = if glass_redaction::is_sensitive_input_tool(&tool) {
+        Some("Input tool result omitted from the event stream.")
+    } else if tool.starts_with("glass.browser.") {
         Some("Browser result omitted from the event stream.")
-    } else if crate::desktop::DESKTOP_TOOLS.contains(&tool) {
+    } else if crate::desktop::DESKTOP_TOOLS.contains(&tool.as_str()) {
         Some("Desktop contents omitted from the event stream.")
     } else {
         None
@@ -3553,7 +3562,9 @@ impl Conversation {
                     {
                         continue;
                     }
-                    if tools.observe(&event) {
+                    let mut recorded_event = event.clone();
+                    redact_tool_event(&mut recorded_event);
+                    if tools.observe(&recorded_event) {
                         self.record_tool_rows(&tools);
                     }
                     if let Some(budget) = budget.as_deref_mut() {
@@ -3629,16 +3640,17 @@ impl Conversation {
                             .map_err(MarbleError::Io)?;
                         continue;
                     }
-                    let start = RuntimeEvent {
+                    let mut start = RuntimeEvent {
                         session_id: call.session_id.clone(),
                         turn_id: call.turn_id.clone(),
                         kind: "tool_start".into(),
                         data: value!({"requestId":request_id.as_str().map(str::to_owned).unwrap_or_else(|| request_id.to_string()), "callId": call.call_id, "tool": call.name, "arguments": call.arguments}),
                     };
-                    tools.observe(&start);
                     if let Some(budget) = budget.as_deref_mut() {
                         budget.observe(&start);
                     }
+                    redact_tool_event(&mut start);
+                    tools.observe(&start);
                     self.record_tool_rows(&tools);
                     self.publish(&start.kind, start.data.clone());
                     sink(&start);
@@ -3664,7 +3676,9 @@ impl Conversation {
                         data,
                         ..start
                     };
-                    tools.observe(&end);
+                    let mut recorded_end = end.clone();
+                    redact_tool_event(&mut recorded_end);
+                    tools.observe(&recorded_end);
                     if let Some(budget) = budget.as_deref_mut() {
                         budget.observe(&end);
                     }
@@ -4317,9 +4331,15 @@ impl Conversation {
                         sign_in.as_ref(),
                         desktop_app.as_deref(),
                     );
-                    let card_detail = risk
-                        .as_ref()
-                        .map(|risk| approval_card_detail(&call.name, &path, risk));
+                    let card_detail = risk.as_ref().map(|risk| {
+                        approval_card_detail_for_event(
+                            &call.name,
+                            &path,
+                            risk,
+                            &call.arguments,
+                            desktop_app.as_deref(),
+                        )
+                    });
                     let mut card_risk = risk.clone();
                     if let (Some(risk), Some(detail)) = (card_risk.as_mut(), card_detail.as_ref()) {
                         risk.detail.clone_from(detail);
@@ -4749,7 +4769,8 @@ impl Conversation {
                         ))
                     });
                 }
-                Incoming::Event(event) => {
+                Incoming::Event(mut event) => {
+                    redact_tool_event(&mut event);
                     events.publish("", "", &event.kind, event.data);
                 }
                 Incoming::Tool { request_id, call } => {
@@ -4770,12 +4791,14 @@ impl Conversation {
                         Approval::Deny,
                         router,
                     )?;
-                    events.publish(
-                        "",
-                        "",
-                        "tool_end",
-                        value!({"tool": call.name, "isError": outcome.is_error, "text": outcome.text}),
-                    );
+                    let mut end = RuntimeEvent {
+                        session_id: call.session_id.clone(),
+                        turn_id: call.turn_id.clone(),
+                        kind: "tool_end".into(),
+                        data: value!({"tool": call.name, "isError": outcome.is_error, "text": outcome.text}),
+                    };
+                    redact_tool_event(&mut end);
+                    events.publish("", "", "tool_end", end.data);
                 }
                 Incoming::Unknown(_) => {}
             }
@@ -4804,9 +4827,56 @@ fn approval_event_arguments(tool: &str, arguments: &Value, snapshot: Option<&str
     ) || crate::control::browser_secret_entry(tool, arguments, snapshot)
     {
         value!({"redacted": true})
+    } else if glass_redaction::is_sensitive_input_tool(tool) {
+        glass_redaction::redact_tool_arguments(tool, arguments)
     } else {
         arguments.clone()
     }
+}
+
+fn privacy_safe_desktop_approval_detail(
+    tool: &str,
+    arguments: &Value,
+    detail: &str,
+    desktop_app: Option<&str>,
+) -> String {
+    if !matches!(
+        tool,
+        crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
+    ) {
+        return detail.to_owned();
+    }
+    let location = desktop_app
+        .filter(|app| !app.trim().is_empty())
+        .map(|app| format!(" in {app}"))
+        .unwrap_or_else(|| " on the computer".into());
+    let action = arguments["action"].as_str().unwrap_or_default();
+    let step_has = |names: &[&str]| {
+        names.contains(&action)
+            || ["steps", "actions"].into_iter().any(|key| {
+                arguments[key]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|step| names.contains(&step["action"].as_str().unwrap_or_default()))
+            })
+    };
+    let verb = if tool == crate::desktop::DESKTOP_ACT {
+        match action {
+            "set_text" => "set text",
+            "focus" => "focus a control",
+            _ => "control a desktop element",
+        }
+    } else if step_has(&["paste"]) {
+        "paste clipboard contents"
+    } else if step_has(&["text", "type"]) {
+        "type text"
+    } else if step_has(&["key", "key-tap", "key-chord", "press"]) {
+        "press a key sequence"
+    } else {
+        "send desktop input"
+    };
+    format!("{verb}{location}")
 }
 
 fn approval_sign_in_details(
@@ -4835,6 +4905,21 @@ fn approval_sign_in_details(
         mode,
         fields,
     })
+}
+
+fn approval_card_detail_for_event(
+    tool: &str,
+    path: &str,
+    risk: &crate::control::BrowserActionRisk,
+    arguments: &Value,
+    desktop_app: Option<&str>,
+) -> String {
+    let detail = approval_card_detail(tool, path, risk);
+    if risk.category == "sign_in" {
+        detail
+    } else {
+        privacy_safe_desktop_approval_detail(tool, arguments, &detail, desktop_app)
+    }
 }
 
 fn approval_card_detail(
@@ -5120,7 +5205,7 @@ mod tests {
     }
 
     #[test]
-    fn approval_events_redact_browser_input_arguments_and_secret_entries() {
+    fn approval_events_redact_input_arguments_and_secret_entries() {
         let typed = serde_json::json!({"target":"name=Search","text":"typed secret text"});
         let fill =
             serde_json::json!({"fields":[{"target":"name=Email","value":"alice@example.com"}]});
@@ -5130,16 +5215,132 @@ mod tests {
             ("glass.browser.fill_form", &fill),
             ("glass.browser.logins", &login),
         ] {
-            assert_eq!(
-                super::approval_event_arguments(tool, arguments, None),
-                serde_json::json!({"redacted":true})
-            );
+            let redacted = super::approval_event_arguments(tool, arguments, None);
+            let encoded = redacted.to_string();
+            assert!(!encoded.contains("typed secret text"), "{encoded}");
+            assert!(!encoded.contains("alice@example.com"), "{encoded}");
+            assert!(!encoded.contains("secret"), "password reached {encoded}");
         }
+        assert_eq!(
+            super::approval_event_arguments("glass.browser.type", &typed, None),
+            serde_json::json!({"redacted":true})
+        );
+
+        let desktop = serde_json::json!({
+            "action":"text",
+            "text":"desktop typed secret",
+            "steps":[{"action":"key-chord","keys":["Control","a"]}],
+        });
+        let redacted = super::approval_event_arguments("glass.desktop.input", &desktop, None);
+        let encoded = redacted.to_string();
+        assert!(!encoded.contains("desktop typed secret"), "{encoded}");
+        assert!(!encoded.contains("Control"), "{encoded}");
+        assert_eq!(redacted["action"], "text");
+        assert!(redacted["text"]["redacted"].as_bool().unwrap());
+
         let secret = serde_json::json!({"target":"name=Password","text":"secret text"});
         assert_eq!(
             super::approval_event_arguments("glass.browser.click", &secret, None),
             secret
         );
+    }
+
+    #[test]
+    fn desktop_approval_details_describe_input_without_repeating_it() {
+        let arguments = serde_json::json!({
+            "action":"paste",
+            "text":"clipboard secret",
+            "actions":[{"action":"key-chord","keys":["Control","v"]}],
+        });
+        assert_eq!(
+            super::privacy_safe_desktop_approval_detail(
+                crate::desktop::DESKTOP_INPUT,
+                &arguments,
+                "paste clipboard secret in Terminal",
+                Some("Terminal"),
+            ),
+            "paste clipboard contents in Terminal"
+        );
+        let keys = serde_json::json!({"action":"key-chord","keys":["Control","Shift","s"]});
+        assert_eq!(
+            super::privacy_safe_desktop_approval_detail(
+                crate::desktop::DESKTOP_INPUT,
+                &keys,
+                "press Control+Shift+s in Terminal",
+                Some("Terminal"),
+            ),
+            "press a key sequence in Terminal"
+        );
+        assert_eq!(
+            super::privacy_safe_desktop_approval_detail(
+                "glass.browser.type",
+                &serde_json::json!({"text":"typed secret"}),
+                "send a message to text=Save",
+                None,
+            ),
+            "send a message to text=Save"
+        );
+
+        let risk = crate::control::BrowserActionRisk {
+            category: "sign_in".into(),
+            detail: "type typed secret in Terminal".into(),
+            sign_in_mode: None,
+        };
+        assert_eq!(
+            super::approval_card_detail_for_event(
+                crate::desktop::DESKTOP_INPUT,
+                "Terminal",
+                &risk,
+                &arguments,
+                Some("Terminal"),
+            ),
+            "Sign in on the computer"
+        );
+    }
+
+    #[test]
+    fn input_tool_start_events_redact_arguments_before_product_rows() {
+        let mut event = glass_runtime_client::RuntimeEvent {
+            session_id: "session".into(),
+            turn_id: "turn".into(),
+            kind: "tool_start".into(),
+            data: serde_json::json!({
+                "tool":"glass.desktop.input",
+                "arguments":{"action":"paste","text":"clipboard secret","x":0.5},
+                "callId":"call-1"
+            }),
+        };
+        super::redact_tool_event(&mut event);
+        let encoded = event.data.to_string();
+        assert!(!encoded.contains("clipboard secret"), "{encoded}");
+        assert_eq!(event.data["arguments"]["action"], "paste");
+        assert_eq!(event.data["arguments"]["x"], serde_json::json!(0.5));
+        assert!(
+            event.data["arguments"]["text"]["redacted"]
+                .as_bool()
+                .unwrap()
+        );
+
+        let mut rows = super::ToolRows::default();
+        assert!(rows.observe(&event));
+        let (_, details) = rows.details.get("call-1").expect("tool details");
+        assert!(!details.command.contains("clipboard secret"));
+        assert!(details.command.contains("lengthChars"));
+
+        let mut end = glass_runtime_client::RuntimeEvent {
+            session_id: "session".into(),
+            turn_id: "turn".into(),
+            kind: "tool_end".into(),
+            data: serde_json::json!({
+                "tool":"glass.desktop.input",
+                "text":"could not paste clipboard secret",
+                "callId":"call-1"
+            }),
+        };
+        super::redact_tool_event(&mut end);
+        assert!(rows.observe(&end));
+        let (_, details) = rows.details.get("call-1").expect("tool details");
+        assert!(!details.output.contains("clipboard secret"));
     }
 
     #[test]
@@ -5152,6 +5353,10 @@ mod tests {
             (
                 "glass.desktop.screenshot",
                 "Desktop contents omitted from the event stream.",
+            ),
+            (
+                "desktop_input",
+                "Input tool result omitted from the event stream.",
             ),
         ] {
             let mut event = glass_runtime_client::RuntimeEvent {
@@ -6509,19 +6714,22 @@ mod tests {
         conversation.steering = Some(steer_rx);
 
         conversation.drain_steering(&mut Vec::new());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let written = loop {
+            if let Ok(written) = std::fs::read_to_string(&writes)
+                && written.contains("human-ordered")
+                && written.contains("turn/steer")
+            {
+                break written;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the fake runtime did not consume the answer and steering writes"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
         drop(conversation);
 
-        // The fake runtime is `cat` behind a pipe: dropping the conversation
-        // closes the pipe, but cat flushes and exits on its own schedule.
-        // Wait for the writes to land instead of reading ahead of them.
-        let mut written = String::new();
-        for _ in 0..200 {
-            written = std::fs::read_to_string(&writes).unwrap_or_default();
-            if written.contains("human-ordered") && written.contains("turn/steer") {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
         let answer_at = written.find("human-ordered").expect("answer was written");
         let steer_at = written.find("turn/steer").expect("steer was written");
         assert!(answer_at < steer_at, "{written}");

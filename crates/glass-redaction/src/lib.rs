@@ -123,6 +123,281 @@ fn sensitive_key(key: &str) -> bool {
         || normalized == "signature"
 }
 
+fn normalized_name(name: &str) -> String {
+    name.chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Whether a tool can carry typed text, clipboard contents, a key sequence,
+/// or a credential fill across either the Marble or Core naming scheme.
+///
+/// This classification is deliberately independent of the argument schema:
+/// input batches nest their steps, and a conservative false positive only
+/// removes detail from a private diagnostic row.
+pub fn is_sensitive_input_tool(tool_name: &str) -> bool {
+    let normalized = normalized_name(tool_name);
+    const PREFIXED_TOOLS: &[&str] = &[
+        "desktopinput",
+        "desktopact",
+        "desktopclipboard",
+        "browsertype",
+        "browserfillform",
+        "browserselectoption",
+        "browserpresskey",
+        "browserclipboard",
+        "browserlogins",
+        "browserworkflow",
+        "browserevaluate",
+        "browsercookies",
+        "browsersetcookies",
+        "browserclearcookies",
+    ];
+    PREFIXED_TOOLS
+        .iter()
+        .any(|suffix| normalized.ends_with(suffix))
+        || matches!(
+            normalized.as_str(),
+            "type"
+                | "fillform"
+                | "select"
+                | "presskey"
+                | "clipboardread"
+                | "clipboardwrite"
+                | "key"
+                | "keydown"
+                | "keyup"
+                | "shortcut"
+                | "batch"
+                | "workflow"
+                | "evaluate"
+                | "executetask"
+                | "cookies"
+                | "setcookies"
+                | "clearcookies"
+        )
+}
+
+/// Whether a tool result can describe the visible desktop/browser surface.
+/// Those results are not safe diagnostic text even when the call was not an
+/// input action: accessibility values, DOM text, localStorage, screenshots in
+/// textual wrappers and error strings can all echo what was just typed.
+pub fn is_private_surface_tool(tool_name: &str) -> bool {
+    let normalized = normalized_name(tool_name);
+    normalized.starts_with("glassbrowser")
+        || normalized.starts_with("glassdesktop")
+        || normalized.starts_with("browser")
+        || normalized.starts_with("desktop")
+        || matches!(
+            normalized.as_str(),
+            "navigate"
+                | "click"
+                | "clickexpectpopup"
+                | "doubleclick"
+                | "hover"
+                | "drag"
+                | "key"
+                | "keydown"
+                | "keyup"
+                | "shortcut"
+                | "clear"
+                | "check"
+                | "uncheck"
+                | "select"
+                | "upload"
+                | "type"
+                | "screenshot"
+                | "snapshot"
+                | "observe"
+                | "observebootstrap"
+                | "inspectpage"
+                | "extractwebir"
+                | "findtarget"
+                | "actandverify"
+                | "extractstructured"
+                | "sessionsnapshot"
+                | "clickat"
+                | "getdom"
+                | "gettext"
+                | "observedelta"
+                | "evaluate"
+                | "executetask"
+                | "batch"
+                | "workflow"
+                | "verify"
+                | "scroll"
+                | "wait"
+                | "waitfor"
+                | "find"
+                | "extract"
+                | "console"
+                | "network"
+                | "tabs"
+                | "frames"
+                | "history"
+                | "diagnostics"
+                | "acceptdialog"
+                | "dismissdialog"
+                | "dismissconsent"
+                | "download"
+                | "uploadfile"
+                | "savepdf"
+                | "cookies"
+                | "setcookies"
+                | "clearcookies"
+                | "localstorage"
+                | "sessionstorage"
+                | "back"
+                | "forward"
+                | "reload"
+                | "printtopdf"
+                | "fillform"
+                | "clipboardread"
+                | "clipboardwrite"
+        )
+}
+
+fn payload_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// Structured metadata for a sensitive string whose bytes must not be logged.
+pub fn redacted_text_metadata(kind: &str, text: &str) -> Value {
+    serde_json::json!({
+        "redacted": true,
+        "kind": kind,
+        "lengthBytes": text.len(),
+        "lengthChars": text.chars().count(),
+    })
+}
+
+fn redacted_input_payload(kind: &str, value: &Value) -> Value {
+    if let Value::String(text) = value {
+        return redacted_text_metadata(kind, text);
+    }
+    let mut metadata = serde_json::json!({
+        "redacted": true,
+        "kind": kind,
+        "type": payload_type(value),
+    });
+    if let Value::Array(items) = value {
+        metadata["length"] = serde_json::json!(items.len());
+    }
+    metadata
+}
+
+fn sensitive_input_key(key: &str) -> Option<&'static str> {
+    match normalized_name(key).as_str() {
+        "text" | "value" => Some("text"),
+        "key" | "keys" | "shortcut" => Some("keySequence"),
+        "expression" => Some("expression"),
+        "inputs" => Some("inputValues"),
+        _ => None,
+    }
+}
+
+fn redact_input_payloads(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            for (key, child) in object.iter_mut() {
+                if let Some(kind) = sensitive_input_key(key) {
+                    if child.get("redacted") != Some(&Value::Bool(true)) {
+                        *child = redacted_input_payload(kind, child);
+                    }
+                } else {
+                    redact_input_payloads(child);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                redact_input_payloads(child);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Redact one tool argument object with tool-aware input privacy. Targets,
+/// coordinates, actions, counts and application names survive; text entered
+/// into a desktop/browser field, clipboard payloads and key identities do not.
+pub fn redact_tool_arguments(tool_name: &str, value: &Value) -> Value {
+    let sensitive_input = is_sensitive_input_tool(tool_name);
+    if sensitive_input && let Some(text) = value.as_str() {
+        if let Ok(mut parsed) = serde_json::from_str::<Value>(text)
+            && matches!(parsed, Value::Object(_) | Value::Array(_))
+        {
+            redact_input_payloads(&mut parsed);
+            return redact_value(&parsed);
+        }
+        return redacted_text_metadata("arguments", text);
+    }
+    let mut redacted = value.clone();
+    if sensitive_input {
+        redact_input_payloads(&mut redacted);
+    }
+    redact_value(&redacted)
+}
+
+/// Redact a serialized tool argument object. Malformed input for a sensitive
+/// input tool is reduced to size metadata because it cannot be inspected
+/// safely field by field.
+pub fn redact_tool_arguments_text(tool_name: &str, arguments: &str) -> String {
+    if !is_sensitive_input_tool(tool_name) {
+        return redact_text(arguments);
+    }
+    let value = serde_json::from_str::<Value>(arguments)
+        .map(|value| redact_tool_arguments(tool_name, &value))
+        .unwrap_or_else(|_| {
+            serde_json::json!({
+                "redacted": true,
+                "kind": "arguments",
+                "lengthBytes": arguments.len(),
+                "lengthChars": arguments.chars().count(),
+            })
+        });
+    serde_json::to_string(&value).unwrap_or_else(|_| "\"[redacted]\"".into())
+}
+
+/// Redact one tool result for a diagnostic record. Input-tool and visible
+/// desktop/browser surface results are metadata-only: implementations,
+/// observations and error strings can all echo the text or key sequence they
+/// were asked to inject.
+pub fn redact_tool_result(tool_name: &str, result: &str) -> Value {
+    let sensitive_input = is_sensitive_input_tool(tool_name);
+    if sensitive_input || is_private_surface_tool(tool_name) {
+        if let Ok(value @ Value::Object(_)) = serde_json::from_str::<Value>(result)
+            && value.get("redacted") == Some(&Value::Bool(true))
+        {
+            return value;
+        }
+        let kind = if sensitive_input {
+            "inputToolResult"
+        } else {
+            "surfaceToolResult"
+        };
+        return redacted_text_metadata(kind, result);
+    }
+    Value::String(redact_text(result))
+}
+
+/// String form of [`redact_tool_result`] for logs whose schema stores result
+/// bodies as text.
+pub fn redact_tool_result_text(tool_name: &str, result: &str) -> String {
+    match redact_tool_result(tool_name, result) {
+        Value::String(text) => text,
+        value => value.to_string(),
+    }
+}
+
 fn replacements() -> &'static [(regex::Regex, &'static str)] {
     static PATTERNS: OnceLock<Vec<(regex::Regex, &'static str)>> = OnceLock::new();
     PATTERNS.get_or_init(|| {
@@ -163,6 +438,11 @@ fn replacements() -> &'static [(regex::Regex, &'static str)] {
             (
                 r"(?i)((?:x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|x-goog-token|signature|sig|token|access_token|code|password|passwd|secret|key)=)[^&\s]{4,}",
                 "$1[redacted]",
+            ),
+            // Credentials embedded in a URL userinfo segment.
+            (
+                r"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s:]+(?::[^/@\s]*)?@",
+                "$1[redacted-auth]@",
             ),
             // Embedded key material and personal data that recurs in
             // transcripts, notifications and API payloads.
@@ -469,12 +749,15 @@ mod tests {
             "password": "hunter2",
             "nested": {"text": "Authorization: Bearer abcdef1234567890"},
             "url": "https://objects.example/file?X-Amz-Signature=abcdef123456&ok=1",
+            "userinfo": "https://user:webhook-secret@example.com/hook",
             "email": "person@example.com",
         }));
         let encoded = value.to_string();
         assert!(!encoded.contains("hunter2"));
         assert!(!encoded.contains("abcdef1234567890"));
         assert!(!encoded.contains("X-Amz-Signature=abcdef123456"));
+        assert!(!encoded.contains("webhook-secret"));
+        assert!(encoded.contains("https://[redacted-auth]@example.com"));
         assert!(!encoded.contains("person@example.com"));
     }
 
@@ -486,5 +769,159 @@ mod tests {
             redact_text("Authorization: sk-1234567890abcdef"),
             "Authorization: [redacted]"
         );
+    }
+
+    #[test]
+    fn desktop_input_arguments_keep_shape_without_text_or_key_identities() {
+        let arguments = serde_json::json!({
+            "sessionId": "session-1",
+            "steps": [
+                {"action": "text", "text": "typed-secret-東京🙂", "app": "Terminal"},
+                {"action": "key-chord", "keys": ["Control", "Shift", "v"]},
+                {"action": "pointer-click", "x": 0.25, "y": 0.5, "button": "left"}
+            ]
+        });
+        let redacted = redact_tool_arguments("glass.desktop.input", &arguments);
+        let encoded = redacted.to_string();
+        assert!(!encoded.contains("typed-secret"));
+        assert!(!encoded.contains("Control"));
+        assert!(!encoded.contains("Shift"));
+        assert_eq!(redacted["steps"][0]["action"], "text");
+        assert_eq!(redacted["steps"][0]["app"], "Terminal");
+        assert_eq!(
+            redacted["steps"][0]["text"]["lengthChars"],
+            serde_json::json!("typed-secret-東京🙂".chars().count())
+        );
+        assert_eq!(redacted["steps"][1]["keys"]["length"], serde_json::json!(3));
+        assert_eq!(redacted["steps"][2]["x"], serde_json::json!(0.25));
+    }
+
+    #[test]
+    fn browser_fill_and_clipboard_arguments_redact_only_entered_values() {
+        let fill = redact_tool_arguments(
+            "browser_fill_form",
+            &serde_json::json!({"fields":[
+                {"target":"name=Email","value":"person@example.com"},
+                {"target":"name=Password","value":"fill-secret"}
+            ]}),
+        );
+        assert_eq!(fill["fields"][0]["target"], "name=Email");
+        assert!(fill["fields"][0]["value"]["redacted"].as_bool().unwrap());
+        let encoded = fill.to_string();
+        assert!(!encoded.contains("fill-secret"));
+        assert!(!encoded.contains("person@example.com"));
+
+        let clipboard = redact_tool_arguments(
+            "glass.browser.clipboard",
+            &serde_json::json!({"action":"write","text":"clipboard-secret"}),
+        );
+        assert_eq!(clipboard["action"], "write");
+        assert!(clipboard["text"]["redacted"].as_bool().unwrap());
+        assert!(!clipboard.to_string().contains("clipboard-secret"));
+
+        let select = redact_tool_arguments(
+            "browser_select_option",
+            &serde_json::json!({"target":"name=Plan","value":"Private plan"}),
+        );
+        assert_eq!(select["target"], "name=Plan");
+        assert!(select["value"]["redacted"].as_bool().unwrap());
+        assert!(!select.to_string().contains("Private plan"));
+    }
+
+    #[test]
+    fn input_tool_results_and_malformed_arguments_never_echo_payloads() {
+        let result = redact_tool_result(
+            "desktop_input",
+            r#"{"sent":false,"reason":"could not type typed-secret"}"#,
+        );
+        assert!(result["redacted"].as_bool().unwrap());
+        assert!(!result.to_string().contains("typed-secret"));
+        assert!(result["lengthBytes"].as_u64().unwrap() > 0);
+
+        let malformed =
+            redact_tool_arguments_text("glass.browser.type", r#"{"text":"typed-secret""#);
+        assert!(!malformed.contains("typed-secret"));
+        assert!(malformed.contains("lengthBytes"));
+
+        let once = redact_tool_result_text("desktop_input", "could not type typed-secret");
+        assert_eq!(redact_tool_result_text("desktop_input", &once), once);
+
+        for (tool, kind) in [
+            ("glass.browser.snapshot", "surfaceToolResult"),
+            ("glass.browser.click", "surfaceToolResult"),
+            ("glass.desktop.observe", "surfaceToolResult"),
+            ("desktop_observe", "surfaceToolResult"),
+        ] {
+            let result = redact_tool_result(tool, "page text with typed-secret");
+            assert_eq!(result["kind"], kind, "{tool}: {result}");
+            assert!(!result.to_string().contains("typed-secret"));
+        }
+
+        let ordinary = redact_tool_result_text("bash", "printf hello");
+        assert_eq!(ordinary, "printf hello");
+    }
+
+    #[test]
+    fn input_tool_names_cover_marble_core_and_internal_spellings() {
+        for tool in [
+            "glass.desktop.input",
+            "desktop_input",
+            "glass.desktop.act",
+            "desktop_clipboard",
+            "glass.browser.type",
+            "browser_fill_form",
+            "browser_select_option",
+            "glass.browser.press_key",
+            "browser_clipboard",
+            "glass.browser.logins",
+            "type",
+            "fillForm",
+            "select",
+            "key-down",
+            "batch",
+            "workflow",
+            "evaluate",
+            "cookies",
+        ] {
+            assert!(is_sensitive_input_tool(tool), "{tool}");
+        }
+        for tool in ["glass.browser.click", "desktop_observe", "bash"] {
+            assert!(!is_sensitive_input_tool(tool), "{tool}");
+        }
+    }
+
+    #[test]
+    fn nested_batch_and_workflow_inputs_never_echo_values_or_evaluated_source() {
+        let batch = redact_tool_arguments(
+            "batch",
+            &serde_json::json!({"steps":[
+                {"action":"type","text":"batch-secret"},
+                {"action":"evaluate","expression":"document.querySelector('#password').value"}
+            ]}),
+        );
+        let encoded = batch.to_string();
+        assert!(!encoded.contains("batch-secret"), "{encoded}");
+        assert!(!encoded.contains("querySelector"), "{encoded}");
+        assert!(batch["steps"][0]["text"]["redacted"].as_bool().unwrap());
+        assert_eq!(batch["steps"][1]["expression"]["kind"], "expression");
+
+        let workflow = redact_tool_arguments(
+            "workflow",
+            &serde_json::json!({
+                "workflow":{"steps":[{"action":"type","text":"workflow-secret"}]},
+                "inputs":{"email":"person@example.com","otp":"123456"}
+            }),
+        );
+        let encoded = workflow.to_string();
+        assert!(!encoded.contains("workflow-secret"), "{encoded}");
+        assert!(!encoded.contains("person@example.com"), "{encoded}");
+        assert!(workflow["inputs"]["redacted"].as_bool().unwrap());
+
+        let evaluate = redact_tool_arguments(
+            "glass.browser.evaluate",
+            &serde_json::json!({"expression":"document.querySelector('#password').value"}),
+        );
+        assert!(!evaluate.to_string().contains("querySelector"));
+        assert_eq!(evaluate["expression"]["kind"], "expression");
     }
 }

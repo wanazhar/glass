@@ -71,7 +71,9 @@ struct SettingsView: View {
                 link(.marbles)
                 link(.autonomy)
                 link(.connectors)
-                link(.signIns)
+                if store.signInRoutesAvailable == true {
+                    link(.signIns)
+                }
             }
             .marbleRowBackground()
             Section {
@@ -117,6 +119,7 @@ struct SettingsView: View {
         }
         .navigationTitle("Settings")
         .navigationDestination(for: MarbleSettingsRoute.self) { $0.destination }
+        .task { await store.probeSignInRoutes() }
         .alert("Pause the host?", isPresented: $confirmStop) {
             Button("Cancel", role: .cancel) {}
             Button("Stop everything", role: .destructive) {

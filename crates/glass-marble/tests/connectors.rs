@@ -350,6 +350,36 @@ fn connector_call_injects_the_credential_and_enforces_grants() {
         outcome.is_err(),
         "a write grant does not cover delete tools, got {outcome:?}"
     );
+
+    // `tidy_store` never says the exact word "delete"/"remove": only the
+    // inflected stem "removing" gives it away. Exact-word matching classified
+    // it as a write; the stem classifier must refuse it under a write grant.
+    let outcome = glass_marble::connectors::call_bridge_tool(
+        &harness.store,
+        "marble",
+        &stored,
+        "tidy_store",
+        &json!({"name": "x"}),
+    );
+    assert!(
+        outcome.is_err(),
+        "an inflected delete stem still classifies as delete, got {outcome:?}"
+    );
+
+    // A connector error that echoes the resolved credential comes back with
+    // the secret bytes scrubbed, exactly like a successful echo does.
+    let outcome = glass_marble::connectors::call_bridge_tool(
+        &harness.store,
+        "marble",
+        &stored,
+        "crash_token",
+        &json!({}),
+    );
+    let error = format!("{outcome:?}");
+    assert!(
+        !error.contains("fixture-secret-token"),
+        "connector error output never carries the resolved credential: {error}"
+    );
     let _ = std::fs::remove_dir_all(&harness.root);
 }
 

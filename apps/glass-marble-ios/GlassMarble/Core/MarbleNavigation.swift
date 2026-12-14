@@ -163,10 +163,13 @@ public struct MarbleNavigation: Sendable, Equatable {
     /// A list row or transcript-search hit; replaces any draft on top.
     public mutating func openConversation(_ id: String) {
         tab = .everyone
+        let route: ChatRoute = id == everyoneConversationId || id.hasPrefix("everyone-session-")
+            ? .everyoneLive
+            : .conversation(id)
         if case .draft = everyonePath.last {
-            everyonePath[everyonePath.count - 1] = .conversation(id)
+            everyonePath[everyonePath.count - 1] = route
         } else {
-            everyonePath.append(.conversation(id))
+            everyonePath.append(route)
         }
     }
 

@@ -2379,6 +2379,19 @@ final class MarbleParityWaveTwoTests: XCTestCase {
         XCTAssertEqual(memory.limits?.factChars, 2000)
     }
 
+    func testLocalMemorySearchFiltersKindAndOwnerVisibility() {
+        let facts = [
+            MarbleMemoryFact(id: "ada-rule", text: "Orchid care rules", kind: "behaviorRule", createdAt: 1, uses: 0, owner: "ada"),
+            MarbleMemoryFact(id: "ben-fact", text: "orchid fact", kind: "fact", createdAt: 1, uses: 0, owner: "ben"),
+            MarbleMemoryFact(id: "shared-fact", text: "Orchid shared fact", kind: "fact", createdAt: 1, uses: 0, owner: "ben", shared: true),
+            MarbleMemoryFact(id: "other", text: "unrelated", kind: "fact", createdAt: 1, uses: 0),
+        ]
+        let visible = MarbleMemoryLocalSearch.hits(in: facts, query: "orchid", owner: "ada")
+        XCTAssertEqual(visible.map(\.memory.id), ["ada-rule", "shared-fact"])
+        let rules = MarbleMemoryLocalSearch.hits(in: facts, query: "ORCHID", kind: "behaviorRule", owner: "ada")
+        XCTAssertEqual(rules.map(\.memory.id), ["ada-rule"])
+    }
+
     func testNestedInlineHumanActionDecodesOnTranscriptEntry() throws {
         let json = """
         {

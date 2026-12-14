@@ -5649,8 +5649,13 @@ impl MarbleServer {
                 .collect();
         let store = self.store.clone();
         let document = normalized_memory_document(&state);
-        drop(state);
+        // The sweep runs inside the state lock on purpose: a concurrent save
+        // that lands between the snapshot and the sweep would otherwise have
+        // its newborn files reclaimed as "orphans" while its record lives on.
+        // The sweep is a bounded readdir plus rare removals, cheap next to the
+        // document write the mutation already performs under the same lock.
         crate::skills::sweep_orphaned_files(store.as_deref(), &live);
+        drop(state);
         self.save_state();
         self.events
             .publish("", "", "memory", json!({"action":action,"id":id}));

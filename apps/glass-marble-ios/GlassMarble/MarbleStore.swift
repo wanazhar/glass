@@ -784,6 +784,9 @@ final class MarbleStore: ObservableObject {
                 invalidateEveryoneHistory()
             }
             if state != snapshot { state = snapshot }
+            if !boardTaskRoutesAvailable {
+                boardTasks = snapshot.tasks.sorted { $0.sortDate > $1.sortDate }
+            }
             scanNeedsYouNotifications()
             let finished = Set(snapshot.tasks.filter { !$0.isRunning && $0.status != "queued" }.map(\.id))
             for id in finished where !settledToolTasks.contains(id) && live.values.contains(where: { $0.taskId == id }) {
@@ -864,6 +867,7 @@ final class MarbleStore: ObservableObject {
         boardWorkers = []
         boardLoading = false
         boardError = nil
+        boardTaskRoutesAvailable = true
         boardLoadGeneration &+= 1
         boardEventsReloadTask?.cancel()
         boardEventsReloadTask = nil
@@ -2795,6 +2799,7 @@ final class MarbleStore: ObservableObject {
     @Published private(set) var boardTasks: [MarbleTask] = []
     @Published private(set) var boardWorkers: [MarbleWorker] = []
     @Published private(set) var boardLoading = false
+    @Published private(set) var boardTaskRoutesAvailable = true
     @Published var boardError: String?
     private var boardEventsReloadTask: Task<Void, Never>?
     private var signInEventsReloadTask: Task<Void, Never>?
@@ -2850,12 +2855,24 @@ final class MarbleStore: ObservableObject {
             workersError = error
         }
         guard generation == boardLoadGeneration else { return }
-        if let fetchedTasks { boardTasks = fetchedTasks }
-        if let fetchedWorkers { boardWorkers = fetchedWorkers }
-        if let tasksError {
+        let tasksUnsupported = tasksError as? MarbleClientError == .notFound
+        let workersUnsupported = workersError as? MarbleClientError == .notFound
+        if let fetchedTasks {
+            boardTasks = fetchedTasks
+            boardTaskRoutesAvailable = true
+        } else if tasksUnsupported {
+            boardTasks = state.tasks.sorted { $0.sortDate > $1.sortDate }
+            boardTaskRoutesAvailable = false
+        }
+        if let fetchedWorkers {
+            boardWorkers = fetchedWorkers
+        } else if workersUnsupported {
+            boardWorkers = []
+        }
+        if let tasksError, !tasksUnsupported {
             boardError = MarbleErrorPresenter.message(for: tasksError)
                 ?? "Couldn’t load tasks. Try again."
-        } else if let workersError {
+        } else if let workersError, !workersUnsupported {
             boardError = MarbleErrorPresenter.message(for: workersError)
                 ?? "Couldn’t load workers. Try again."
         } else {
@@ -2887,6 +2904,10 @@ final class MarbleStore: ObservableObject {
             boardError = "Connect to your host before creating a task."
             return nil
         }
+        guard boardTaskRoutesAvailable else {
+            boardError = "This host cannot create board tasks yet."
+            return nil
+        }
         do {
             let task = try await client.createTask(
                 marbleId: marbleId,
@@ -2910,7 +2931,9 @@ final class MarbleStore: ObservableObject {
     func cancelBoardTask(_ task: MarbleTask) async -> Bool {
         guard let client else { return false }
         do {
-            replaceBoardTask(try await client.cancelBoardTask(id: task.id))
+            if let updated = try await client.cancelBoardTask(id: task.id) {
+                replaceBoardTask(updated)
+            }
             boardError = nil
             await refresh()
             return true

@@ -676,8 +676,6 @@ pub struct Routine {
     #[serde(default)]
     pub delivery: RoutineDelivery,
     #[serde(default)]
-    pub triggers: Vec<String>,
-    #[serde(default)]
     pub created_at: u64,
     #[serde(default)]
     pub updated_at: u64,
@@ -780,7 +778,6 @@ pub struct RoutinePatch {
     pub enabled: Option<bool>,
     pub catch_up: Option<bool>,
     pub delivery: Option<RoutineDelivery>,
-    pub triggers: Option<Vec<String>>,
 }
 
 /// Durable routine document.
@@ -818,12 +815,12 @@ impl RoutineState {
             conversation_id,
             RoutineDelivery::default(),
             true,
-            Vec::new(),
         )
     }
 
     /// Save one routine. The schedule is validated here so a broken spec never
-    /// reaches the scheduler.
+    /// reaches the scheduler. Event triggers are a later-wave surface and are
+    /// deliberately not part of this document yet.
     #[allow(clippy::too_many_arguments)]
     pub fn add_schedule(
         &mut self,
@@ -834,7 +831,6 @@ impl RoutineState {
         conversation_id: Option<String>,
         delivery: RoutineDelivery,
         catch_up: bool,
-        triggers: Vec<String>,
     ) -> Result<Routine, String> {
         let prompt = prompt.trim();
         if prompt.is_empty() {
@@ -871,7 +867,6 @@ impl RoutineState {
             enabled: true,
             catch_up,
             delivery,
-            triggers,
             created_at: now,
             updated_at: now,
             last_run_at: 0,
@@ -936,9 +931,6 @@ impl RoutineState {
         }
         if let Some(delivery) = patch.delivery {
             routine.delivery = delivery;
-        }
-        if let Some(triggers) = patch.triggers {
-            routine.triggers = triggers;
         }
         if let Some(enabled) = patch.enabled {
             routine.enabled = enabled;
@@ -1501,7 +1493,6 @@ mod tests {
                 None,
                 RoutineDelivery::default(),
                 true,
-                Vec::new(),
             )
             .unwrap();
         assert_eq!(routine.next_run_at, now + 1000);
@@ -1523,7 +1514,6 @@ mod tests {
                 None,
                 RoutineDelivery::default(),
                 true,
-                Vec::new(),
             )
             .unwrap();
         assert!(expired.due(now + 3000).is_empty());
@@ -1660,6 +1650,5 @@ mod tests {
         assert_eq!(routines.routines[0].marble_id, "marble");
         assert_eq!(routines.routines[0].schedule, interval(3600));
         assert_eq!(routines.routines[0].delivery.mode, DeliveryMode::Always);
-        assert!(routines.routines[0].triggers.is_empty());
     }
 }

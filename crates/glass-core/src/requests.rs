@@ -526,30 +526,7 @@ fn append(path: &Path, value: &serde_json::Value) -> Result<(), String> {
     const LOG_BACKUPS: usize = 2;
     let _write = diagnostic_write_lock();
     scrub_journal_once(path);
-    if path
-        .metadata()
-        .map(|metadata| metadata.is_file() && metadata.len() >= MAX_LOG_BYTES)
-        .unwrap_or(false)
-    {
-        for index in (1..=LOG_BACKUPS).rev() {
-            let from = if index == 1 {
-                path.to_path_buf()
-            } else {
-                PathBuf::from(format!("{}.{}", path.display(), index - 1))
-            };
-            let to = PathBuf::from(format!("{}.{}", path.display(), index));
-            if index == LOG_BACKUPS {
-                let _ = std::fs::remove_file(&to);
-                glass_redaction::clear_jsonl_journal_scrubbed(&to);
-            }
-            if from.is_file() && std::fs::rename(&from, &to).is_ok() {
-                // The bytes were already scrubbed before rotation; carry the
-                // cheap cleanliness proof under their rotated name so a lane
-                // start does not rewrite every backup again.
-                let _ = glass_redaction::mark_jsonl_journal_scrubbed(&to);
-            }
-        }
-    }
+    let _ = glass_redaction::rotate_jsonl_journal_file(path, 1, MAX_LOG_BYTES, LOG_BACKUPS);
     let mut options = std::fs::OpenOptions::new();
     options.append(true).create(true);
     #[cfg(unix)]

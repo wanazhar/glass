@@ -2620,16 +2620,19 @@ final class MarbleStore: ObservableObject {
     @Published private(set) var signInRoutesAvailable: Bool?
     @Published var signInHandoffsError: String?
     private var signInLoadGeneration = 0
-    private var signInRouteProbeRunning = false
+    private var signInRouteProbeGeneration: UInt64?
 
     /// Settings advertises this surface only after lightweight probes confirm
     /// both contract routes. A missing route means a pre-contract host; other
     /// network failures leave the capability unknown until a later refresh retries.
     func probeSignInRoutes() async {
-        guard let client, signInRoutesAvailable == nil, !signInRouteProbeRunning else { return }
         let generation = hostGeneration.current
-        signInRouteProbeRunning = true
-        defer { signInRouteProbeRunning = false }
+        guard let client, signInRoutesAvailable == nil,
+              signInRouteProbeGeneration != generation else { return }
+        signInRouteProbeGeneration = generation
+        defer {
+            if signInRouteProbeGeneration == generation { signInRouteProbeGeneration = nil }
+        }
         do {
             async let profilesResponse = client.browserProfiles()
             async let handoffsResponse = client.signInHandoffs(status: "active")
@@ -4324,6 +4327,14 @@ final class MarbleStore: ObservableObject {
             chatsRevision = -1
             everyoneHistoryRevision = -1
             marbleHistoryRevisions = [:]
+            // A restart can be an upgrade at the same address. Probe route
+            // support again instead of keeping a 404 from the old process.
+            signInRoutesAvailable = nil
+            signInLoadGeneration &+= 1
+            signInHandoffsLoading = false
+            boardTaskRoutesAvailable = true
+            boardLoadGeneration &+= 1
+            boardLoading = false
             saveCursor()
         }
         if let pid = health.pid, hostPID != pid {

@@ -774,6 +774,18 @@ impl PrismPool {
                 shared_with: Vec::new(),
                 learned_from: None,
                 files: Vec::new(),
+                cli: arguments
+                    .get("cli")
+                    .and_then(Value::as_array)
+                    .map(|values| {
+                        values
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .filter(|name| crate::control::valid_cli_tool_name(name))
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
                 built_in: false,
             };
             // Validation before mutation: every file in the batch is checked
@@ -857,7 +869,8 @@ impl PrismPool {
         let Some(store) = self.store.as_deref() else {
             return ToolOutcome::error("skill file storage is unavailable");
         };
-        let cli = self.lock_state().control.cli_tools.clone();
+        let allowance = self.lock_state().control.cli_tools.clone();
+        let cli = crate::skills::effective_skill_cli(&allowance, &skill.cli);
         crate::skills::run_skill(store, &skill, root, input, &cli)
     }
 

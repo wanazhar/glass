@@ -8350,6 +8350,7 @@ fn review_shared_skill_edit_rejects_private_memory_without_mutating_it() {
         source_entry_id: None,
         learned_from: None,
         files: Vec::new(),
+        cli: Vec::new(),
         built_in: false,
     };
     state.memory.skills.push(skill.clone());
@@ -8390,6 +8391,7 @@ fn a_restored_skill_keeps_the_files_it_was_deleted_with() {
         source_entry_id: None,
         learned_from: None,
         files: Vec::new(),
+        cli: Vec::new(),
         built_in: false,
     });
     // The durable file exists before the delete, exactly as a save left it.
@@ -8460,6 +8462,7 @@ fn review_skill_sharing_drops_recipients_who_left_the_roster() {
         source_entry_id: None,
         learned_from: None,
         files: Vec::new(),
+        cli: Vec::new(),
         built_in: false,
     });
     let server = server_with(

@@ -345,6 +345,19 @@ fn core_binary() -> PathBuf {
 /// Execute a skill's entrypoint inside a fresh strict Core sandbox. The input
 /// is passed as argv[1] and `MARBLE_SKILL_INPUT`; neither is interpreted by a
 /// shell. The temporary materialization is removed before this returns.
+/// The CLIs one skill run may actually see: the operator's allowance is the
+/// ceiling, the skill's own declaration the request. A skill that never
+/// declared `gh` has no business in its credential directory — however the
+/// run was authored — and an operator who never allowed `gh` overrules a
+/// declaration all the same.
+pub fn effective_skill_cli(allowance: &[String], declared: &[String]) -> Vec<String> {
+    allowance
+        .iter()
+        .filter(|name| declared.iter().any(|item| item == *name))
+        .cloned()
+        .collect()
+}
+
 pub fn run_skill(
     store: &StateStore,
     skill: &Skill,
@@ -536,6 +549,7 @@ pub fn ensure_builtin_skills(
             shared_with: Vec::new(),
             learned_from: None,
             files: Vec::new(),
+            cli: vec!["gh".into()],
             built_in: true,
         });
         changed = true;
@@ -607,6 +621,7 @@ mod tests {
             shared_with: Vec::new(),
             learned_from: None,
             files: Vec::new(),
+            cli: Vec::new(),
             built_in: false,
         }
     }
@@ -787,6 +802,26 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn effective_skill_cli_is_the_intersection_of_allowance_and_declaration() {
+        let allowance = vec!["gh".to_string(), "devin".to_string()];
+        // A skill declaring nothing sees nothing, however much the operator allows.
+        assert!(super::effective_skill_cli(&allowance, &[]).is_empty());
+        // A declared and allowed CLI passes; an undeclared one does not.
+        let declared = vec!["gh".to_string(), "codex".to_string()];
+        assert_eq!(
+            super::effective_skill_cli(&allowance, &declared),
+            vec!["gh".to_string()],
+            "codex is declared but not operator-allowed, gh is both"
+        );
+        // Operator-allowed but undeclared stays out of reach.
+        let declared = vec!["devin".to_string()];
+        assert_eq!(
+            super::effective_skill_cli(&allowance, &declared),
+            vec!["devin".to_string()]
+        );
     }
 
     #[test]

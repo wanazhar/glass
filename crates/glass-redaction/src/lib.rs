@@ -821,6 +821,31 @@ mod tests {
     }
 
     #[test]
+    fn numeric_token_measurements_survive_while_token_values_are_redacted() {
+        let redacted = redact_value(&serde_json::json!({
+            "estimated_tokens": 1234,
+            "estimated_token_delta": -12,
+            "maxTokens": 4096,
+            "usage": {
+                "input_tokens": 100,
+                "output_tokens": 23,
+                "access_token": "access-secret"
+            },
+            "tokenCount": 1123,
+            "token_limit": 8192
+        }));
+        assert_eq!(redacted["estimated_tokens"], 1234);
+        assert_eq!(redacted["estimated_token_delta"], -12);
+        assert_eq!(redacted["maxTokens"], 4096);
+        assert_eq!(redacted["usage"]["input_tokens"], 100);
+        assert_eq!(redacted["usage"]["output_tokens"], 23);
+        assert_eq!(redacted["tokenCount"], 1123);
+        assert_eq!(redacted["token_limit"], 8192);
+        assert_eq!(redacted["usage"]["access_token"], "[redacted]");
+        assert!(!redacted.to_string().contains("access-secret"));
+    }
+
+    #[test]
     fn desktop_input_arguments_keep_shape_without_text_or_key_identities() {
         let arguments = serde_json::json!({
             "sessionId": "session-1",

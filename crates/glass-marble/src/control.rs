@@ -2250,10 +2250,20 @@ pub struct ControlState {
     /// sanctioned: each keeps exactly its own credential variables and
     /// configuration directories inside skill sandboxes and marble engines.
     /// Empty — the default — means a confined command sees no host
-    /// credentials at all. Owner-managed; applies to new skill runs
-    /// immediately and to marble engines at their next start.
+    /// credentials at all. Only meaningful while `confinement` is on.
+    /// Owner-managed; applies to new skill runs immediately and to marble
+    /// engines at their next start.
     #[serde(default)]
     pub cli_tools: Vec<String>,
+    /// Whether marble engines run confined (strict sandbox, scrubbed
+    /// environment, workspace-edit permission profile). Off — the default —
+    /// means Marble shares the machine the way the owner's terminal does:
+    /// the host user, the real HOME, the normal environment, and the
+    /// owner's own CLI logins. The approval gate is the guardrail either
+    /// way; confinement is the owner's opt-in second boundary, applied to
+    /// engines at their next start.
+    #[serde(default)]
+    pub confinement: bool,
     /// Path components refused regardless of profile, grant, or approval.
     #[serde(default = "default_denied_paths")]
     pub denied_paths: Vec<String>,
@@ -2293,6 +2303,7 @@ impl Default for ControlState {
             paused: false,
             grants: Vec::new(),
             cli_tools: Vec::new(),
+            confinement: false,
             denied_paths: default_denied_paths(),
             ledger: Vec::new(),
             queue: Vec::new(),

@@ -6678,6 +6678,7 @@ impl MarbleServer {
         json!({
             "autonomy": autonomy,
             "browserRestricted": state.control.browser_restricted,
+            "confinement": state.control.confinement,
         })
     }
 
@@ -6702,6 +6703,21 @@ impl MarbleServer {
             }
             if let Some(restricted) = parsed.get("browserRestricted").and_then(Value::as_bool) {
                 state.control.browser_restricted = restricted;
+            }
+            if let Some(confinement) = parsed.get("confinement").and_then(Value::as_bool) {
+                state.control.confinement = confinement;
+                state.control.note(
+                    "",
+                    "",
+                    "",
+                    "",
+                    "allowed",
+                    if confinement {
+                        "confinement enabled: engines start strict, scrubbed, and workspace-confined"
+                    } else {
+                        "confinement disabled: engines share the host like the owner's terminal"
+                    },
+                );
             }
             state.bump();
         }

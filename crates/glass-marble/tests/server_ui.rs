@@ -6493,6 +6493,28 @@ fn everyone_handoff_reply_emits_the_visible_delegate_entry_once() {
         .unwrap();
     assert_eq!(parent.kind, "handoff");
     assert_eq!(parent.handoff.as_ref().unwrap().status, "asked");
+    // The completion event can be observed while the lane still holds the
+    // product-state lock for its final settlement write. Read APIs use the
+    // last snapshot during that bounded write, so wait until the thread is
+    // visible through the shared document before asking the server for it.
+    let registration_deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if fixture
+            .state
+            .lock()
+            .unwrap()
+            .threads
+            .iter()
+            .any(|candidate| candidate.id == thread.id)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < registration_deadline,
+            "handoff thread was not registered in product state"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let (status, body) = fixture
         .server
         .handle("GET", &format!("/api/threads/{}", thread.id), "");

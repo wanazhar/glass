@@ -126,6 +126,10 @@ enum Commands {
 }
 
 fn main() {
+    // Before anything spawns: the install-time PATH bake must not pin the
+    // host to whatever existed when the unit was written. The refresh only
+    // ever adds directories, so interactive shells lose nothing either.
+    service::refresh_process_path();
     init_tracing();
     if let Err(error) = run() {
         eprintln!("glass-marble: {error}");
@@ -383,6 +387,28 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     // One instance per data directory: two servers would each write the whole
     // document from their own memory and silently overwrite each other's turns.
     let lock = DataDirLock::acquire(data_dir)?;
+    // An upgrade replaces the binary but not the unit the old binary wrote.
+    // When this invocation is the service configuration, rewrite a stale unit
+    // so the next restart starts with the current render — including the PATH
+    // the current binary composes — instead of the install-time bake.
+    {
+        let binary = std::env::current_exe().unwrap_or_else(|_| core_binary(cli));
+        let spec = service::ServiceSpec {
+            binary,
+            cwd: cwd.to_path_buf(),
+            data_dir: data_dir.to_path_buf(),
+            host: host.to_string(),
+            port,
+            profile: profile.as_str().to_string(),
+            token_file: token_file.clone(),
+            tls_cert: tls_cert.clone(),
+            tls_key: tls_key.clone(),
+            log_file: service::default_log_file(data_dir),
+        };
+        if let Some(note) = service::refresh_installation(service::current_platform(), &spec) {
+            tracing::info!(%note);
+        }
+    }
     glass_marble::diagnostics::configure(data_dir);
     glass_marble::diagnostics::log(
         "host_start",

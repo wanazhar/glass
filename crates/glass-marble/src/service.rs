@@ -363,6 +363,79 @@ pub fn default_log_file(data_dir: &Path) -> PathBuf {
     data_dir.join("marble.log")
 }
 
+/// Bring the running process's PATH up to what the service render would
+/// install, so upgraded or newly installed agent CLIs are reachable without
+/// waiting for the unit file to be rewritten and the service restarted. The
+/// merge only ever adds directories, so nothing the operator or the unit
+/// already provided is lost.
+pub fn refresh_process_path() {
+    let refreshed = service_path();
+    let current = std::env::var("PATH").unwrap_or_default();
+    if refreshed == current {
+        return;
+    }
+    // Safety: this runs at host startup before the server accepts work, in the
+    // same window the rest of the process environment is configured. No other
+    // thread reads PATH concurrently here.
+    unsafe {
+        std::env::set_var("PATH", refreshed);
+    }
+}
+
+/// Rewrite the installed unit when this invocation is the service
+/// configuration but the file on disk is stale — the upgrade path for hosts
+/// whose unit was written by an older binary. The gate is the rendered command
+/// line: an interactive run with different arguments must never overwrite the
+/// service definition, while the service restarting into a new binary renders
+/// the same command line and only ever updates the baked PATH and cosmetics.
+/// Returns what happened, for the startup log.
+pub fn refresh_installation(platform: ServicePlatform, spec: &ServiceSpec) -> Option<&'static str> {
+    let path = target_path(platform).ok()?;
+    refresh_installation_at(platform, spec, &path, true)
+}
+
+/// The testable core of [`refresh_installation`]: `reload` controls whether a
+/// systemd daemon-reload is attempted, which tests leave off.
+fn refresh_installation_at(
+    platform: ServicePlatform,
+    spec: &ServiceSpec,
+    path: &Path,
+    reload: bool,
+) -> Option<&'static str> {
+    let existing = std::fs::read_to_string(path).ok()?;
+    let rendered = render(platform, spec);
+    if existing == rendered {
+        return None;
+    }
+    let same_invocation = match platform {
+        ServicePlatform::Systemd => {
+            existing.contains(&format!("ExecStart={}", spec.command_line()))
+        }
+        ServicePlatform::Launchd => {
+            existing.contains(&spec.binary.display().to_string())
+                && spec
+                    .arguments()
+                    .iter()
+                    .all(|argument| existing.contains(argument.as_str()))
+        }
+    };
+    if !same_invocation {
+        return None;
+    }
+    std::fs::write(path, rendered).ok()?;
+    // systemd caches unit files; the reload is best-effort because the next
+    // restart rereads the file regardless. launchd rereads at every load.
+    if reload && matches!(platform, ServicePlatform::Systemd) {
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "daemon-reload"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    Some("rewrote the installed service definition with the current render")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -411,6 +484,52 @@ mod tests {
         assert!(entries.contains(&PathBuf::from("/usr/local/bin")));
         let unique: std::collections::BTreeSet<_> = entries.iter().collect();
         assert_eq!(unique.len(), entries.len(), "no duplicate entries");
+    }
+
+    #[test]
+    fn a_stale_unit_is_rewritten_only_for_the_same_invocation() {
+        let root =
+            std::env::temp_dir().join(format!("glass-marble-service-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let unit = root.join("dev.glass.marble.service");
+        let service = spec();
+        let fresh = render(ServicePlatform::Systemd, &service);
+
+        // A unit written by an older binary: same command line, different PATH.
+        let stale = fresh.replacen(
+            "Environment=PATH=",
+            "Environment=PATH=/usr/bin:/bin # stale marker removed by mismatch:",
+            1,
+        );
+        assert_ne!(stale, fresh, "the stale render really differs");
+        std::fs::write(&unit, &stale).unwrap();
+        assert_eq!(
+            refresh_installation_at(ServicePlatform::Systemd, &service, &unit, false),
+            Some("rewrote the installed service definition with the current render")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&unit).unwrap(),
+            fresh,
+            "the unit now matches the current render"
+        );
+
+        // A fresh unit is left alone.
+        assert_eq!(
+            refresh_installation_at(ServicePlatform::Systemd, &service, &unit, false),
+            None
+        );
+
+        // A different invocation — an interactive run on another port — must
+        // never overwrite the service definition.
+        let mut other = spec();
+        other.port = 9999;
+        std::fs::write(&unit, &stale).unwrap();
+        assert_eq!(
+            refresh_installation_at(ServicePlatform::Systemd, &other, &unit, false),
+            None
+        );
+        assert_eq!(std::fs::read_to_string(&unit).unwrap(), stale);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

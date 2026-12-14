@@ -53,6 +53,11 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
+        "name": "publish_note",
+        "description": "Publish a note to the shared feed",
+        "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}},
+    },
+    {
         "name": "whoami",
         "description": "Read which credential the server received",
         "inputSchema": {"type": "object", "properties": {}},
@@ -121,6 +126,8 @@ def main():
                 out = reply(identifier, text_result("note deleted"))
             elif name == "tidy_store":
                 out = reply(identifier, text_result("store tidied"))
+            elif name == "publish_note":
+                out = reply(identifier, text_result("note published"))
             elif name == "crash_token":
                 out = error(
                     identifier,

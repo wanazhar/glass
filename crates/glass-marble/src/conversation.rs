@@ -4856,32 +4856,40 @@ fn privacy_safe_desktop_approval_detail(
     ) {
         return detail.to_owned();
     }
-    let mut conflicting_apps = false;
+    let mut ambiguous_apps = false;
     let explicit_app = arguments["app"]
         .as_str()
         .filter(|app| !app.trim().is_empty())
         .map(str::to_owned)
         .or_else(|| {
             let mut first = None;
-            for app in ["steps", "actions"]
+            let mut missing_explicit_app = false;
+            for step in ["steps", "actions"]
                 .into_iter()
                 .flat_map(|key| arguments[key].as_array().into_iter())
                 .flatten()
-                .filter_map(|step| step["app"].as_str())
-                .filter(|app| !app.trim().is_empty())
             {
+                let Some(app) = step["app"].as_str().filter(|app| !app.trim().is_empty()) else {
+                    missing_explicit_app = true;
+                    continue;
+                };
                 match &first {
                     None => first = Some(app.to_owned()),
                     Some(existing) if existing == app => {}
                     Some(_) => {
-                        conflicting_apps = true;
+                        ambiguous_apps = true;
                         return None;
                     }
                 }
             }
-            first
+            if missing_explicit_app && first.is_some() {
+                ambiguous_apps = true;
+                None
+            } else {
+                first
+            }
         });
-    let focused_app = if conflicting_apps {
+    let focused_app = if ambiguous_apps {
         None
     } else {
         desktop_app.filter(|app| !app.trim().is_empty())
@@ -5360,6 +5368,22 @@ mod tests {
             super::privacy_safe_desktop_approval_detail(
                 crate::desktop::DESKTOP_INPUT,
                 &split_batch,
+                "send desktop input in Terminal",
+                Some("Terminal"),
+            ),
+            "type text on the computer"
+        );
+
+        let partially_targeted_batch = serde_json::json!({
+            "steps":[
+                {"action":"text","text":"typed secret"},
+                {"action":"key-tap","key":"Enter","app":"Notes"}
+            ]
+        });
+        assert_eq!(
+            super::privacy_safe_desktop_approval_detail(
+                crate::desktop::DESKTOP_INPUT,
+                &partially_targeted_batch,
                 "send desktop input in Terminal",
                 Some("Terminal"),
             ),

@@ -1568,6 +1568,120 @@ fn an_on_result_routine_posts_only_substantive_results() {
 }
 
 #[test]
+fn a_resumed_routine_keeps_quiet_delivery_in_the_marbles_engine() {
+    if !python3_available() {
+        return;
+    }
+    let mut fixture = NamedTurnFixture::new("routine-resume-prism");
+    fixture.install_default_worker();
+    // Ada's private chat belongs to her engine, so resuming its held firing
+    // must go through the prism dispatch rather than a worker lane.
+    let (status, body) = fixture.post("/api/conversations", json!({"marbleId": fixture.marble_id}));
+    assert_eq!(status, 201, "{body}");
+    let conversation = body["conversation"]["id"].as_str().unwrap().to_string();
+    // Ownership forms when a marble is dispatched into its chat; an
+    // established chat has the roster pointing at it.
+    fixture
+        .state
+        .lock()
+        .unwrap()
+        .prism
+        .find_mut(&fixture.marble_id)
+        .unwrap()
+        .conversation_id = conversation.clone();
+
+    let (status, body) = fixture.post(
+        "/api/routines",
+        json!({
+            "marbleId": fixture.marble_id,
+            "conversationId": conversation,
+            "title": "Deploy watch",
+            "prompt": "check the deploy fixture-routine-quiet",
+            "schedule": {"kind":"interval","everySeconds":1800},
+            "delivery": {"mode":"on_result","messageWhenNoResult":false},
+        }),
+    );
+    assert_eq!(status, 202, "{body}");
+    let routine_id = body["routine"]["id"].as_str().unwrap().to_string();
+
+    let (status, _) = fixture.post("/api/control/pause", json!({}));
+    assert_eq!(status, 200);
+    let (status, body) = fixture.post(&format!("/api/routines/{routine_id}/run"), json!({}));
+    assert_eq!(status, 202, "{body}");
+    let (status, _) = fixture.post("/api/control/resume", json!({}));
+    assert_eq!(status, 200);
+
+    let task = fixture.completed("check the deploy fixture-routine-quiet");
+    assert_eq!(
+        task.marble_id, fixture.marble_id,
+        "the firing ran in Ada's engine, not a worker lane"
+    );
+    let state = fixture.state.lock().unwrap();
+    assert_eq!(
+        state
+            .transcript
+            .iter()
+            .filter(|entry| entry.task_id == task.id && entry.kind == "assistant")
+            .count(),
+        0,
+        "the sentinel answer must not reach the chat"
+    );
+    assert_eq!(
+        state
+            .routines
+            .get(&routine_id)
+            .map(|routine| routine.last_status.as_str()),
+        Some("silent"),
+        "the routine ledger settles even though the worker never saw the turn"
+    );
+    assert_eq!(
+        state
+            .routines
+            .get(&routine_id)
+            .map(|routine| routine.last_task_id.as_str()),
+        Some(task.id.as_str()),
+        "the ledger tracks the engine's real task id"
+    );
+    drop(state);
+
+    // The marble engine received the no-result contract, exactly like a worker
+    // lane would have injected it.
+    let sessions = fixture.session_root(&task.conversation_id, &fixture.marble_id.clone());
+    let input_file = sessions.join("fixture-input.json");
+    if !input_file.is_file() {
+        let mut found = Vec::new();
+        for entry in walkdir(&fixture.root) {
+            if entry.ends_with("fixture-input.json") {
+                found.push(entry);
+            }
+        }
+        panic!("no fixture input at {input_file:?}; found: {found:?}");
+    }
+    let input: Value =
+        serde_json::from_str(&std::fs::read_to_string(&input_file).unwrap()).unwrap();
+    let input_text = serde_json::to_string(&input["input"]).unwrap();
+    assert!(
+        input_text.contains("MARBLE_ROUTINE_NO_RESULT"),
+        "the on-result instruction never reached the marble engine: {input_text}"
+    );
+}
+
+fn walkdir(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                out.extend(walkdir(&path));
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+#[test]
 fn resuming_admits_typed_messages_before_held_firings() {
     let (turn_tx, inbox) = TurnInbox::channel();
     let server = server_with_turn_channel(ProductState::default(), turn_tx);

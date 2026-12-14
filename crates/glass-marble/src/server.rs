@@ -6917,12 +6917,23 @@ impl MarbleServer {
         for request in requests {
             let queued_id = request.host_task_id();
             // A held message for a marble's conversation resumes into that
-            // marble's engine, not into the chat engine that cannot see it.
+            // marble's engine, not into the chat engine that cannot see it. A
+            // routine firing keeps its context: quiet delivery rules and the
+            // ledger settlement ride along into the marble's engine.
+            let fire = request.routine_id.clone().map(|routine_id| {
+                let quiet = self
+                    .lock_state()
+                    .routines
+                    .get(&routine_id)
+                    .is_some_and(|routine| routine.delivery.posts_only_results());
+                crate::prism::RoutineFire { routine_id, quiet }
+            });
             if let Some((_, outcome)) = self.dispatch_to_owner(
                 request.conversation_id.as_deref(),
                 &request.text,
                 request.thread_id.as_deref(),
                 request.device_time_zone.as_deref(),
+                fire,
             ) {
                 match outcome {
                     Ok(_) => dispatched += 1,
@@ -7807,6 +7818,7 @@ impl MarbleServer {
         text: &str,
         thread: Option<&str>,
         device_time_zone: Option<&str>,
+        routine: Option<crate::prism::RoutineFire>,
     ) -> Option<(
         PrismMarble,
         Result<crate::prism::PrismDispatch, DispatchRefusal>,
@@ -7817,12 +7829,13 @@ impl MarbleServer {
             state.prism.owner_of(id).cloned()
         }?;
         let prism = self.prism.as_ref()?;
-        let outcome = prism.dispatch_client_in_thread(
+        let outcome = prism.dispatch_routine_in_thread(
             text,
             Some(std::slice::from_ref(&marble.id)),
             thread,
             None,
             device_time_zone,
+            routine,
         );
         Some((marble, outcome))
     }

@@ -1234,6 +1234,16 @@ pub struct PrismPoolParts {
     pub timeout: Duration,
 }
 
+/// A routine firing carried through a dispatch, so a marble-engine turn keeps
+/// the same delivery rules and ledger settlement it would have in the worker.
+#[derive(Debug, Clone)]
+pub(crate) struct RoutineFire {
+    pub routine_id: String,
+    /// `on_result` routines get the no-result instruction and sentinel
+    /// suppression; anything else posts every run.
+    pub quiet: bool,
+}
+
 /// One end of a marble-to-marble ask: the reply text or why there is none.
 
 #[derive(Default)]
@@ -2100,6 +2110,7 @@ impl PrismPool {
                     retry_task_id: retry.map(|task| task.id.as_str()),
                 }),
                 attachments,
+                None,
             ) else {
                 continue;
             };
@@ -2216,7 +2227,7 @@ impl PrismPool {
         text: &str,
         requested: Option<&[String]>,
     ) -> Result<PrismDispatch, DispatchRefusal> {
-        self.dispatch_inner(text, requested, None, None, None, None, None, &[])
+        self.dispatch_inner(text, requested, None, None, None, None, None, &[], None)
     }
 
     pub fn dispatch_in_thread(
@@ -2225,7 +2236,7 @@ impl PrismPool {
         requested: Option<&[String]>,
         thread: Option<&str>,
     ) -> Result<PrismDispatch, DispatchRefusal> {
-        self.dispatch_inner(text, requested, None, thread, None, None, None, &[])
+        self.dispatch_inner(text, requested, None, thread, None, None, None, &[], None)
     }
 
     pub(crate) fn dispatch_client_in_thread(
@@ -2236,6 +2247,22 @@ impl PrismPool {
         client: Option<crate::state::ClientMessage>,
         device_time_zone: Option<&str>,
     ) -> Result<PrismDispatch, DispatchRefusal> {
+        self.dispatch_routine_in_thread(text, requested, thread, client, device_time_zone, None)
+    }
+
+    /// Resume one held turn into its owning marble's engine. Routine turns keep
+    /// their firing context so quiet delivery and ledger settlement apply
+    /// exactly as they would have in the worker lane.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn dispatch_routine_in_thread(
+        self: &Arc<Self>,
+        text: &str,
+        requested: Option<&[String]>,
+        thread: Option<&str>,
+        client: Option<crate::state::ClientMessage>,
+        device_time_zone: Option<&str>,
+        routine: Option<RoutineFire>,
+    ) -> Result<PrismDispatch, DispatchRefusal> {
         self.dispatch_inner(
             text,
             requested,
@@ -2245,6 +2272,7 @@ impl PrismPool {
             device_time_zone,
             None,
             &[],
+            routine,
         )
     }
 
@@ -2268,6 +2296,7 @@ impl PrismPool {
             device_time_zone,
             conversation,
             attachments,
+            None,
         )
     }
 
@@ -2322,6 +2351,14 @@ impl PrismPool {
             {
                 continue;
             }
+            let fire = entry.routine_id.clone().map(|routine_id| {
+                let quiet = self
+                    .lock_state()
+                    .routines
+                    .get(&routine_id)
+                    .is_some_and(|routine| routine.delivery.posts_only_results());
+                RoutineFire { routine_id, quiet }
+            });
             match self.dispatch_inner(
                 &entry.text,
                 Some(std::slice::from_ref(&id)),
@@ -2331,6 +2368,7 @@ impl PrismPool {
                 entry.device_time_zone.as_deref(),
                 entry.conversation_id.as_deref(),
                 &entry.attachments,
+                fire,
             ) {
                 Ok(_) => dispatched += 1,
                 Err(error)
@@ -2373,6 +2411,7 @@ impl PrismPool {
         device_time_zone: Option<&str>,
         conversation: Option<&str>,
         attachments: &[AttachmentRecord],
+        routine: Option<RoutineFire>,
     ) -> Result<PrismDispatch, DispatchRefusal> {
         let targets = {
             let state = self.lock_state();
@@ -2495,6 +2534,7 @@ impl PrismPool {
             let turn_identity = identity.clone();
             let attachments = attachments.to_vec();
             let device_time_zone = device_time_zone.map(str::to_owned);
+            let routine = routine.clone();
             let claim = marble.conversation_id.clone();
             let spawned = std::thread::Builder::new()
                 .name(format!("glass-marble-prism-{marble_id}"))
@@ -2512,6 +2552,7 @@ impl PrismPool {
                         device_time_zone,
                         None,
                         &attachments,
+                        routine,
                     );
                 });
             if let Err(error) = spawned {
@@ -2822,6 +2863,7 @@ impl PrismPool {
         device_time_zone: Option<String>,
         group: Option<GroupTurn<'_>>,
         attachments: &[AttachmentRecord],
+        routine: Option<RoutineFire>,
     ) -> Option<crate::MarbleReply> {
         let ticket = self
             .thread_tickets
@@ -2973,6 +3015,13 @@ impl PrismPool {
             text,
             None,
         );
+        if routine.as_ref().is_some_and(|fire| fire.quiet) {
+            input
+                .context
+                .push(glass_runtime_client::protocol::ContextBlock::Text {
+                    text: crate::routine::no_result_instruction(),
+                });
+        }
         if let Some(group) = &group {
             input.text = format!("{}\n\n{}", group.context, input.text);
         } else if let Some(context) = thread_id
@@ -3107,6 +3156,12 @@ impl PrismPool {
                 if !record.task_ids.iter().any(|id| id == task_id) {
                     record.task_ids.push(task_id.to_string());
                 }
+                if let Some(fire) = &routine {
+                    // The firing's run was counted when admission held it; the
+                    // ledger only learns the engine's real task id now, so the
+                    // settlement below can find this routine again.
+                    state.routines.note_admitted(&fire.routine_id, task_id);
+                }
                 state.upsert_task(TaskRecord {
                     marble_id: marble.id.clone(),
                     id: task_id.to_string(),
@@ -3115,7 +3170,10 @@ impl PrismPool {
                     owner: "prism".into(),
                     prompt: text.to_string(),
                     at: now,
-                    routine_id: String::new(),
+                    routine_id: routine
+                        .as_ref()
+                        .map(|fire| fire.routine_id.clone())
+                        .unwrap_or_default(),
                 });
                 state.bind_thread(task_id, thread_id.as_deref());
                 if group.is_none() && ticket.is_none() {
@@ -3220,6 +3278,13 @@ impl PrismPool {
                 let handed_off = routed
                     .as_ref()
                     .is_some_and(|ticket| ticket.mode == routing::RouteMode::Handoff);
+                // Quiet delivery applies in the marble engine exactly as it
+                // does in the worker: a bare sentinel with no attachments is
+                // the routine saying "nothing worth posting", not a reply.
+                let routine_sentinel = routine.as_ref().is_some_and(|fire| fire.quiet)
+                    && !reply.cancelled
+                    && reply.text.trim() == crate::routine::NO_RESULT_SENTINEL;
+                let suppress_routine_result = routine_sentinel && attachments.is_empty();
                 let (snapshot, removed) = {
                     let mut state = self.lock_state();
                     state.reply_attachments.remove(&reply.task_id);
@@ -3234,7 +3299,10 @@ impl PrismPool {
                     };
                     state.set_task_status(&reply.task_id, status);
                     state.conversation_mut(&reply.conversation_id).updated_at = now;
-                    if (group.is_none() || !reply.cancelled) && !reply.reasoning.trim().is_empty() {
+                    if (group.is_none() || !reply.cancelled)
+                        && !suppress_routine_result
+                        && !reply.reasoning.trim().is_empty()
+                    {
                         state.push_reasoning_in_order(TranscriptEntry {
                             conversation_id: reply.conversation_id.clone(),
                             kind: "reasoning".into(),
@@ -3246,6 +3314,7 @@ impl PrismPool {
                     }
                     if (group.is_none() || !reply.cancelled)
                         && !handed_off
+                        && !suppress_routine_result
                         && (!reply.text.trim().is_empty() || !attachments.is_empty())
                     {
                         state.push_transcript(TranscriptEntry {
@@ -3259,6 +3328,16 @@ impl PrismPool {
                         });
                     }
                     state.prism.note_settled(&marble.id, status, "");
+                    if routine.is_some() {
+                        state.routines.note_settled(
+                            &reply.task_id,
+                            if suppress_routine_result {
+                                "silent"
+                            } else {
+                                status
+                            },
+                        );
+                    }
                     let mut removed = Vec::new();
                     if group
                         .as_ref()
@@ -3315,6 +3394,19 @@ impl PrismPool {
                         "marble": marble.id,
                     }),
                 );
+                if let Some(fire) = &routine {
+                    self.events.publish(
+                        &reply.conversation_id,
+                        &reply.task_id,
+                        "routine.settled",
+                        json!({
+                            "routineId": fire.routine_id,
+                            "taskId": reply.task_id,
+                            "status": if suppress_routine_result { "silent" } else if reply.cancelled { "cancelled" } else { "completed" },
+                            "posted": !suppress_routine_result && !reply.cancelled,
+                        }),
+                    );
+                }
                 if let Some(ticket) = &routed {
                     let routed_result = if reply.cancelled && reply.text.trim().is_empty() {
                         Err("the turn was stopped before any result was captured".to_owned())

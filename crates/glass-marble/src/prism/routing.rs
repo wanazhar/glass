@@ -1421,6 +1421,7 @@ impl PrismPool {
                     ticket.device_time_zone.clone(),
                     None,
                     &[],
+                    None,
                 );
                 pool.thread_tickets
                     .lock()

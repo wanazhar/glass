@@ -4707,6 +4707,7 @@ impl NamedTurnFixture {
         let script = self.script.clone();
         let state = self.state.clone();
         let engine_events = self.events.clone();
+        let prism = Arc::downgrade(&self.pool);
         let factory: LaneFactory = Arc::new(move |_| {
             let mut command = Command::new("python3");
             command
@@ -4719,16 +4720,24 @@ impl NamedTurnFixture {
                 .arg("--pre-tool-text")
                 .arg("Step commentary")
                 .args(&args);
+            // The production lane wiring, not a copy: host tools resolve
+            // against the turn's marble exactly as they do in the real host.
+            let (router, turn_marble) =
+                glass_marble::worker::lane_marble_router(&root, None, prism.clone())?;
             Conversation::spawn_with_router(
                 command,
                 &root,
                 &root.join("default-sessions"),
                 HostPolicy::approving(),
                 ApprovalInbox::default(),
-                ToolRouter::new(&root)?,
+                router,
                 engine_events.clone(),
             )
-            .map(|conversation| conversation.with_product(state.clone()))
+            .map(|conversation| {
+                conversation
+                    .with_product(state.clone())
+                    .with_turn_marble(turn_marble)
+            })
         });
         let events = self.events.clone();
         let pool = spawn_turn_pool(
@@ -8877,6 +8886,71 @@ fn private_small_talk_disables_tools_without_changing_the_conversation() {
             .transcript
             .iter()
             .any(|row| row.task_id == task.id && row.kind == "tool")
+    );
+}
+
+#[test]
+fn a_worker_lane_executes_host_tools_as_the_turns_marble() {
+    if !python3_available() {
+        return;
+    }
+    let mut fixture = NamedTurnFixture::with_args("lane-turn-marble", Vec::new());
+    fixture.install_default_worker_with_args(vec!["--tool".into(), "glass.tools.list".into()]);
+    // The named marble's card holds exactly one workspace tool, so its
+    // host-tool manual can never legitimately contain the default Marble's
+    // write tools. A firing that resolves host tools as the default Marble
+    // would list glass.skill.save and glass.routine.create here.
+    let update = format!("/api/prism/marbles/{}/update", fixture.marble_id);
+    assert_eq!(
+        fixture
+            .post(
+                &update,
+                json!({"card":{"tools":{"native":false,"allowed":["glass.workspace.list"]}}})
+            )
+            .0,
+        200
+    );
+    // A routine owned by the named marble fires through a worker lane: the
+    // lane engine outlives the turn, so the marble identity has to travel
+    // with the turn itself.
+    let prompt = "List the tools you hold";
+    let (status, body) = fixture.post(
+        "/api/routines",
+        json!({
+            "title": "Tool audit",
+            "prompt": prompt,
+            "schedule": {"kind":"interval","everySeconds":1800},
+            "marbleId": fixture.marble_id,
+        }),
+    );
+    assert_eq!(status, 202, "{body}");
+    let routine_id = body["routine"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        fixture
+            .post(&format!("/api/routines/{routine_id}/run"), json!({}))
+            .0,
+        202
+    );
+    fixture.completed(prompt);
+    let outcome: Value = serde_json::from_slice(
+        &std::fs::read(
+            fixture
+                .root
+                .join("default-sessions")
+                .join("fixture-tool-outcome.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(outcome["isError"], json!(false), "{outcome}");
+    let text = outcome["text"].as_str().unwrap();
+    assert!(
+        text.contains("glass.workspace.list"),
+        "the marble's own tool is listed: {text}"
+    );
+    assert!(
+        !text.contains("glass.skill.save") && !text.contains("glass.routine.create"),
+        "the turn ran as the restricted marble, not the default Marble: {text}"
     );
 }
 

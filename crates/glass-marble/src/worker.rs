@@ -32,6 +32,37 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// Build the host-tool router every worker lane shares, plus the cell that
+/// carries the current turn's marble identity. The lane engine outlives any
+/// one turn and serves every marble, so the router cannot trust the lane's
+/// birth identity: it reads the marble from the cell, and the worker sets the
+/// cell as each turn begins. Without that, a named marble's turn would resolve
+/// connectors, grants, and knowledge as the default Marble.
+pub fn lane_marble_router(
+    root: &std::path::Path,
+    desktop: Option<Arc<crate::desktop::DesktopProxy>>,
+    pool: std::sync::Weak<crate::prism::PrismPool>,
+) -> Result<(crate::tools::ToolRouter, Arc<Mutex<String>>), MarbleError> {
+    let turn_marble = Arc::new(Mutex::new("marble".to_string()));
+    let router = crate::tools::ToolRouter::new(root)?
+        .with_desktop(desktop)
+        .with_marble({
+            let root = root.to_path_buf();
+            let turn_marble = turn_marble.clone();
+            move |scope, name, arguments| {
+                let Some(pool) = pool.upgrade() else {
+                    return crate::tools::ToolOutcome::error("the marble pool is gone");
+                };
+                let owner = turn_marble
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone();
+                pool.marble_tool(&owner, &root, scope, name, arguments)
+            }
+        });
+    Ok((router, turn_marble))
+}
+
 /// One message waiting for the durable turn worker.
 #[derive(Debug, Clone)]
 pub struct TurnRequest {
@@ -1061,6 +1092,7 @@ fn run_command(
         conversation.set_read_only_posture(!guard.control.profile.allows_writes());
         agent
     };
+    conversation.set_turn_marble(&agent.id);
     conversation.set_knowledge_owner(&agent.id);
     conversation.set_agent_tools(agent.card.as_ref().map(|card| card.tools.clone()));
     if let Some(card) = agent.card.as_ref() {

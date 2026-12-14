@@ -1421,7 +1421,14 @@ fn metadata(
         }
         cfg.extensions.clear();
         for extension in extensions {
-            let encoded = serde_json::to_string(extension).map_err(|e| e.to_string())?;
+            // Clients pass either a command vector (["python3", …]) or the
+            // encoded spec string itself; re-encoding a string would wrap it
+            // in a second layer of quotes and the launcher would treat a
+            // quoted fragment as the executable.
+            let encoded = match extension.as_str() {
+                Some(spec) => spec.to_string(),
+                None => serde_json::to_string(extension).map_err(|e| e.to_string())?,
+            };
             let parts = crate::ext::host::arguments(&encoded)?;
             if parts.len() > 32 || parts.iter().any(|part| part.len() > 4096) {
                 return Err(
@@ -3185,6 +3192,25 @@ fn completion(
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn session_extensions_accept_vectors_and_encoded_specs_alike() {
+        let cfg = config::Config::default();
+        let vector = serde_json::json!(["python3", "/tmp/bridge.py", "--config", "/tmp/cfg.json"]);
+        let encoded =
+            serde_json::json!(r#"["python3","/tmp/bridge.py","--config","/tmp/cfg.json"]"#);
+        for (label, spec) in [("vector", vector), ("encoded string", encoded)] {
+            let params = serde_json::json!({"cwd": "/tmp", "extensions": [spec]});
+            let (resolved, _, _, _) = metadata(&params, &cfg).expect(label);
+            assert_eq!(resolved.extensions.len(), 1, "{label}");
+            let parts = crate::ext::host::arguments(&resolved.extensions[0]).expect(label);
+            assert_eq!(
+                parts,
+                vec!["python3", "/tmp/bridge.py", "--config", "/tmp/cfg.json"],
+                "{label}: the executable is the program, never a quoted fragment"
+            );
+        }
+    }
 
     struct RuntimeBudgetFake(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 

@@ -966,7 +966,8 @@ fn command_env(command: &Command, name: &str) -> Option<std::ffi::OsString> {
 
 #[cfg(unix)]
 fn core_config_source(command: &Command, workspace: &Path) -> PathBuf {
-    command_env(command, "XDG_CONFIG_HOME")
+    command_env(command, "GLASS_CORE_CONFIG_HOME")
+        .or_else(|| command_env(command, "XDG_CONFIG_HOME"))
         .map(PathBuf::from)
         .or_else(|| command_env(command, "HOME").map(|home| PathBuf::from(home).join(".config")))
         .map_or_else(
@@ -980,6 +981,7 @@ fn scoped_core_config(
     source: &Path,
     session: &Path,
     cli: &[String],
+    confined: bool,
 ) -> std::io::Result<ScopedCoreConfig> {
     let config = match std::fs::read_to_string(source.join("config.toml")) {
         Ok(config) => config,
@@ -1010,30 +1012,46 @@ fn scoped_core_config(
     {
         config["sandbox"] = toml_edit::value("off");
     }
-    if matches!(setting(&config, "sandbox_env").as_deref(), None | Some("")) {
-        config["sandbox_env"] = toml_edit::value("scrub");
-    }
-    if setting(&config, "permission_profile").as_deref() != Some("read-only") {
-        config["permission_profile"] = toml_edit::value("workspace-edit");
-    }
-    #[cfg(target_os = "linux")]
-    {
-        // Marble chats are multi-tenant agent workspaces. Strict confinement
-        // and environment scrubbing are part of the host security boundary,
-        // not a user preference inherited from the operator's Core config.
+    if confined {
+        // Confinement is the owner's opt-in second boundary behind the
+        // approval gate: strict sandbox, scrubbed environment, and no
+        // config-file extensions inside marble chats. It is a security
+        // boundary, so here the owner's Core config cannot widen it.
         config["sandbox"] = toml_edit::value("strict");
         config["sandbox_env"] = toml_edit::value("scrub");
         config["extensions"] = toml_edit::value(toml_edit::Array::new());
+        if setting(&config, "permission_profile").as_deref() != Some("read-only") {
+            config["permission_profile"] = toml_edit::value("workspace-edit");
+        }
+        // Operator-sanctioned CLIs the owner explicitly allowed: each keeps
+        // its own credential variables and configuration directories inside
+        // the confined engine, nothing more. The default empty list means no
+        // host credentials reach the sandbox at all.
+        let mut allowed = toml_edit::Array::new();
+        for name in cli {
+            allowed.push(name.as_str());
+        }
+        config["sandbox_cli"] = toml_edit::value(allowed);
+    } else {
+        // Default posture: Marble shares the machine the way the owner's own
+        // terminal does — the host user, the real HOME, the normal
+        // environment — so gh, devin, codex, claude and git work with their
+        // existing logins. The workspace is the working directory, not a
+        // jail. Keys the owner explicitly set in their Core config always
+        // win; only the gaps are filled with the unconfinement defaults.
+        if matches!(setting(&config, "sandbox").as_deref(), None | Some("")) {
+            config["sandbox"] = toml_edit::value("off");
+        }
+        if matches!(
+            setting(&config, "permission_profile").as_deref(),
+            None | Some("")
+        ) {
+            config["permission_profile"] = toml_edit::value("unrestricted");
+        }
+        if matches!(setting(&config, "sandbox_env").as_deref(), None | Some("")) {
+            config["sandbox_env"] = toml_edit::value("inherit");
+        }
     }
-    // Operator-sanctioned CLIs the owner explicitly allowed: each keeps its
-    // own credential variables and configuration directories inside the
-    // confined engine, nothing more. The default empty list means no host
-    // credentials reach the sandbox at all.
-    let mut allowed = toml_edit::Array::new();
-    for name in cli {
-        allowed.push(name.as_str());
-    }
-    config["sandbox_cli"] = toml_edit::value(allowed);
     let root = ScopedCoreConfig(session.join(format!(".core-config-{}", crate::next_request_id())));
     let destination = root.0.join("glass-core");
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -1839,6 +1857,7 @@ impl Conversation {
             record.retry_task_id.clear();
         }
         let cli_tools = state.control.cli_tools.clone();
+        let confinement = state.control.confinement;
         drop(state);
         let root = store
             .conversation_root(id)
@@ -1875,13 +1894,40 @@ impl Conversation {
             let root = root.clone();
             let cwd = cwd.clone();
             let host_cwd = self.cwd.clone();
+            let product = self.product.clone();
             let source = core_config_source(&factory().map_err(MarbleError::Io)?, &host_cwd);
-            let config = scoped_core_config(&source, &root, &cli_tools).map_err(MarbleError::Io)?;
             std::sync::Arc::new(move || {
+                // The confinement toggle applies to the next engine start, not
+                // just to new chats: the posture is read live and the scoped
+                // config regenerated for every engine that spawns.
+                let confinement = product
+                    .as_ref()
+                    .map(|product| {
+                        product
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .control
+                            .confinement
+                    })
+                    .unwrap_or(confinement);
+                let config = scoped_core_config(&source, &root, &cli_tools, confinement)?;
                 let engine = factory()?;
-                let mut command = sandbox_conversation_runtime(&engine, &root, &cwd, &source);
+                let mut command = if confinement {
+                    std::fs::create_dir_all(root.join(".tmp"))?;
+                    sandbox_conversation_runtime(&engine, &root, &cwd, &source, &cli_tools)
+                } else {
+                    // Unconfined — the default: the engine runs as the host
+                    // user with the real HOME and the normal environment, the
+                    // same as core launched from the owner's terminal. Only
+                    // Core's own config and data roots are scoped per chat,
+                    // through variables nothing else reads.
+                    engine
+                };
                 let ScopedCoreConfig(path) = &config;
-                command.env("XDG_CONFIG_HOME", path);
+                command.env("GLASS_CORE_CONFIG_HOME", path);
+                if !confinement {
+                    command.env("GLASS_CORE_DATA_HOME", root.join(".core-data"));
+                }
                 match std::fs::metadata(source.join("auth.json")) {
                     Ok(_) => connect_core_auth_broker(&engine, &mut command, &host_cwd)?,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1896,13 +1942,27 @@ impl Conversation {
             let factory = factory.clone();
             let root = root.clone();
             let host_cwd = self.cwd.clone();
+            let product = self.product.clone();
             let source = core_config_source(&factory().map_err(MarbleError::Io)?, &host_cwd);
-            let config = scoped_core_config(&source, &root, &cli_tools).map_err(MarbleError::Io)?;
             std::sync::Arc::new(move || {
+                // Same live read as macOS: on Linux the posture travels inside
+                // the scoped config, so regenerating it per engine start is
+                // the whole toggle.
+                let confinement = product
+                    .as_ref()
+                    .map(|product| {
+                        product
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .control
+                            .confinement
+                    })
+                    .unwrap_or(confinement);
+                let config = scoped_core_config(&source, &root, &cli_tools, confinement)?;
                 let mut command = factory()?;
                 let ScopedCoreConfig(path) = &config;
-                command.env("XDG_CONFIG_HOME", path);
-                command.env("XDG_DATA_HOME", root.join(".core-data"));
+                command.env("GLASS_CORE_CONFIG_HOME", path);
+                command.env("GLASS_CORE_DATA_HOME", root.join(".core-data"));
                 command.env("XDG_CACHE_HOME", root.join(".browser-cache"));
                 command.env("GLASS_CACHE_HOME", root.join(".browser-cache"));
                 command.env("GLASS_CONFIG_HOME", root.join(".browser-config"));
@@ -5064,14 +5124,14 @@ mod tests {
         });
         let mut core = Command::new(binary);
         core.arg("runtime")
-            .env("XDG_CONFIG_HOME", &config)
-            .env("XDG_DATA_HOME", dir.join("data"));
+            .env("GLASS_CORE_CONFIG_HOME", &config)
+            .env("GLASS_CORE_DATA_HOME", dir.join("data"));
         let source = core_config_source(&core, &workspace);
-        let scoped = scoped_core_config(&source, &session, &[]).unwrap();
-        let mut command = sandbox_conversation_runtime(&core, &session, &workspace, &source);
+        let scoped = scoped_core_config(&source, &session, &[], true).unwrap();
+        let mut command = sandbox_conversation_runtime(&core, &session, &workspace, &source, &[]);
         command
             .current_dir(&workspace)
-            .env("XDG_CONFIG_HOME", &scoped.0);
+            .env("GLASS_CORE_CONFIG_HOME", &scoped.0);
         let mut client = RuntimeClient::spawn_command(command).unwrap();
         let mut output = None;
         let mut request = |method, params| {

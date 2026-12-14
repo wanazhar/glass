@@ -509,8 +509,8 @@ allowed-host set. A configuration change replaces the stale client; archiving
 or deleting a chat and shutting down the host releases its clients. Calls time
 out after three minutes and results are capped at 60,000 bytes. Browser
 configuration, cache, temporary files, and Python bytecode stay in the chat's
-`.gc-browser` directory; on macOS this keeps sandboxed chat lanes from writing
-browser state into a shared user profile.
+`.gc-browser` directory; with confinement on, this keeps sandboxed chat lanes
+from writing browser state into a shared user profile.
 
 The `marble` and `engineer` roles receive the browser toggle by default;
 Researcher, Designer, and Shopper retain their browser access, while Lead and
@@ -1105,30 +1105,38 @@ Shell tools run on the connected host. On iOS, the app sends messages and
 approval decisions over HTTP and displays tool output. No shell processes run
 on the phone or iPad.
 
-For private chats and Everyone’s scoped sessions on a macOS host, Marble uses
-`sandbox-exec`. Shells can read the current session, the current chat or shared
-group workspace, and designated system and toolchain files, including Homebrew
-and the host user's rustup and Cargo homes. They can write to
-that session and workspace, with a temporary directory inside the session.
-Reads of file contents elsewhere, including other chats and unrelated files
-in the host user’s home directory, are denied. File metadata and outbound
-network access are outside this file-content policy. Saved connections use
-the host credential broker so OAuth rotation stays in the shared Core store.
-Update Glass Core alongside Marble on macOS if you use a saved connection.
+Marble is a single-owner host on the owner's own machine, so by default its
+chats share the machine exactly the way the owner's terminal does: shell tools
+run unsandboxed as the host user, with the real home directory and the normal
+environment. Authenticated CLIs (`gh`, `devin`, `codex`, `claude`, `herdr`,
+`git`, …) work with their own existing logins and state, exactly as when the
+owner runs them. The chat workspace is the default working directory, not a
+jail. Only Core's own configuration and session data are scoped per chat,
+through variables nothing else reads, so concurrent chats never share engine
+state. An owner who explicitly configured Core's sandbox keeps that choice —
+Marble fills gaps, it does not override configuration.
 
-Linux hosts use Glass Core’s configured sandbox policy for shell tools. The
-Marble per-chat macOS profile is specific to the host, regardless of which
-device connects.
+The guardrails sit on actions instead of the machine: spending money, sending
+as the owner, deleting and signing in still ask through the normal approval
+path, secrets are never logged, and the vault's brokered credentials are
+scrubbed out of tool output before the model sees them.
 
-The sandbox scrubs credential-shaped environment variables and jails home
-directory reads, so an authenticated CLI (`gh`, `devin`, `codex`, `herdr`, …)
-cannot reach its own config directory or token by default. Operators opt in per
-CLI rather than opening the sandbox: `POST /api/control/cli-tools` with
-`{"cli":["gh"]}` records the allowance in the control document, and a skill's
-`run` declares the CLI it needs. An allowed CLI keeps exactly its own
-credential — its config directories stay readable and its token variables
-survive the scrub — while every other secret stays scrubbed and every unrelated
-directory stays jailed. Names are lowercase tool names, at most 16 entries.
+Confinement is still available as an opt-in. Settings carries a confinement
+toggle; when it is on, macOS chats run inside `sandbox-exec` and every chat
+gets Core's strict sandbox, a scrubbed environment and workspace-bound writes.
+In that posture an authenticated CLI cannot reach its own config directory or
+token by default, so operators opt in per CLI: `POST /api/control/cli-tools`
+with `{"cliTools":["gh"]}` records the allowance in the control document. An
+allowed CLI keeps exactly its own credential — its config directories stay
+readable and its token variables survive the scrub — while every other secret
+stays scrubbed and every unrelated directory stays jailed. Names are lowercase
+tool names, at most 16 entries. The cli-tools allowance only means anything
+with confinement on; unconfined shells already share the machine.
+
+Linux hosts use Glass Core’s configured sandbox policy for shell tools when
+the owner set one. Saved connections use the host credential broker so OAuth
+rotation stays in the shared Core store. Update Glass Core alongside Marble on
+macOS if you use a saved connection.
 
 Build and run:
 

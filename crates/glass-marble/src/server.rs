@@ -9537,8 +9537,22 @@ fn models_text(models: &Value) -> String {
 
 /// A secret answer, which must never travel over plain HTTP.
 fn carries_secret(head: &RequestHead, body: &str) -> bool {
-    head.method == "POST"
-        && head.path() == "/api/human-input"
+    if head.method != "POST" {
+        return false;
+    }
+    let path = head.path();
+    // Credential writes carry the secret value itself, exactly like a secret
+    // human-input answer: over plaintext HTTP either one is a network leak.
+    let credential_write = path == "/api/credentials"
+        || path
+            .strip_prefix("/api/credentials/")
+            .and_then(|rest| rest.split_once('/'))
+            .is_some_and(|(_, action)| action == "update" || action == "rotate");
+    if credential_write {
+        return serde_json::from_str::<Value>(body)
+            .is_ok_and(|parsed| parsed["secret"].is_string());
+    }
+    path == "/api/human-input"
         && serde_json::from_str::<Value>(body).is_ok_and(|parsed| {
             parsed["secret"].is_string()
                 || parsed["answers"].is_array()
@@ -10125,6 +10139,26 @@ mod tests {
         let answer = RequestHead::new("POST", "/api/human-input");
         assert!(carries_secret(&answer, r#"{"ticket":"t","secret":"s"}"#));
         assert!(!carries_secret(&answer, r#"{"ticket":"t","cancel":true}"#));
+        for credential_path in [
+            "/api/credentials",
+            "/api/credentials/cred-1/update",
+            "/api/credentials/cred-1/rotate",
+        ] {
+            let write = RequestHead::new("POST", credential_path);
+            assert!(
+                carries_secret(&write, r#"{"secret":"s"}"#),
+                "{credential_path} with a secret value is a secret write"
+            );
+            assert!(
+                !carries_secret(&write, r#"{"label":"renamed"}"#),
+                "{credential_path} without a secret value carries none"
+            );
+        }
+        let read_only = RequestHead::new("POST", "/api/credentials/cred-1/delete");
+        assert!(
+            !carries_secret(&read_only, r#"{"secret":"s"}"#),
+            "a delete carries no secret material"
+        );
         assert!(!carries_secret(
             &answer,
             r#"{"ticket":"t","answers":[["a"]]}"#

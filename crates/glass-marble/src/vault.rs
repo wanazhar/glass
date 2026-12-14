@@ -207,6 +207,10 @@ struct Ticket {
     credential_ids: Vec<String>,
     expires_at: u64,
     uses: u32,
+    /// Per-credential expiry captured at issuance: the broker refuses to
+    /// serve one credential past its own expiry while the ticket — and the
+    /// healthier credentials sharing it — stays valid.
+    credential_expiry: HashMap<String, u64>,
 }
 
 /// Scoped ticket broker listening only on a host-private Unix socket.
@@ -260,6 +264,18 @@ impl VaultBroker {
         credential_ids: Vec<String>,
         ttl: Duration,
     ) -> Result<String, String> {
+        self.issue_ticket_with_expiry(credential_ids, ttl, HashMap::new())
+    }
+
+    /// Issue a ticket that additionally enforces each credential's own expiry
+    /// at serve time: a shared ticket may not outlive the credentials on it,
+    /// but one expired credential must not take the healthy ones down with it.
+    pub fn issue_ticket_with_expiry(
+        &self,
+        credential_ids: Vec<String>,
+        ttl: Duration,
+        credential_expiry: HashMap<String, u64>,
+    ) -> Result<String, String> {
         if credential_ids.is_empty() || credential_ids.len() > 16 {
             return Err("a vault ticket covers one to sixteen credentials".into());
         }
@@ -280,6 +296,7 @@ impl VaultBroker {
                 credential_ids,
                 expires_at,
                 uses: 0,
+                credential_expiry,
             },
         );
         Ok(token)
@@ -334,8 +351,16 @@ fn handle_client(
         // only and outside every sandbox's allowlist.
         match tickets.get_mut(token) {
             Some(ticket) if ticket.credential_ids.iter().any(|id| id == credential) => {
-                ticket.uses += 1;
-                true
+                let credential_expired = ticket
+                    .credential_expiry
+                    .get(credential)
+                    .is_some_and(|expires| *expires <= now);
+                if credential_expired {
+                    false
+                } else {
+                    ticket.uses += 1;
+                    true
+                }
             }
             _ => false,
         }
@@ -441,6 +466,55 @@ mod tests {
         assert_ne!(reply["ok"], true, "cross-scope disclosure is refused");
         let reply = broker_roundtrip(&broker, "not-a-ticket", "credential-one");
         assert_ne!(reply["ok"], true, "an unknown ticket is refused");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_ticket_refuses_only_the_credential_that_expired() {
+        let root = std::env::temp_dir().join(format!(
+            "glass-marble-broker-expiry-{}",
+            crate::next_request_id()
+        ));
+        let vault = Arc::new(Vault::open(&root).unwrap());
+        vault.put("credential-expired", b"stale secret").unwrap();
+        vault.put("credential-healthy", b"live secret").unwrap();
+        let broker = VaultBroker::start(Arc::clone(&vault)).unwrap();
+        let mut expiry = HashMap::new();
+        expiry.insert("credential-expired".to_string(), now_millis() - 1);
+        let ticket = broker
+            .issue_ticket_with_expiry(
+                vec!["credential-expired".into(), "credential-healthy".into()],
+                Duration::ZERO,
+                expiry,
+            )
+            .unwrap();
+
+        // The expired credential is refused even though the ticket itself is
+        // valid and never-expiring…
+        let reply = broker_roundtrip(&broker, &ticket, "credential-expired");
+        assert_ne!(
+            reply["ok"], true,
+            "an expired credential is refused at serve time"
+        );
+        // …and the healthy credential sharing the same ticket is unaffected.
+        let reply = broker_roundtrip(&broker, &ticket, "credential-healthy");
+        assert_eq!(
+            reply["ok"], true,
+            "one expiry never takes healthy credentials down with it"
+        );
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(reply["secretBase64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(bytes, b"live secret");
+
+        // A credential whose expiry is still in the future is served.
+        let mut expiry = HashMap::new();
+        expiry.insert("credential-healthy".to_string(), now_millis() + 60_000);
+        let ticket = broker
+            .issue_ticket_with_expiry(vec!["credential-healthy".into()], Duration::ZERO, expiry)
+            .unwrap();
+        let reply = broker_roundtrip(&broker, &ticket, "credential-healthy");
+        assert_eq!(reply["ok"], true, "a future expiry does not refuse service");
         let _ = std::fs::remove_dir_all(root);
     }
 

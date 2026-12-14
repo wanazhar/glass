@@ -402,16 +402,12 @@ pub fn redact_tool_arguments_text(tool_name: &str, arguments: &str) -> String {
     let value = serde_json::from_str::<Value>(arguments)
         .map(|value| redact_tool_arguments(tool_name, &value))
         .unwrap_or_else(|_| {
-            if is_sensitive_input_tool(tool_name) {
-                serde_json::json!({
-                    "redacted": true,
-                    "kind": "arguments",
-                    "lengthBytes": arguments.len(),
-                    "lengthChars": arguments.chars().count(),
-                })
-            } else {
-                Value::String(redact_text(arguments))
-            }
+            serde_json::json!({
+                "redacted": true,
+                "kind": "arguments",
+                "lengthBytes": arguments.len(),
+                "lengthChars": arguments.chars().count(),
+            })
         });
     serde_json::to_string(&value).unwrap_or_else(|_| "\"[redacted]\"".into())
 }
@@ -950,6 +946,10 @@ mod tests {
         assert!(!find.contains("page-only-secret"), "{find}");
         assert!(find.contains("pagePredicate"), "{find}");
         assert!(find.contains("maxResults"), "{find}");
+
+        let malformed = redact_tool_arguments_text("browser_find", r#"{"text":"page-only-secret""#);
+        assert!(!malformed.contains("page-only-secret"), "{malformed}");
+        assert!(malformed.contains("lengthBytes"), "{malformed}");
     }
 
     #[test]

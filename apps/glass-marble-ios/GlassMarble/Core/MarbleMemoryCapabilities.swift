@@ -13,4 +13,12 @@ enum MarbleMemoryCapabilities {
         let supported = saveKindOrder.filter { advertised.contains($0) }
         return supported.isEmpty ? legacySaveKinds : supported
     }
+
+    /// Contract hosts advertise their exact character limit. Hosts before that
+    /// document use the long-standing 280-character memory limit; once a host
+    /// advertises memory kinds without limits, keep the contract default.
+    static func factCharacterLimit(limits: MarbleMemoryLimits?, advertisedKinds: [String]?) -> Int {
+        if let configured = limits?.factChars, configured > 0 { return configured }
+        return advertisedKinds == nil ? 280 : 2_000
+    }
 }

@@ -606,6 +606,10 @@ final class MarbleClient: @unchecked Sendable {
     }
 
     private struct MemoryReply: Decodable { var memory: MarbleMemory }
+    struct MemoryRememberResult: Decodable {
+        var memory: MarbleMemory
+        var remembered: MarbleMemoryFact?
+    }
     enum KnowledgeAction: String {
         case delete, restore
         case shareMemory = "share-memory"
@@ -642,18 +646,18 @@ final class MarbleClient: @unchecked Sendable {
         owner: String = "",
         kind: String? = nil,
         metadata: MarbleJSON? = nil
-    ) async throws -> MarbleMemory {
+    ) async throws -> MemoryRememberResult {
         struct Body: Encodable {
             var text: String
             var owner: String
             var kind: String?
             var metadata: MarbleJSON?
         }
-        let reply: MemoryReply = try await postJSON(
+        let reply: MemoryRememberResult = try await postJSON(
             "/api/memory",
             body: Body(text: text, owner: owner, kind: kind, metadata: metadata)
         )
-        return reply.memory
+        return reply
     }
 
     func updateMemory(id: String, text: String, kind: String? = nil) async throws -> MarbleMemory {

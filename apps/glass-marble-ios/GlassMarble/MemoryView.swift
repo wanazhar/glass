@@ -120,7 +120,7 @@ struct MemoryView: View {
                 }
                 TextField("What should \(marbleId.map(store.knowledgeAgentName) ?? "Marble") remember?",
                           text: $draft, prompt: Text("Memory"), axis: .vertical)
-                if draft.count > memoryCharacterLimit {
+                if MarbleMemoryCapabilities.normalizedCharacterCount(draft) > memoryCharacterLimit {
                     Text("Memories can be up to \(memoryCharacterLimit) characters.")
                         .font(.caption)
                         .foregroundStyle(MarbleTheme.problem)
@@ -137,7 +137,7 @@ struct MemoryView: View {
                 }
                 .disabled(
                     draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        || draft.count > memoryCharacterLimit
+                        || MarbleMemoryCapabilities.normalizedCharacterCount(draft) > memoryCharacterLimit
                         || savingMemory
                 )
             }
@@ -446,7 +446,7 @@ struct SavedKnowledgeView: View {
                     Section {
                         TextField("Memory", text: $text, axis: .vertical)
                             .accessibilityIdentifier("knowledge.memory.text")
-                        if text.count > memoryCharacterLimit {
+                        if MarbleMemoryCapabilities.normalizedCharacterCount(text) > memoryCharacterLimit {
                             Text("Memories can be up to \(memoryCharacterLimit) characters.")
                                 .font(.caption)
                                 .foregroundStyle(MarbleTheme.problem)
@@ -593,7 +593,7 @@ struct SavedKnowledgeView: View {
     private var canSave: Bool {
         if case .memory = item {
             return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && text.count <= memoryCharacterLimit
+                && MarbleMemoryCapabilities.normalizedCharacterCount(text) <= memoryCharacterLimit
         }
         return true
     }

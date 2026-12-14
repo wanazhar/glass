@@ -6771,6 +6771,7 @@ impl MarbleServer {
         let Some(profile) = ControlProfile::parse(raw) else {
             return Response::json(400, json!({"error": "invalid_profile", "profile": raw}));
         };
+        let mut refreshed = None;
         {
             let mut guard = self.lock_state();
             guard.control.profile = profile;
@@ -6783,6 +6784,18 @@ impl MarbleServer {
                 &format!("profile set to {}", profile.as_str()),
             );
             guard.bump();
+            // The connector posture ceiling lives in the generated configs,
+            // and the bridge re-reads them per call — regenerating here is
+            // what makes an Observe profile reach connectors already running.
+            if let Some(store) = self.store.as_deref() {
+                refreshed = Some(
+                    crate::connectors::refresh_all_connector_configs(store, &guard)
+                        .map_err(|error| error.to_string()),
+                );
+            }
+        }
+        if let Some(Err(error)) = refreshed {
+            tracing::warn!(%error, "connector configs did not regenerate on profile change");
         }
         self.save_state();
         self.events

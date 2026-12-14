@@ -431,8 +431,11 @@ pub fn refresh_connector_config(
     }
     let mut servers = serde_json::Map::new();
     let mut grants = serde_json::Map::new();
+    let mut native_grants = serde_json::Map::new();
+    let mut grant_expiry = serde_json::Map::new();
     let mut credential_ids = Vec::new();
-    let mut nearest_credential_expiry: Option<u64> = None;
+    let mut credential_expiry: std::collections::HashMap<String, u64> =
+        std::collections::HashMap::new();
     for connector in connectors {
         servers.insert(server_name(&connector.id), connector_server_spec(connector));
         let scopes: Vec<Value> = connector
@@ -445,6 +448,30 @@ pub fn refresh_connector_config(
             })
             .map(|grant| Value::String(grant.scope.clone()))
             .collect();
+        // Two views of the same grants. The host's own governed calls answer
+        // to `grants`; the long-lived native bridge answers to `nativeGrants`.
+        // `send` and `delete` are mandatory-review categories — no static
+        // config can represent the per-call review the governed gate applies,
+        // so the native surface never carries them at all. A send/delete call
+        // is still possible: through glass.connector.call, where the owner
+        // reviews it (or their autonomy settings answer it) — the capability
+        // is identical, only the silent path is gone.
+        let native: Vec<Value> = scopes
+            .iter()
+            .filter(|scope| !matches!(scope.as_str(), Some("send") | Some("delete")))
+            .cloned()
+            .collect();
+        let expiries: serde_json::Map<String, Value> = connector
+            .grants
+            .iter()
+            .filter_map(|grant| {
+                grant
+                    .expires_at
+                    .map(|expires| (grant.scope.clone(), Value::from(expires)))
+            })
+            .collect();
+        native_grants.insert(server_name(&connector.id), Value::Array(native));
+        grant_expiry.insert(server_name(&connector.id), Value::Object(expiries));
         grants.insert(server_name(&connector.id), Value::Array(scopes));
         for id in credential_references(connector) {
             let usable = state
@@ -467,17 +494,27 @@ pub fn refresh_connector_config(
                     .find(|credential| credential.id == id)
                     .and_then(|credential| credential.expires_at)
                 {
-                    nearest_credential_expiry = Some(
-                        nearest_credential_expiry.map_or(expires, |nearest| nearest.min(expires)),
-                    );
+                    credential_expiry.insert(id.clone(), expires);
                 }
                 credential_ids.push(id);
             }
         }
     }
+    // The posture ceiling applies on top of recorded grants: under Observe no
+    // connector mutation may run, and since the grant classifier floors at
+    // write, no connector call at all. The bridge re-reads this config on
+    // every call, so the ceiling reaches even long-lived bridge processes the
+    // moment the profile changes and configs regenerate.
+    if state.control.profile == crate::control::ControlProfile::Observe {
+        for scopes in grants.values_mut().chain(native_grants.values_mut()) {
+            *scopes = Value::Array(Vec::new());
+        }
+    }
     let mut document = json!({
         "servers": servers,
         "grants": grants,
+        "nativeGrants": native_grants,
+        "grantExpiry": grant_expiry,
         "enforceGrants": true,
         "defer": true,
         "plugins": false,
@@ -486,14 +523,12 @@ pub fn refresh_connector_config(
         let broker = store
             .connector_broker()
             .ok_or_else(|| "credential broker is unavailable".to_string())?;
-        // The ticket may not outlive the credentials it serves: a scoped
-        // ticket that never expires would let the broker hand out a credential
-        // long after the credential itself expired. Non-expiring credentials
-        // keep the in-memory, die-with-the-host ticket the broker documents.
-        let ttl = nearest_credential_expiry.map_or(Duration::ZERO, |expires| {
-            Duration::from_millis(expires.saturating_sub(now_millis()))
-        });
-        let ticket = broker.issue_ticket(credential_ids, ttl)?;
+        // The ticket itself is the documented in-memory, die-with-the-host
+        // ticket: expiry is enforced per credential at serve time, so one
+        // expiring credential never takes the healthy ones sharing its ticket
+        // down with it — and never gets served past its own expiry.
+        let ticket =
+            broker.issue_ticket_with_expiry(credential_ids, Duration::ZERO, credential_expiry)?;
         document["vault"] = json!({
             "socket": broker.socket_path(),
             "ticket": ticket,

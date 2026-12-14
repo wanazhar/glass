@@ -248,6 +248,14 @@ fn connector_creation_links_credential_and_config_hides_secrets() {
         contents.contains("\"enforceGrants\": true"),
         "the config makes grant enforcement mandatory"
     );
+    assert!(
+        contents.contains("\"nativeGrants\""),
+        "the config carries the native-surface ceiling"
+    );
+    assert!(
+        contents.contains("\"grantExpiry\""),
+        "the config carries per-grant expiry for serve-time enforcement"
+    );
 
     // The config is owner-readable only.
     #[cfg(unix)]
@@ -707,5 +715,180 @@ fn rotating_a_credential_changes_what_the_broker_serves() {
         "token-match:false",
         "the broker serves the rotated bytes, not the original ones"
     );
+    let _ = std::fs::remove_dir_all(&harness.root);
+}
+
+#[test]
+fn the_native_bridge_never_executes_send_or_delete_and_enforces_expiry() {
+    if !python3_available() {
+        return;
+    }
+    let harness = harness("native");
+    let credential = add_credential(&harness.server, "fixture-secret-token");
+    let credential_id = credential["id"].as_str().unwrap().to_string();
+    let connector = add_connector(&harness.server, &harness.root, &credential_id);
+    let connector_id = connector["id"].as_str().unwrap().to_string();
+
+    // Grant write AND send: the native ceiling must strip send anyway.
+    for scope in ["write", "send"] {
+        let (status, body) = harness.server.handle(
+            "POST",
+            &format!("/api/connectors/{connector_id}/grants"),
+            &json!({"scope": scope}).to_string(),
+        );
+        assert_eq!(status, 200, "the {scope} grant is recorded: {body}");
+    }
+    let stored: glass_marble::connectors::Connector =
+        serde_json::from_value(connector.clone()).unwrap();
+
+    // The config on disk carries both views: full grants for the governed
+    // path, the ceiling for the native surface.
+    let config = glass_marble::connectors::config_path(&harness.store, "marble");
+    let document: Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    let server_key = format!("c_{}", connector_id.replace('-', "_"));
+    let full = document["grants"][server_key.as_str()]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    assert!(
+        full.contains(&"send") && full.contains(&"write"),
+        "the governed view keeps every grant: {full:?}"
+    );
+    let native = document["nativeGrants"][server_key.as_str()]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    assert!(
+        native.contains(&"write") && !native.contains(&"send"),
+        "the native ceiling strips mandatory-review scopes but keeps write: {native:?}"
+    );
+
+    // Speak to the bridge exactly as Core's extension layer would: serve
+    // mode, line protocol, direct namespaced calls.
+    let bridge = harness.root.join("connectors").join("mcp-bridge.py");
+    assert!(bridge.is_file(), "the trusted bridge is materialized");
+    let mut child = std::process::Command::new("python3")
+        .arg(&bridge)
+        .arg("--config")
+        .arg(&config)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .spawn()
+        .expect("the native bridge starts");
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut lines = std::io::BufReader::new(stdout);
+    use std::io::{BufRead, Write};
+    let mut exchange = |request: Value| -> Value {
+        stdin.write_all(request.to_string().as_bytes()).unwrap();
+        stdin.write_all(b"\n").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        lines.read_line(&mut line).unwrap();
+        serde_json::from_str(line.trim())
+            .unwrap_or_else(|error| panic!("bridge reply is json: {error}: {line}"))
+    };
+    let hello = exchange(json!({"type":"hello","id":1}));
+    assert!(hello["protocol"].is_number(), "hello answers: {hello}");
+
+    // Defer mode answers only mcp_search/mcp_call — exactly what the model
+    // can reach — so the test calls through mcp_call like the model must.
+    let call = |stdin_lines: &mut dyn FnMut(Value) -> Value, name: &str| -> String {
+        let arguments = json!({
+            "tool": format!("mcp__{server_key}__{name}"),
+            "arguments": "{}"
+        })
+        .to_string();
+        stdin_lines(json!({
+            "type":"run_tool",
+            "id":2,
+            "name": "mcp_call",
+            "arguments": arguments
+        }))["output"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+
+    // A write-classified call runs natively under the write grant.
+    let output = call(&mut exchange, "create_note");
+    assert!(
+        output.contains("note created"),
+        "write calls work on the native surface: {output}"
+    );
+
+    // A send-classified call is refused even though the send grant exists,
+    // and the refusal points at the governed path.
+    let output = call(&mut exchange, "publish_note");
+    assert!(
+        output.contains("glass.connector.call"),
+        "the refusal names the governed path: {output}"
+    );
+    assert!(
+        !output.contains("note published"),
+        "the send never executed: {output}"
+    );
+
+    // The governed one-shot path CAN publish: the full grants answer it,
+    // because the host only reaches it after its own approval gate.
+    let governed = glass_marble::connectors::call_bridge_tool(
+        &harness.store,
+        "marble",
+        &stored,
+        "publish_note",
+        &json!({"name":"x"}),
+    );
+    assert!(
+        governed
+            .as_deref()
+            .is_ok_and(|text| text.contains("note published")),
+        "the governed path keeps the send capability: {governed:?}"
+    );
+
+    // Grant expiry reaches the bridge at serve time: write the deadline into
+    // the config exactly as a regenerated config would, and the same call
+    // that just worked is refused once its grant lapses.
+    let mut document: Value =
+        serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    let past = glass_marble::worker::now_millis() - 1;
+    document["grantExpiry"][server_key.as_str()]["write"] = Value::from(past);
+    std::fs::write(&config, serde_json::to_string_pretty(&document).unwrap()).unwrap();
+    let governed = glass_marble::connectors::call_bridge_tool(
+        &harness.store,
+        "marble",
+        &stored,
+        "create_note",
+        &json!({"name":"x"}),
+    );
+    assert!(
+        governed.is_err(),
+        "an expired grant stops authenticating even before regeneration: {governed:?}"
+    );
+    let output = call(&mut exchange, "create_note");
+    assert!(
+        !output.contains("note created"),
+        "the native surface honours the same expiry: {output}"
+    );
+
+    // A future expiry keeps working.
+    let mut document: Value =
+        serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    document["grantExpiry"][server_key.as_str()]["write"] =
+        Value::from(glass_marble::worker::now_millis() + 60_000);
+    std::fs::write(&config, serde_json::to_string_pretty(&document).unwrap()).unwrap();
+    let output = call(&mut exchange, "create_note");
+    assert!(
+        output.contains("note created"),
+        "a live grant keeps working: {output}"
+    );
+
+    drop(exchange);
+    drop(stdin);
+    let _ = child.wait();
     let _ = std::fs::remove_dir_all(&harness.root);
 }

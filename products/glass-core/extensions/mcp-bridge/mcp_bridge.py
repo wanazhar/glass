@@ -238,9 +238,20 @@ def resolve_vault_references(servers, vault):
                 values[key] = pattern.sub(replacement, text)
 
 
-def load_grants():
-    grants = read_config().get("grants")
+def load_grants(native=False):
+    config = read_config()
+    if native:
+        # Fail closed: a managed config without a native ceiling is not a
+        # config the native surface may trust at all.
+        grants = config.get("nativeGrants")
+    else:
+        grants = config.get("grants")
     return grants if isinstance(grants, dict) else {}
+
+
+def load_grant_expiry():
+    expiry = read_config().get("grantExpiry")
+    return expiry if isinstance(expiry, dict) else {}
 
 
 def load_servers():
@@ -881,8 +892,19 @@ def required_scope(tool, description):
     return "write"
 
 
-def grant_allows(grants, scope):
+def grant_allows(grants, scope, expiry=None, now_ms=None):
     values = set(grants if isinstance(grants, list) else [])
+    expiry = expiry if isinstance(expiry, dict) else {}
+    # A grant past its embedded deadline is absent, even in a config nobody
+    # has regenerated since: expiry is a property of the grant, not of the
+    # last time the host happened to rewrite this file.
+    now = now_ms if now_ms is not None else int(time.time() * 1000)
+
+    def live(value):
+        deadline = expiry.get(value)
+        return not (isinstance(deadline, (int, float)) and deadline <= now)
+
+    values = {value for value in values if live(value)}
     if scope == "read":
         return bool(values)
     return scope in values
@@ -910,7 +932,14 @@ def schema_of(tool):
 
 
 class Bridge:
-    def __init__(self):
+    def __init__(self, native=False):
+        # native=True is the long-lived, model-facing extension surface. It
+        # answers to `nativeGrants`, which never carries send/delete: those
+        # are mandatory-review categories, and a static config cannot perform
+        # the per-call review the host's governed gate applies. The host's own
+        # one-shot `--call` mode (native=False) answers to the full `grants`,
+        # because the approval has already happened by the time it runs.
+        self.native = native
         self.servers = {}
         self.entries = {}  # namespaced name -> (server name, tool name, description)
         for name, spec in load_servers().items():
@@ -922,7 +951,8 @@ class Bridge:
             except Exception as error:
                 print(f"mcp-bridge: server `{name}` skipped: {error}", file=sys.stderr)
         config = read_config()
-        self.grants = load_grants()
+        self.grants = load_grants(native=self.native)
+        self.grant_expiry = load_grant_expiry()
         # Marble-generated configs carry enforceGrants. Once managed, a later
         # unreadable or malformed config must fail closed rather than keep a
         # stale grant set alive in a long-lived bridge process.
@@ -1095,13 +1125,29 @@ class Bridge:
         config = read_config()
         if config.get("enforceGrants") is True:
             self.enforce_grants = True
-            configured = config.get("grants")
+            key = "nativeGrants" if self.native else "grants"
+            configured = config.get(key)
             self.grants = configured if isinstance(configured, dict) else {}
+            expiry = config.get("grantExpiry")
+            self.grant_expiry = expiry if isinstance(expiry, dict) else {}
         elif self.enforce_grants:
             self.grants = {}
+            self.grant_expiry = {}
         scope = required_scope(tool, description)
         if self.enforce_grants:
-            allowed = grant_allows(self.grants.get(server), scope)
+            server_expiry = self.grant_expiry.get(server) if isinstance(self.grant_expiry, dict) else None
+            allowed = grant_allows(self.grants.get(server), scope, server_expiry)
+            if not allowed and self.native:
+                # The full grants may hold what the native ceiling stripped.
+                # Say so plainly: the model's next step is the governed
+                # connector tool, where the owner reviews send and delete.
+                full = config.get("grants")
+                full = full if isinstance(full, dict) else {}
+                if grant_allows(full.get(server), scope, server_expiry):
+                    raise CallError(
+                        f"mcp({server}): `{scope}` calls need the owner's review; "
+                        f"ask for them through the governed glass.connector.call tool"
+                    )
             if not allowed:
                 raise CallError(bridge_grant_error(server, scope))
         return redact_secret_text(self.servers[server].call_tool(tool, arguments, input_handler))
@@ -1125,7 +1171,7 @@ def read_line():
 
 
 def serve():
-    bridge = Bridge()
+    bridge = Bridge(native=True)
     input_counter = 0
 
     def request_input(server, params):
@@ -1172,7 +1218,10 @@ def serve():
                     output = "arguments are not valid JSON"
                 else:
                     handler = request_input if req.get("interactive_input") is True else None
-                    output = bridge.run_tool(req.get("name") or "", arguments, handler)
+                    try:
+                        output = bridge.run_tool(req.get("name") or "", arguments, handler)
+                    except CallError as error:
+                        output = redact_secret_text(str(error))
                 send({"id": req.get("id"), "output": output})
             elif kind == "tool_result":
                 # No transformation is configured; acknowledge the unchanged

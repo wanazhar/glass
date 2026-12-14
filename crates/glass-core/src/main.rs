@@ -940,14 +940,25 @@ fn sandbox_run(args: &[String], cfg: &config::Config) -> Result<(), String> {
     {
         return Err("sandbox-run arguments are bounded nonempty strings".into());
     }
+    // sandbox-run promised strict confinement to its caller. When the
+    // platform could not build it — a missing sandbox-exec, a Landlock
+    // failure — launching anyway would run the skill bare, so refuse.
+    if let Some(reason) = sandbox::refusal() {
+        return Err(format!(
+            "sandbox-run refuses to launch unconfined: {reason}"
+        ));
+    }
     let exact = command.join(" ");
-    let mut child_command = std::process::Command::new(&command[0]);
+    let mut child_command = sandbox::program(&command[0], &command[1..]);
     child_command
-        .args(&command[1..])
         .current_dir(&cfg.workspace)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    // The filesystem jail cannot see inherited variables: a skill that
+    // escaped the approval path must not find the host's credentials in its
+    // environment. Operator-allowed CLIs keep exactly their own variables.
+    sandbox::scrub_env(&mut child_command);
     sandbox::harden_command(
         &mut child_command,
         &exact,

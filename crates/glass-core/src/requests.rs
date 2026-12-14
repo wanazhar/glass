@@ -108,7 +108,11 @@ fn message_hash(m: &glass_mod_api::Message) -> String {
             name,
             body,
         } => {
-            redacted_body = glass_redaction::redact_tool_result_text(name, body);
+            redacted_body = glass_redaction::redact_tool_result_text(
+                name,
+                body,
+                body.starts_with("error:") || body.starts_with("cancelled:"),
+            );
             ("result", [call_id, name, redacted_body.as_str()], 3)
         }
         Message::Image { media_type, data } => ("image", [media_type, data, ""], 2),
@@ -480,194 +484,6 @@ fn diagnostic_write_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
-fn redacted_logged_message_value(message: &mut serde_json::Value) {
-    let Some(object) = message.as_object_mut() else {
-        return;
-    };
-    let Some(name) = object
-        .get("name")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
-    else {
-        return;
-    };
-    match object.get("type").and_then(serde_json::Value::as_str) {
-        Some("tool_call") => {
-            if let Some(arguments) = object.get_mut("arguments")
-                && let Some(text) = arguments.as_str()
-            {
-                *arguments = serde_json::Value::String(
-                    glass_redaction::redact_tool_arguments_text(&name, text),
-                );
-            }
-        }
-        Some("tool_result") => {
-            if let Some(body) = object.get_mut("body")
-                && let Some(text) = body.as_str()
-            {
-                *body = serde_json::Value::String(glass_redaction::redact_tool_result_text(
-                    &name, text,
-                ));
-            }
-        }
-        _ => {}
-    }
-}
-
-fn redacted_journal_row(row: &serde_json::Value) -> serde_json::Value {
-    let mut contextual = row.clone();
-    if let Some(object) = contextual.as_object_mut() {
-        match object.get("kind").and_then(serde_json::Value::as_str) {
-            Some("model_request") => {
-                if let Some(messages) = object
-                    .get_mut("messages")
-                    .and_then(serde_json::Value::as_array_mut)
-                {
-                    for message in messages {
-                        redacted_logged_message_value(message);
-                    }
-                }
-            }
-            Some("tool_call") => {
-                if let Some(tool) = object
-                    .get("tool")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-                {
-                    if let Some(arguments) = object.get_mut("arguments") {
-                        *arguments = if let Some(text) = arguments.as_str() {
-                            serde_json::Value::String(glass_redaction::redact_tool_arguments_text(
-                                &tool, text,
-                            ))
-                        } else {
-                            glass_redaction::redact_tool_arguments(&tool, arguments)
-                        };
-                    }
-                    if let Some(result) = object.get_mut("result") {
-                        if let Some(text) = result.as_str() {
-                            *result = glass_redaction::redact_tool_result(&tool, text);
-                        } else {
-                            let sensitive_input = glass_redaction::is_sensitive_input_tool(&tool);
-                            let private_result =
-                                sensitive_input || glass_redaction::is_private_surface_tool(&tool);
-                            if private_result
-                                && result.get("redacted") != Some(&serde_json::Value::Bool(true))
-                            {
-                                let kind = if sensitive_input {
-                                    "inputToolResult"
-                                } else {
-                                    "surfaceToolResult"
-                                };
-                                *result = serde_json::json!({
-                                    "redacted": true,
-                                    "kind": kind,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    glass_redaction::redact_value(&contextual)
-}
-
-fn redacted_journal_line(line: &str) -> String {
-    match serde_json::from_str::<serde_json::Value>(line) {
-        Ok(row) if row.is_object() => redacted_journal_row(&row).to_string(),
-        _ => serde_json::json!({
-            "kind": "unreadable_diagnostic",
-            "redacted": true,
-            "lengthBytes": line.len(),
-            "lengthChars": line.chars().count(),
-        })
-        .to_string(),
-    }
-}
-
-fn scrub_file(path: &Path) -> Result<(), String> {
-    let metadata = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
-    if !metadata.file_type().is_file() {
-        return Ok(());
-    }
-    let mut input_options = std::fs::OpenOptions::new();
-    input_options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        input_options.custom_flags(libc::O_NOFOLLOW);
-    }
-    let input = input_options
-        .open(path)
-        .map_err(|error| error.to_string())?;
-    let mut reader = BufReader::new(input);
-    let temporary = path.with_file_name(format!(
-        ".{}.scrub-{}-{}",
-        path.file_name()
-            .map(|name| name.to_string_lossy())
-            .unwrap_or_else(|| "diagnostics".into()),
-        std::process::id(),
-        unix_millis()
-    ));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    let mut output = match options.open(&temporary) {
-        Ok(output) => output,
-        Err(error) => {
-            let _ = std::fs::remove_file(&temporary);
-            return Err(error.to_string());
-        }
-    };
-    let result = (|| {
-        let mut line = String::new();
-        loop {
-            line.clear();
-            if reader
-                .read_line(&mut line)
-                .map_err(|error| error.to_string())?
-                == 0
-            {
-                break;
-            }
-            let content = line.strip_suffix('\n').unwrap_or(&line);
-            let content = content.strip_suffix('\r').unwrap_or(content);
-            if content.trim().is_empty() {
-                output
-                    .write_all(line.as_bytes())
-                    .map_err(|error| error.to_string())?;
-            } else {
-                output
-                    .write_all(redacted_journal_line(content).as_bytes())
-                    .map_err(|error| error.to_string())?;
-                output.write_all(b"\n").map_err(|error| error.to_string())?;
-            }
-        }
-        output.sync_all().map_err(|error| error.to_string())
-    })();
-    drop(reader);
-    drop(output);
-    if let Err(error) = result {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(error);
-    }
-    if let Err(error) = std::fs::rename(&temporary, path) {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(error.to_string());
-    }
-    if let Some(parent) = path.parent()
-        && let Ok(directory) = std::fs::File::open(parent)
-    {
-        let _ = directory.sync_all();
-    }
-    Ok(())
-}
-
 fn scrub_journal_once(path: &Path) {
     static SCRUBBED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
         std::sync::OnceLock::new();
@@ -692,7 +508,7 @@ fn scrub_journal_once(path: &Path) {
             PathBuf::from(format!("{}.{index}", path.display()))
         }
     }) {
-        if candidate.exists() && scrub_file(&candidate).is_err() {
+        if candidate.exists() && glass_redaction::scrub_core_journal_file(&candidate).is_err() {
             complete = false;
         }
     }
@@ -745,7 +561,9 @@ fn append(path: &Path, value: &serde_json::Value) -> Result<(), String> {
     }
     let mut bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
-    file.write_all(&bytes).map_err(|e| e.to_string())
+    file.write_all(&bytes).map_err(|e| e.to_string())?;
+    let _ = glass_redaction::mark_jsonl_journal_scrubbed(path);
+    Ok(())
 }
 
 fn tool_child_environments()
@@ -761,15 +579,8 @@ fn tool_child_environments()
 /// id because shell commands finish on worker threads; thread-local state
 /// never makes it back to the agent thread that writes the row.
 pub(crate) fn note_tool_child_environment(call_id: &str, entries: Vec<(String, String)>) {
-    let path = entries
-        .iter()
-        .find(|(key, _)| key == "PATH")
-        .map(|(_, value)| glass_redaction::redact_text(value));
-    // Values never reach the diagnostic row: names only, PATH with its
-    // entries redacted. A credential-shaped value is shaped exactly unlike
-    // its key — AWS_ACCESS_KEY_ID, DATABASE_URL, every *_DSN — so no key
-    // list can keep up with them, and none are written.
-    let env = glass_redaction::environment_names_entries(&entries);
+    let path_present = entries.iter().any(|(key, _)| key == "PATH");
+    let env = glass_redaction::redacted_environment_entries(&entries);
     let mut environments = tool_child_environments()
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -782,7 +593,7 @@ pub(crate) fn note_tool_child_environment(call_id: &str, entries: Vec<(String, S
         call_id.to_owned(),
         serde_json::json!({
             "env": env,
-            "pathEnv": path,
+            "pathEnv": path_present,
         }),
     );
 }
@@ -850,7 +661,11 @@ fn logged_message(message: &glass_mod_api::Message) -> serde_json::Value {
             "type": "tool_result",
             "callId": call_id,
             "name": name,
-            "body": glass_redaction::redact_tool_result_text(name, body),
+            "body": glass_redaction::redact_tool_result_text(
+                name,
+                body,
+                body.starts_with("error:") || body.starts_with("cancelled:"),
+            ),
         }),
         Message::Image { media_type, data } => serde_json::json!({
             "role": "user",
@@ -915,7 +730,7 @@ pub(crate) fn log_tool_call(
                 .unwrap_or(serde_json::Value::String(redacted))
         });
     let child_environment = child_environment.or_else(|| take_tool_child_environment(&call.id));
-    let process_env = glass_redaction::environment_names();
+    let process_env = glass_redaction::redacted_environment();
     let env = child_environment
         .as_ref()
         .and_then(|value| value.get("env").cloned())
@@ -923,13 +738,7 @@ pub(crate) fn log_tool_call(
     let path_env = child_environment
         .as_ref()
         .and_then(|value| value.get("pathEnv").cloned())
-        .filter(|value| !value.is_null())
-        .unwrap_or_else(|| {
-            std::env::var("PATH")
-                .ok()
-                .map(|value| serde_json::json!(glass_redaction::redact_text(&value)))
-                .unwrap_or(serde_json::Value::Null)
-        });
+        .unwrap_or_else(|| serde_json::json!(std::env::var_os("PATH").is_some()));
     let record = serde_json::json!({
         "kind": "tool_call",
         "timestampUnixMs": unix_millis(),
@@ -941,7 +750,11 @@ pub(crate) fn log_tool_call(
         "callId": call.id,
         "tool": call.name,
         "arguments": arguments,
-        "result": glass_redaction::redact_tool_result(&call.name, &outcome.body),
+        "result": glass_redaction::redact_tool_result(
+            &call.name,
+            &outcome.body,
+            outcome.exit_code != Some(0),
+        ),
         "resultBytes": outcome.body.len(),
         "truncated": outcome.truncated,
         "exitCode": outcome.exit_code,
@@ -1431,6 +1244,125 @@ mod tests {
         assert_eq!(row["result"]["kind"], "inputToolResult");
         assert_eq!(row["resultBytes"], serde_json::json!(result_bytes));
         assert_eq!(row["durationMs"], serde_json::json!(7));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tool_rows_hide_launch_commands_and_env_values_while_keeping_safe_errors() {
+        let unique = format!(
+            "gc-request-env-error-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&dir).unwrap();
+        let session = dir.join("session.jsonl");
+
+        let launch = glass_mod_api::ToolCall {
+            id: "launch-call".into(),
+            name: "desktop_launch_app".into(),
+            arguments: serde_json::json!({
+                "command":"sh -c 'echo typed-launch-secret'",
+                "app":"Terminal"
+            })
+            .to_string(),
+        };
+        note_tool_child_environment(
+            &launch.id,
+            vec![
+                ("FOO".into(), "sk-live-secret-value".into()),
+                ("PATH".into(), "/private/owner/bin".into()),
+            ],
+        );
+        log_tool_call(
+            &session,
+            "session",
+            &dir,
+            &launch,
+            &crate::tools::Outcome::err("launch failed: os error 11"),
+            Some(3),
+            None,
+        );
+
+        let navigate = glass_mod_api::ToolCall {
+            id: "navigate-call".into(),
+            name: "browser_navigate".into(),
+            arguments: serde_json::json!({"url":"https://example.test"}).to_string(),
+        };
+        log_tool_call(
+            &session,
+            "session",
+            &dir,
+            &navigate,
+            &crate::tools::Outcome::err("chromium could not start: os error 11"),
+            Some(4),
+            None,
+        );
+
+        let snapshot = glass_mod_api::ToolCall {
+            id: "snapshot-call".into(),
+            name: "browser_snapshot".into(),
+            arguments: "{}".into(),
+        };
+        log_tool_call(
+            &session,
+            "session",
+            &dir,
+            &snapshot,
+            &crate::tools::Outcome::err("snapshot includes typed-secret"),
+            Some(5),
+            None,
+        );
+
+        let journal = std::fs::read_to_string(session.with_extension("tool-calls.jsonl")).unwrap();
+        for hidden in [
+            "typed-launch-secret",
+            "sk-live-secret-value",
+            "/private/owner/bin",
+            "snapshot includes typed-secret",
+        ] {
+            assert!(!journal.contains(hidden), "{hidden} reached {journal}");
+        }
+        let rows = journal
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .collect::<Vec<_>>();
+        let launch_row = rows
+            .iter()
+            .find(|row| row["callId"] == "launch-call")
+            .expect("launch row");
+        assert_eq!(launch_row["arguments"]["app"], "Terminal");
+        assert_eq!(launch_row["arguments"]["command"]["kind"], "command");
+        assert!(
+            launch_row["result"]
+                .as_str()
+                .is_some_and(|result| result.contains("os error 11")),
+            "{launch_row}"
+        );
+        assert_eq!(launch_row["pathEnv"], true);
+        assert_eq!(launch_row["env"]["count"], 2);
+        let names = launch_row["env"]["names"].as_array().unwrap();
+        assert!(names.iter().any(|name| name.as_str() == Some("FOO")));
+        assert!(names.iter().any(|name| name.as_str() == Some("PATH")));
+
+        let navigate_row = rows
+            .iter()
+            .find(|row| row["callId"] == "navigate-call")
+            .expect("navigate row");
+        assert!(
+            navigate_row["result"]
+                .as_str()
+                .is_some_and(|result| result.contains("os error 11")),
+            "{navigate_row}"
+        );
+        let snapshot_row = rows
+            .iter()
+            .find(|row| row["callId"] == "snapshot-call")
+            .expect("snapshot row");
+        assert_eq!(snapshot_row["result"]["kind"], "surfaceToolResult");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

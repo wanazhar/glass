@@ -682,12 +682,9 @@ pub fn classify_desktop_action_with_target(
     } else {
         action
     };
-    let mut shown = target
-        .replace('\n', "\\n")
-        .chars()
-        .take(96)
-        .collect::<String>();
-    if target.chars().count() > 96 {
+    let redacted_target = glass_redaction::redact_text(target).replace('\n', "\\n");
+    let mut shown = redacted_target.chars().take(96).collect::<String>();
+    if redacted_target.chars().count() > 96 {
         shown.push('…');
     }
     let lower = if tool == crate::desktop::DESKTOP_LAUNCH_APP {

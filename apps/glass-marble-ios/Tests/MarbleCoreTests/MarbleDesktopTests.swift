@@ -255,6 +255,12 @@ final class MarbleDesktopTests: XCTestCase {
         XCTAssertEqual(status.needsUser?.reason, "sign in")
     }
 
+    func testApprovalEventsDecodeSeparateOwnerAndNotificationDetails() throws {
+        let approval = try decodeApprovalPending(#"{"sequence":9,"conversationId":"chat","taskId":"turn","kind":"approval_pending","data":{"requestId":"desktop-delete","callId":"call","tool":"glass.desktop.input","arguments":{},"category":"delete","detail":"run a destructive command in Terminal: rm -rf ~","notificationDetail":"type text in Terminal"}}"#)
+        XCTAssertEqual(approval.detail, "run a destructive command in Terminal: rm -rf ~")
+        XCTAssertEqual(approval.notificationDetail, "type text in Terminal")
+    }
+
     func testDesktopControlEventHolderWithMissingOrEmptyKindIsNormalizedAway() throws {
         let missingKind = try decodeEvent(
             #"{"sequence":4,"conversationId":"chat","taskId":"turn","kind":"desktop.control","data":{"holder":{"kind":null},"queue":[]}}"#

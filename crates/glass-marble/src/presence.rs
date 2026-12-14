@@ -384,6 +384,7 @@ mod tests {
             engine_conversation_id: None,
             category: None,
             detail: None,
+            notification_detail: None,
             reason: None,
             rememberable: false,
             sign_in: None,

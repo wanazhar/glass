@@ -432,6 +432,10 @@ pub struct PendingApproval {
     pub category: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Detail already reduced to action/application metadata for external
+    /// notification surfaces; the raw owner-facing detail stays in `detail`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_detail: Option<String>,
     /// Plain-language reason this exact call reached a person instead of an
     /// existing profile rule or grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]

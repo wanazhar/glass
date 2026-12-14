@@ -103,6 +103,7 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
     var engineConversationId: String? = nil
     var category: MarbleNeedsYouCategory? = nil
     var detail: String? = nil
+    var notificationDetail: String? = nil
     var reason: String? = nil
     var signIn: MarbleApprovalSignIn? = nil
     var rememberable = true
@@ -111,7 +112,7 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case requestId, callId, tool, arguments, conflict, conversationId, taskId, threadId, agentId, agentName,
-             engineConversationId, category, detail, reason, signIn, rememberable
+             engineConversationId, category, detail, notificationDetail, reason, signIn, rememberable
     }
 
     init(
@@ -123,6 +124,7 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
         conversationId: String? = nil,
         category: MarbleNeedsYouCategory? = nil,
         detail: String? = nil,
+        notificationDetail: String? = nil,
         reason: String? = nil,
         signIn: MarbleApprovalSignIn? = nil,
         taskId: String? = nil,
@@ -140,6 +142,7 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
         self.conversationId = conversationId
         self.category = category
         self.detail = detail
+        self.notificationDetail = notificationDetail
         self.reason = reason
         self.signIn = signIn
         self.taskId = taskId
@@ -165,6 +168,7 @@ struct MarbleApproval: Decodable, Identifiable, Equatable {
         engineConversationId = try container.decodeIfPresent(String.self, forKey: .engineConversationId)
         category = try container.decodeIfPresent(MarbleNeedsYouCategory.self, forKey: .category)
         detail = try container.decodeIfPresent(String.self, forKey: .detail)
+        notificationDetail = try container.decodeIfPresent(String.self, forKey: .notificationDetail)
         reason = try container.decodeIfPresent(String.self, forKey: .reason)
         signIn = try? container.decode(MarbleApprovalSignIn.self, forKey: .signIn)
         rememberable = try container.decodeIfPresent(Bool.self, forKey: .rememberable) ?? true

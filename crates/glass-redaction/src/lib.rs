@@ -326,6 +326,47 @@ fn redact_input_payloads(value: &mut Value) {
     }
 }
 
+/// Browser verification, waiting and search predicates copy visible page text
+/// into the caller's arguments. They are observational rather than input
+/// tools, but the predicate itself can be a page secret and must receive the
+/// same privacy treatment before diagnostics persist it.
+fn is_browser_predicate_tool(tool_name: &str) -> bool {
+    let normalized = normalized_name(tool_name);
+    normalized.ends_with("browserverify")
+        || normalized.ends_with("browserwaitfor")
+        || normalized.ends_with("browserfind")
+        || matches!(normalized.as_str(), "verify" | "wait" | "waitfor" | "find")
+}
+
+fn sensitive_page_predicate_key(key: &str) -> bool {
+    matches!(
+        normalized_name(key).as_str(),
+        "text" | "title" | "visible" | "hidden" | "textcontains" | "titlecontains" | "condition"
+    )
+}
+
+fn redact_page_predicates(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            for (key, child) in object.iter_mut() {
+                if sensitive_page_predicate_key(key) {
+                    if child.get("redacted") != Some(&Value::Bool(true)) {
+                        *child = redacted_input_payload("pagePredicate", child);
+                    }
+                } else {
+                    redact_page_predicates(child);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                redact_page_predicates(child);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Redact one tool argument object with tool-aware input privacy. Targets,
 /// coordinates, actions, counts and application names survive; text entered
 /// into a desktop/browser field, clipboard payloads and key identities do not.
@@ -343,6 +384,8 @@ pub fn redact_tool_arguments(tool_name: &str, value: &Value) -> Value {
     let mut redacted = value.clone();
     if sensitive_input {
         redact_input_payloads(&mut redacted);
+    } else if is_browser_predicate_tool(tool_name) {
+        redact_page_predicates(&mut redacted);
     }
     redact_value(&redacted)
 }
@@ -351,18 +394,24 @@ pub fn redact_tool_arguments(tool_name: &str, value: &Value) -> Value {
 /// input tool is reduced to size metadata because it cannot be inspected
 /// safely field by field.
 pub fn redact_tool_arguments_text(tool_name: &str, arguments: &str) -> String {
-    if !is_sensitive_input_tool(tool_name) {
+    let structured_privacy =
+        is_sensitive_input_tool(tool_name) || is_browser_predicate_tool(tool_name);
+    if !structured_privacy {
         return redact_text(arguments);
     }
     let value = serde_json::from_str::<Value>(arguments)
         .map(|value| redact_tool_arguments(tool_name, &value))
         .unwrap_or_else(|_| {
-            serde_json::json!({
-                "redacted": true,
-                "kind": "arguments",
-                "lengthBytes": arguments.len(),
-                "lengthChars": arguments.chars().count(),
-            })
+            if is_sensitive_input_tool(tool_name) {
+                serde_json::json!({
+                    "redacted": true,
+                    "kind": "arguments",
+                    "lengthBytes": arguments.len(),
+                    "lengthChars": arguments.chars().count(),
+                })
+            } else {
+                Value::String(redact_text(arguments))
+            }
         });
     serde_json::to_string(&value).unwrap_or_else(|_| "\"[redacted]\"".into())
 }
@@ -826,6 +875,56 @@ mod tests {
         assert_eq!(select["target"], "name=Plan");
         assert!(select["value"]["redacted"].as_bool().unwrap());
         assert!(!select.to_string().contains("Private plan"));
+    }
+
+    #[test]
+    fn browser_predicates_redact_page_text_without_erasing_shape() {
+        let verify = redact_tool_arguments(
+            "glass.browser.verify",
+            &serde_json::json!({
+                "url":"https://example.test/account",
+                "title":"Private account title",
+                "text":"page-only-secret",
+                "visible":"text=page-only-secret",
+                "timeoutMs":5000
+            }),
+        );
+        let encoded = verify.to_string();
+        assert!(!encoded.contains("page-only-secret"), "{encoded}");
+        assert!(!encoded.contains("Private account title"), "{encoded}");
+        assert_eq!(verify["url"], "https://example.test/account");
+        assert_eq!(verify["timeoutMs"], 5000);
+        assert_eq!(verify["text"]["kind"], "pagePredicate");
+        assert_eq!(verify["visible"]["kind"], "pagePredicate");
+
+        let internal = redact_tool_arguments(
+            "verify",
+            &serde_json::json!({"predicate":{"all":[
+                {"textContains":"page-only-secret"},
+                {"urlEquals":"https://example.test/account"}
+            ]}}),
+        );
+        assert!(!internal.to_string().contains("page-only-secret"));
+        assert_eq!(
+            internal["predicate"]["all"][1]["urlEquals"],
+            "https://example.test/account"
+        );
+
+        let wait = redact_tool_arguments(
+            "wait",
+            &serde_json::json!({"condition":"text=page-only-secret","timeoutMs":15000}),
+        );
+        assert!(!wait.to_string().contains("page-only-secret"));
+        assert_eq!(wait["condition"]["kind"], "pagePredicate");
+        assert_eq!(wait["timeoutMs"], 15000);
+
+        let find = redact_tool_arguments_text(
+            "browser_find",
+            r#"{"text":"page-only-secret","maxResults":3}"#,
+        );
+        assert!(!find.contains("page-only-secret"), "{find}");
+        assert!(find.contains("pagePredicate"), "{find}");
+        assert!(find.contains("maxResults"), "{find}");
     }
 
     #[test]

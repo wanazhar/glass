@@ -104,6 +104,80 @@ fn set_executable(path: &Path, executable: bool) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Validate one incoming file exactly as a write would, without touching the
+/// store. Save flows validate the whole batch before mutating anything, so a
+/// rejected save leaves the existing skill byte-for-byte intact.
+pub fn validate_file(
+    store: &StateStore,
+    skill_id: &str,
+    carried: usize,
+    path: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    if bytes.len() > MAX_SKILL_FILE_BYTES {
+        return Err("a skill file is at most 256 KiB".into());
+    }
+    if contains_obvious_secret(bytes) {
+        return Err(
+            "skill files must not contain credentials; store them in the credential vault instead"
+                .into(),
+        );
+    }
+    if carried >= MAX_SKILL_FILES {
+        return Err(format!("a skill carries at most {MAX_SKILL_FILES} files"));
+    }
+    file_path(store, skill_id, path)?;
+    Ok(())
+}
+
+/// Write one validated file and return its durable metadata, without touching
+/// any skill record. The caller assembles the full metadata list and saves it
+/// once, so a failure mid-batch cannot leave a half-replaced skill behind.
+pub fn write_file(
+    store: &StateStore,
+    skill_id: &str,
+    path: &str,
+    bytes: &[u8],
+    executable: bool,
+) -> Result<SkillFile, String> {
+    let destination = file_path(store, skill_id, path)?;
+    write_durably(&destination, bytes).map_err(|error| error.to_string())?;
+    set_executable(&destination, executable).map_err(|error| error.to_string())?;
+    Ok(SkillFile {
+        path: path.into(),
+        media_type: media_type(path),
+        sha256: sha256(bytes),
+        executable,
+        size: bytes.len() as u64,
+        updated_at: crate::worker::now_millis(),
+    })
+}
+
+/// Remove file directories belonging to no live or restorable skill. Deleted
+/// skills keep their files while they sit in the recently-deleted window —
+/// a restore must bring back a runnable skill, not an empty shell — so the
+/// files only become orphans when the window expires.
+pub fn sweep_orphaned_files(store: Option<&StateStore>, live: &[String]) {
+    let Some(store) = store else {
+        return;
+    };
+    let Some(parent) = store.data_dir().map(|dir| dir.join("skills")) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.is_empty() || live.iter().any(|id| id == &name) {
+            continue;
+        }
+        if entry.path().is_dir() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// Store or replace one file and return its durable metadata.
 pub fn put_file(
     store: &StateStore,

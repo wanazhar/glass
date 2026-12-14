@@ -5548,17 +5548,11 @@ impl MarbleServer {
         let mut state = self.lock_state();
         let updated = match action {
             "delete" => {
-                let skill_id = state
-                    .memory
-                    .skills
-                    .iter()
-                    .any(|skill| skill.id == id)
-                    .then(|| id.to_string());
-                let deleted = state.memory.delete(id);
-                if deleted && let Some(skill_id) = skill_id {
-                    crate::skills::remove_skill_files(self.store.as_deref(), &skill_id);
-                }
-                deleted
+                // The files stay on disk while the skill sits in the
+                // recently-deleted window: a restore must bring back a
+                // runnable skill, not an empty shell. They become orphans
+                // only when the window expires, which the sweep below reclaims.
+                state.memory.delete(id)
             }
             "restore" => state.memory.restore(id),
             "share-memory" => {
@@ -5637,8 +5631,26 @@ impl MarbleServer {
             return Response::error(404, "unknown_saved_item");
         }
         state.bump();
+        // Reclaim files whose skill is neither live nor restorable any more:
+        // the window expired inside this mutation. Anything still restorable
+        // keeps its bytes so a restore brings back a runnable skill.
+        let live: Vec<String> =
+            state
+                .memory
+                .skills
+                .iter()
+                .map(|skill| skill.id.clone())
+                .chain(state.memory.recently_deleted.iter().filter_map(
+                    |entry| match &entry.saved {
+                        crate::memory::SavedItem::Skill(skill) => Some(skill.id.clone()),
+                        _ => None,
+                    },
+                ))
+                .collect();
+        let store = self.store.clone();
         let document = normalized_memory_document(&state);
         drop(state);
+        crate::skills::sweep_orphaned_files(store.as_deref(), &live);
         self.save_state();
         self.events
             .publish("", "", "memory", json!({"action":action,"id":id}));

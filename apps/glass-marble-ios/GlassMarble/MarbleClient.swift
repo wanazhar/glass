@@ -1053,8 +1053,33 @@ final class MarbleClient: @unchecked Sendable {
         return reply.task
     }
 
-    func cancelBoardTask(id: String) async throws -> MarbleTask {
-        let reply: TaskReply = try await postJSON(
+    private struct TaskCancelReply: Decodable {
+        var task: MarbleTask?
+
+        private enum CodingKeys: String, CodingKey { case task, taskId, cancelled, cancelRequested }
+
+        init(from decoder: Decoder) throws {
+            if let container = try? decoder.container(keyedBy: CodingKeys.self),
+               let task = try? container.decode(MarbleTask.self, forKey: .task) {
+                self.task = task
+                return
+            }
+            if let task = try? MarbleTask(from: decoder) {
+                self.task = task
+                return
+            }
+            guard let container = try? decoder.container(keyedBy: CodingKeys.self),
+                  container.contains(.taskId),
+                  container.contains(.cancelled) || container.contains(.cancelRequested)
+            else {
+                throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Expected a task or cancellation acknowledgement"))
+            }
+            task = nil
+        }
+    }
+
+    func cancelBoardTask(id: String) async throws -> MarbleTask? {
+        let reply: TaskCancelReply = try await postJSON(
             "/api/tasks/\(encoded(id))/cancel",
             body: nil
         )

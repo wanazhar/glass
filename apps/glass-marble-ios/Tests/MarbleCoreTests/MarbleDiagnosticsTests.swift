@@ -48,4 +48,29 @@ final class MarbleDiagnosticsTests: XCTestCase {
         XCTAssertFalse(encoded.contains("device-token"), encoded)
         XCTAssertTrue(encoded.contains("[redacted-auth]@example.com"), encoded)
     }
+
+    func testOutboxScrubbingCarriesAcknowledgedRowsAcrossChangedByteLengths() {
+        let first = #"{"kind":"approval","fields":{"body":"secret body","status":"posted"}}"#
+        let second = #"{"kind":"state","fields":{"status":"ready"}}"#
+        let original = Data((first + "\n" + second + "\n").utf8)
+        let acknowledgedEnd = first.utf8.count + 1
+
+        let scrubbed = MarbleDiagnostics.scrubbedOutbox(
+            data: original,
+            uploadedOffset: acknowledgedEnd
+        )
+
+        let firstScrubbedEnd = scrubbed.data.firstIndex(of: UInt8(ascii: "\n")).map { $0 + 1 }
+        XCTAssertEqual(scrubbed.uploadedOffset, firstScrubbedEnd)
+        let pending = scrubbed.data.subdata(in: scrubbed.uploadedOffset..<scrubbed.data.count)
+        let pendingText = String(decoding: pending, as: UTF8.self)
+        XCTAssertTrue(pendingText.contains("\"kind\":\"state\""), pendingText)
+        XCTAssertFalse(pendingText.contains("\"kind\":\"approval\""), pendingText)
+        XCTAssertFalse(String(decoding: scrubbed.data, as: UTF8.self).contains("secret body"))
+
+        let partialCursor = MarbleDiagnostics.scrubbedOutbox(data: original, uploadedOffset: 5)
+        XCTAssertEqual(partialCursor.uploadedOffset, firstScrubbedEnd)
+        let unuploaded = MarbleDiagnostics.scrubbedOutbox(data: original, uploadedOffset: 0)
+        XCTAssertEqual(unuploaded.uploadedOffset, 0)
+    }
 }

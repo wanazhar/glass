@@ -308,7 +308,7 @@ struct MarblesView: View {
 
     private func person(_ marble: MarblePrismMarble) -> some View {
         let working = store.isAgentWorking(marble)
-        let modelLabel = (marble.card?.model.isEmpty == false ? marble.card?.model : nil) ?? "Host default"
+        let modelLabel = store.modelLabel(for: marble)
         let toolCount = marble.card.map { $0.tools.native.count + $0.tools.allowed.count }
         let toolSummary = toolCount.map { $0 == 1 ? "1 tool" : "\($0) tools" } ?? "Host tools"
         return HStack(spacing: 11) {
@@ -573,6 +573,7 @@ private struct MarbleAgentTextField: View {
 private struct MarbleAgentCardFields: View {
     @Binding var card: MarbleAgentCard
     @Binding var persona: String
+    var showsModelField = true
 
     var body: some View {
         Section {
@@ -598,9 +599,11 @@ private struct MarbleAgentCardFields: View {
     private var turnSettings: some View {
         Group {
             MarbleAgentTextField("Voice", text: $card.voice, placeholder: "Default")
-            MarbleAgentTextField("Model", text: $card.model, placeholder: "Host default")
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
+            if showsModelField {
+                MarbleAgentTextField("Model", text: $card.model, placeholder: "Host default")
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
             MarbleAdaptiveRow {
                 Text("When to speak")
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -942,8 +945,15 @@ struct MarbleInfoView: View {
                 Section {
                     DisclosureGroup("Workspace and abilities") {
                         MarbleValueRow("Workspace", value: marble.workspace.isEmpty ? "Host workspace" : marble.workspace)
-                        let model = marble.card?.model.isEmpty == false ? marble.card?.model : store.model
-                        MarbleValueRow("Model", value: model.flatMap { $0.isEmpty ? nil : $0 } ?? "Host default")
+                        NavigationLink {
+                            ModelSettingsView()
+                        } label: {
+                            MarbleAdaptiveRow {
+                                Text("Model")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                MarbleTrailingValue(store.modelLabel(for: marble), showChevron: true)
+                            }
+                        }
                         NavigationLink("Tools") {
                             ConfiguredAgentToolsView(marble: marble)
                         }
@@ -992,7 +1002,7 @@ struct MarbleInfoView: View {
                     }
                     .marbleRowBackground()
                 }
-                MarbleAgentCardFields(card: $card, persona: $persona)
+                MarbleAgentCardFields(card: $card, persona: $persona, showsModelField: false)
                 Section {
                     Button("Duplicate agent") { duplicate = marble }
                     if !marble.isDefault {
@@ -1013,6 +1023,7 @@ struct MarbleInfoView: View {
                 }
             }
         }
+        .task { await store.loadModels() }
         .onAppear {
             guard !personaLoaded, let marble else { return }
             personaLoaded = true
@@ -1054,7 +1065,11 @@ struct MarbleInfoView: View {
 
     private func hasChanges(from marble: MarblePrismMarble) -> Bool {
         let style = store.rosterStyle(for: marble)
-        return persona != marble.persona || card != (marble.card ?? .init())
+        var editedCard = card
+        var originalCard = marble.card ?? .init()
+        editedCard.model = ""
+        originalCard.model = ""
+        return persona != marble.persona || editedCard != originalCard
             || (!marble.isDefault && (name != marble.name || role != marble.role))
             || (MarbleAvatarChoices.builtIns[marble.id] == nil
                 && (glyph != style.glyph || hue != (style.hue ?? marble.hue)))
@@ -1064,13 +1079,17 @@ struct MarbleInfoView: View {
         saving = true
         Task {
             defer { saving = false }
+            var updatedCard = card
+            // The per-marble model route owns `card.model`; keep this loaded
+            // card from overwriting a newer selection made in Model settings.
+            updatedCard.model = store.modelSelection(for: marble.id)
             await store.updateMarble(marble.id, update: .init(
                 name: marble.isDefault ? nil : name,
                 role: marble.isDefault ? nil : role,
                 glyph: MarbleAvatarChoices.builtIns[marble.id] == nil ? glyph : nil,
                 hue: MarbleAvatarChoices.builtIns[marble.id] == nil ? hue : nil,
                 persona: persona,
-                card: card
+                card: updatedCard
             ))
         }
     }

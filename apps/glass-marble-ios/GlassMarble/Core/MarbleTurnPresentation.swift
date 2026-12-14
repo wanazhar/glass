@@ -471,19 +471,14 @@ struct MarbleReasoningAssociation {
     /// mid-turn before running further tools.
     private static func normalizeToolOrdering(_ entries: [MarbleEntry]) -> [MarbleEntry] {
         var assistantCounts: [String: Int] = [:]
-        var everyoneTasks: Set<String> = []
         for entry in entries where !entry.taskId.isEmpty {
             if ["assistant", "failure", "error"].contains(entry.kind) {
                 assistantCounts[entry.taskId, default: 0] += 1
             }
-            if entry.conversationId == everyoneConversationId {
-                everyoneTasks.insert(entry.taskId)
-            }
         }
         var rows = entries
         var movedTasks: Set<String> = []
-        for entry in entries where !entry.taskId.isEmpty && assistantCounts[entry.taskId] == 1
-            && !everyoneTasks.contains(entry.taskId) {
+        for entry in entries where !entry.taskId.isEmpty && assistantCounts[entry.taskId] == 1 {
             guard movedTasks.insert(entry.taskId).inserted else { continue }
             guard let answerIndex = rows.firstIndex(where: {
                 $0.taskId == entry.taskId && ["assistant", "failure", "error"].contains($0.kind)

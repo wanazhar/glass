@@ -2268,13 +2268,153 @@ final class MarbleStore: ObservableObject {
         await refresh()
     }
 
-    /// Choose the model new conversations use; `nil` means the engine default.
+    /// Host-wide and per-marble model state reported by the host.
     @Published var availableModels: [MarbleModelList.Model] = []
+    @Published private(set) var activeModel = ""
+    @Published private(set) var modelAssignments: [MarbleModelList.MarbleAssignment] = []
+    /// True only when the host supplied the parity `marbles` array; older
+    /// hosts omit it and still keep selections in each marble's card.
+    @Published private(set) var modelAssignmentsAuthoritative = false
+    @Published var modelError: String?
     @Published var providerStatus: MarbleAuthStatus?
 
     func loadModels() async {
-        guard let client else { return }
-        if let list = try? await client.models() { availableModels = list.models }
+        guard let client else {
+            modelError = "Connect to your host to choose models."
+            return
+        }
+        do {
+            let list = try await client.models()
+            availableModels = list.models
+            activeModel = list.activeModel ?? ""
+            modelAssignments = list.marbles
+            modelAssignmentsAuthoritative = list.includesMarbleAssignments
+            modelError = nil
+        } catch {
+            modelError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t load models. Try again."
+        }
+    }
+
+    func modelSelection(for marbleId: String) -> String {
+        if let assignment = modelAssignments.first(where: { $0.id == marbleId }) {
+            return assignment.model
+        }
+        if modelAssignmentsAuthoritative { return "" }
+        return prism.marbles.first { $0.id == marbleId }?.card?.model ?? ""
+    }
+
+    func effectiveModel(for marbleId: String) -> String {
+        if let assignment = modelAssignments.first(where: { $0.id == marbleId }),
+           !assignment.effectiveModel.isEmpty {
+            return assignment.effectiveModel
+        }
+        let selected = modelSelection(for: marbleId)
+        if !selected.isEmpty { return selected }
+        if !model.isEmpty { return model }
+        return activeModel
+    }
+
+    func modelLabel(for marble: MarblePrismMarble) -> String {
+        modelSelection(for: marble.id).isEmpty ? "Host default" : modelSelection(for: marble.id)
+    }
+
+    /// Save one marble's model through the host's per-marble route. Nil means
+    /// the save failed and `modelError` already says why.
+    func setMarbleModel(_ marbleId: String, model: String) async -> MarbleModelUpdate? {
+        guard let client else { return nil }
+        do {
+            let reply = try await client.setMarbleModel(marbleId: marbleId, model: model)
+            let assignment = MarbleModelList.MarbleAssignment(
+                id: marbleId,
+                model: reply.model,
+                effectiveModel: reply.effectiveModel,
+                inherits: reply.model.isEmpty
+            )
+            if let index = modelAssignments.firstIndex(where: { $0.id == marbleId }) {
+                modelAssignments[index] = assignment
+            } else {
+                modelAssignments.append(assignment)
+            }
+            errorMessage = nil
+            modelError = nil
+            await refresh()
+            return reply
+        } catch {
+            modelError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t save that model. Try again."
+            return nil
+        }
+    }
+
+    // MARK: - Connectors
+
+    @Published private(set) var connectors: [MarbleConnector] = []
+    @Published private(set) var connectorsLoading = false
+    @Published var connectorsError: String?
+
+    func connectorMarbleName(_ marbleId: String) -> String {
+        if let marble = prism.marbles.first(where: { $0.id == marbleId }) {
+            return marble.name
+        }
+        return marbleId == "marble" ? "Marble" : "Removed Marble"
+    }
+
+    func loadConnectors() async {
+        guard let client else {
+            connectors = []
+            connectorsError = "Connect to your host to see connectors."
+            return
+        }
+        connectorsLoading = true
+        defer { connectorsLoading = false }
+        do {
+            connectors = try await client.connectors()
+            connectorsError = nil
+        } catch {
+            connectorsError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t load connectors. Try again."
+        }
+    }
+
+    private func replaceConnector(_ connector: MarbleConnector) {
+        if let index = connectors.firstIndex(where: { $0.id == connector.id }) {
+            connectors[index] = connector
+        } else {
+            connectors.append(connector)
+        }
+    }
+
+    @discardableResult
+    func grantConnector(_ connector: MarbleConnector, scope: String) async -> Bool {
+        guard let client else { return false }
+        do {
+            replaceConnector(try await client.grantConnector(id: connector.id, scope: scope))
+            errorMessage = nil
+            connectorsError = nil
+            await refresh()
+            return true
+        } catch {
+            connectorsError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t update that connector permission. Try again."
+            return false
+        }
+    }
+
+    @discardableResult
+    func revokeConnectorGrant(_ connector: MarbleConnector, grant: MarbleConnectorGrant) async -> Bool {
+        guard let client else { return false }
+        do {
+            replaceConnector(try await client.revokeConnectorGrant(id: connector.id, grantId: grant.id))
+            errorMessage = nil
+            connectorsError = nil
+            await refresh()
+            return true
+        } catch {
+            connectorsError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t update that connector permission. Try again."
+            return false
+        }
     }
 
 
@@ -2365,10 +2505,13 @@ final class MarbleStore: ObservableObject {
         guard let client else { return }
         do {
             try await client.setModel(model ?? "")
+            modelError = nil
         } catch {
-            presentError(error)
+            modelError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t save that model. Try again."
         }
         await refresh()
+        await loadModels()
     }
 
     /// Download an export document to a temp file for sharing.
@@ -2616,16 +2759,54 @@ final class MarbleStore: ObservableObject {
 
     // MARK: - Routines
 
-    func addRoutine(title: String, prompt: String, schedule: String, conversationId: String? = nil) async {
+    @discardableResult
+    func addRoutine(
+        marbleId: String,
+        title: String,
+        prompt: String,
+        schedule: MarbleRoutineSchedule,
+        delivery: MarbleRoutineDelivery,
+        catchUp: Bool,
+        conversationId: String? = nil
+    ) async -> Bool {
         let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let client, !trimmedPrompt.isEmpty else { return }
-        let resolvedSchedule = schedule.trimmingCharacters(in: .whitespacesAndNewlines)
-        await perform {
+        guard let client, !trimmedPrompt.isEmpty, !marbleId.isEmpty else { return false }
+        return await perform {
             _ = try await client.addRoutine(
+                marbleId: marbleId,
                 title: title.trimmingCharacters(in: .whitespacesAndNewlines),
                 prompt: trimmedPrompt,
-                schedule: resolvedSchedule.isEmpty ? "every:1h" : resolvedSchedule,
-                conversationId: conversationId ?? self.selectedConversationId
+                schedule: schedule,
+                delivery: delivery,
+                catchUp: catchUp,
+                conversationId: conversationId
+            )
+        }
+    }
+
+    @discardableResult
+    func updateRoutine(
+        _ routine: MarbleRoutine,
+        marbleId: String,
+        title: String,
+        prompt: String,
+        schedule: MarbleRoutineSchedule,
+        delivery: MarbleRoutineDelivery,
+        catchUp: Bool,
+        conversationId: String? = nil
+    ) async -> Bool {
+        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let client, !trimmedPrompt.isEmpty, !marbleId.isEmpty else { return false }
+        return await perform {
+            _ = try await client.updateRoutine(
+                id: routine.id,
+                marbleId: marbleId,
+                title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+                prompt: trimmedPrompt,
+                schedule: schedule,
+                delivery: delivery,
+                catchUp: catchUp,
+                conversationId: conversationId
             )
         }
     }
@@ -2665,6 +2846,20 @@ final class MarbleStore: ObservableObject {
         } catch {
             presentError(error)
         }
+        await refresh()
+    }
+
+    func setAllRoutineCatchUp(_ enabled: Bool) async {
+        guard let client else { return }
+        var failure: Error?
+        for routine in routines.routines where (routine.catchUp ?? true) != enabled {
+            do {
+                try await client.setRoutineCatchUp(id: routine.id, enabled: enabled)
+            } catch {
+                if failure == nil { failure = error }
+            }
+        }
+        if let failure { presentError(failure) }
         await refresh()
     }
 
@@ -2890,14 +3085,20 @@ final class MarbleStore: ObservableObject {
         }
     }
 
-    private func perform(_ operation: () async throws -> Void) async {
+    @discardableResult
+    private func perform(_ operation: () async throws -> Void) async -> Bool {
         do {
             try await operation()
             errorMessage = nil
         } catch {
             presentError(error)
+            let operationMessage = errorMessage
+            await refresh()
+            if operationMessage != nil { errorMessage = operationMessage }
+            return false
         }
         await refresh()
+        return true
     }
 
     // MARK: - Streaming
@@ -3729,7 +3930,8 @@ extension MarbleStore {
             routines: [
                 MarbleRoutine(
                     id: "routine-1", title: "Morning check",
-                    prompt: "Summarise overnight builds", schedule: "daily:09:30",
+                    prompt: "Summarise overnight builds",
+                    schedule: .cron(expression: "30 9 * * *", timezone: "local"),
                     conversationId: nil, enabled: true, createdAt: now - 86400,
                     lastRunAt: now - 3600, nextRunAt: now + 50400, runs: 7,
                     lastTaskId: "task-9", lastStatus: "completed",
@@ -3737,7 +3939,8 @@ extension MarbleStore {
                 ),
                 MarbleRoutine(
                     id: "routine-2", title: "Frequent sweep",
-                    prompt: "Sweep the fixture workspace", schedule: "every:2h",
+                    prompt: "Sweep the fixture workspace",
+                    schedule: .interval(everySeconds: 7_200, startAt: 0, endAt: 0),
                     conversationId: nil, enabled: false, createdAt: now - 172800,
                     lastRunAt: 0, nextRunAt: 0, runs: 0,
                     lastTaskId: "", lastStatus: "",

@@ -502,10 +502,20 @@ final class MarbleClient: @unchecked Sendable {
         )
     }
 
-    /// Choose the model new conversations use; empty means the engine default.
+    /// Choose the host-wide fallback model; empty means the engine default.
     func setModel(_ model: String) async throws {
         struct Body: Encodable { var model: String }
         try await post("/api/model", body: Body(model: model))
+    }
+
+    /// Choose one marble's model through the parity route. Empty means the
+    /// marble inherits the host-wide fallback.
+    func setMarbleModel(marbleId: String, model: String) async throws -> MarbleModelUpdate {
+        struct Body: Encodable { var model: String }
+        return try await postJSON(
+            "/api/prism/marbles/\(encoded(marbleId))/model",
+            body: Body(model: model)
+        )
     }
 
     /// Routines quiet-hours window, in host minutes past midnight.
@@ -522,9 +532,7 @@ final class MarbleClient: @unchecked Sendable {
         grantMode: MarbleApprovalGrantMode = .once,
         credentials: [String: String]? = nil
     ) async throws -> Bool {
-        let encoded = requestId.addingPercentEncoding(
-            withAllowedCharacters: .urlPathAllowed
-        ) ?? requestId
+        let encoded = self.encoded(requestId)
         guard allow else {
             try await post("/api/approvals/\(encoded)/deny")
             return false
@@ -559,9 +567,7 @@ final class MarbleClient: @unchecked Sendable {
     }
 
     func revokeGrant(_ grantId: String) async throws {
-        let encoded = grantId.addingPercentEncoding(
-            withAllowedCharacters: .urlPathAllowed
-        ) ?? grantId
+        let encoded = self.encoded(grantId)
         try await post("/api/control/grants/\(encoded)/revoke")
     }
 
@@ -604,11 +610,12 @@ final class MarbleClient: @unchecked Sendable {
         let reply: MemoryReply = try await postJSON("/api/knowledge/\(encoded(id))/\(action.rawValue)", body: input)
         return reply.memory
     }
-    private struct RoutinesReply: Decodable { var routines: MarbleRoutines }
     private struct OkReply: Decodable { var ok: Bool }
 
     private func encoded(_ value: String) -> String {
-        value.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? value
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
     func remember(text: String, owner: String = "") async throws -> MarbleMemory {
@@ -657,33 +664,71 @@ final class MarbleClient: @unchecked Sendable {
         try await fetch(try makeRequest(route: .routines))
     }
 
+    private struct RoutineReply: Decodable {
+        var ok: Bool?
+        var routine: MarbleRoutine
+    }
+
+    private struct RoutineBody: Encodable {
+        var marbleId: String
+        var conversationId: String?
+        var title: String
+        var prompt: String
+        var schedule: MarbleRoutineSchedule
+        var delivery: MarbleRoutineDelivery
+        var catchUp: Bool
+    }
+
     func addRoutine(
+        marbleId: String,
         title: String,
         prompt: String,
-        schedule: String,
+        schedule: MarbleRoutineSchedule,
+        delivery: MarbleRoutineDelivery,
+        catchUp: Bool,
         conversationId: String?
-    ) async throws -> MarbleRoutines {
-        struct Body: Encodable {
-            var title: String
-            var prompt: String
-            var schedule: String
-            var conversationId: String?
-            var offsetMinutes: Int
-        }
-        let reply: RoutinesReply = try await postJSON(
+    ) async throws -> MarbleRoutine {
+        let reply: RoutineReply = try await postJSON(
             "/api/routines",
-            body: Body(
+            body: RoutineBody(
+                marbleId: marbleId,
+                conversationId: conversationId,
                 title: title,
                 prompt: prompt,
                 schedule: schedule,
-                conversationId: conversationId,
-                offsetMinutes: TimeZone.current.secondsFromGMT() / 60
+                delivery: delivery,
+                catchUp: catchUp
             )
         )
-        return reply.routines
+        return reply.routine
     }
 
-    /// Tell the host which timezone `daily:HH:MM` means to this phone.
+    func updateRoutine(
+        id: String,
+        marbleId: String,
+        title: String,
+        prompt: String,
+        schedule: MarbleRoutineSchedule,
+        delivery: MarbleRoutineDelivery,
+        catchUp: Bool,
+        conversationId: String?
+    ) async throws -> MarbleRoutine {
+        let reply: RoutineReply = try await postJSON(
+            "/api/routines/\(encoded(id))/update",
+            body: RoutineBody(
+                marbleId: marbleId,
+                conversationId: conversationId,
+                title: title,
+                prompt: prompt,
+                schedule: schedule,
+                delivery: delivery,
+                catchUp: catchUp
+            )
+        )
+        return reply.routine
+    }
+
+    /// Tell the host which timezone legacy `daily:HH:MM` routines mean to this phone.
     func setRoutineOffset(minutes: Int) async throws {
         struct Body: Encodable { var offsetMinutes: Int }
         try await post("/api/routines/offset", body: Body(offsetMinutes: minutes))
@@ -699,12 +744,59 @@ final class MarbleClient: @unchecked Sendable {
 
     /// Whether a routine runs the schedules it missed while the host was down.
     func setRoutineCatchUp(id: String, enabled: Bool) async throws {
-        struct Body: Encodable { let enabled: Bool }
-        try await post("/api/routines/\(encoded(id))/catch-up", body: Body(enabled: enabled))
+        struct Body: Encodable { let catchUp: Bool }
+        try await post("/api/routines/\(encoded(id))/update", body: Body(catchUp: enabled))
     }
 
     func removeRoutine(id: String) async throws {
-        try await post("/api/routines/\(encoded(id))/remove")
+        try await post("/api/routines/\(encoded(id))/delete")
+    }
+
+    // MARK: - Connectors
+
+    private struct ConnectorsReply: Decodable {
+        var connectors: [MarbleConnector]
+    }
+
+    private struct ConnectorReply: Decodable {
+        var connector: MarbleConnector
+
+        private enum CodingKeys: String, CodingKey { case connector }
+
+        init(from decoder: Decoder) throws {
+            if let container = try? decoder.container(keyedBy: CodingKeys.self),
+               let connector = try? container.decode(MarbleConnector.self, forKey: .connector) {
+                self.connector = connector
+            } else {
+                // Grant mutations are documented as returning the connector
+                // itself; creation-style replies wrap it in `connector`.
+                connector = try MarbleConnector(from: decoder)
+            }
+        }
+    }
+
+    func connectors(marbleId: String? = nil) async throws -> [MarbleConnector] {
+        let reply: ConnectorsReply = try await fetch(
+            try makeRequest(route: .connectors(marbleId: marbleId))
+        )
+        return reply.connectors
+    }
+
+    func grantConnector(id: String, scope: String) async throws -> MarbleConnector {
+        struct Body: Encodable { var scope: String }
+        let reply: ConnectorReply = try await postJSON(
+            "/api/connectors/\(encoded(id))/grants",
+            body: Body(scope: scope)
+        )
+        return reply.connector
+    }
+
+    func revokeConnectorGrant(id: String, grantId: String) async throws -> MarbleConnector {
+        let reply: ConnectorReply = try await postJSON(
+            "/api/connectors/\(encoded(id))/grants/\(encoded(grantId))/revoke",
+            body: nil
+        )
+        return reply.connector
     }
 
     // MARK: - Prism and tooling
@@ -994,6 +1086,8 @@ final class MarbleClient: @unchecked Sendable {
         }
     }
 }
+
+extension MarbleClient: MarbleDiagnosticsUploading {}
 
 /// Product preferences: host address in defaults, token in the keychain.
 enum MarblePreferences {

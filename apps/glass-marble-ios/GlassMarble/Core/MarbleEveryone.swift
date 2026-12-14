@@ -227,6 +227,7 @@ enum MarbleEveryoneTimeline {
     static func settling(_ event: MarbleEvent, reserved: MarbleEntry?, at: UInt64) -> MarbleEntry? {
         guard let id = event.data.entryId, let kind = event.data.entryKind,
               ["assistant", "failure"].contains(kind), let text = event.data.text else { return nil }
+        let hadReservation = reserved != nil
         var entry = reserved ?? MarbleEntry(
             conversationId: event.conversationId, kind: kind, text: text, taskId: event.taskId, at: at
         )
@@ -235,7 +236,7 @@ enum MarbleEveryoneTimeline {
         entry.kind = kind
         entry.text = text
         entry.taskId = event.taskId
-        entry.at = event.data.at?.milliseconds ?? at
+        entry.at = event.data.at?.milliseconds ?? (hadReservation ? entry.at : at)
         if let sender = event.data.sender, !sender.isEmpty { entry.speakerName = sender }
         entry.failure = event.data.failure
         entry.cancelled = event.data.cancelled
@@ -248,12 +249,7 @@ enum MarbleEveryoneTimeline {
             || entries.contains { $0.conversationId == everyoneConversationId }
         for update in updates {
             if let index = rows.firstIndex(where: { $0.id == update.id }) {
-                if isEveryone,
-                   rows[index].kind == "pending",
-                   ["assistant", "failure"].contains(update.kind) {
-                    rows.remove(at: index)
-                    rows.append(update)
-                } else if update.kind != "pending" || rows[index].kind == "pending" {
+                if update.kind != "pending" || rows[index].kind == "pending" {
                     rows[index] = update
                 }
             } else if isEveryone {

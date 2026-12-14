@@ -280,15 +280,37 @@ final class MarbleDiagnostics: @unchecked Sendable {
     /// parsed become size metadata rather than remaining searchable text.
     private func scrubExistingOutbox() {
         guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else { return }
-        let result = Self.scrubbedOutbox(
+        if let result = Self.rewrittenOutboxIfPersisted(
             data: data,
-            uploadedOffset: UserDefaults.standard.integer(forKey: offsetKey)
-        )
-        guard result.data != data else { return }
-        try? result.data.write(to: fileURL, options: .atomic)
+            uploadedOffset: UserDefaults.standard.integer(forKey: offsetKey),
+            fileURL: fileURL
+        ) {
+            UserDefaults.standard.set(result.uploadedOffset, forKey: offsetKey)
+            generation += 1
+        }
+    }
+
+    /// Returns the rewritten bytes and translated cursor only after they are
+    /// actually persisted. A cursor translated for the rewritten file is not
+    /// valid for the old bytes, so a failed write must leave the old cursor in
+    /// place and let the next launch retry rather than skipping pending rows.
+    static func rewrittenOutboxIfPersisted(
+        data: Data,
+        uploadedOffset: Int,
+        fileURL: URL,
+        write: (Data, URL) throws -> Void = { bytes, url in
+            try bytes.write(to: url, options: .atomic)
+        }
+    ) -> ScrubbedOutbox? {
+        let result = scrubbedOutbox(data: data, uploadedOffset: uploadedOffset)
+        guard result.data != data else { return nil }
+        do {
+            try write(result.data, fileURL)
+        } catch {
+            return nil
+        }
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
-        UserDefaults.standard.set(result.uploadedOffset, forKey: offsetKey)
-        generation += 1
+        return result
     }
 
     // MARK: - Redaction

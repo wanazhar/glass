@@ -78,4 +78,25 @@ final class MarbleDiagnosticsTests: XCTestCase {
         )
         XCTAssertEqual(staleCursor.uploadedOffset, 0)
     }
+
+    func testFailedOutboxRewriteDoesNotProduceACursorCommit() {
+        let original = Data(#"{"kind":"approval","fields":{"body":"secret body","status":"posted"}}"#.utf8)
+            + Data("\n".utf8)
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("marble-diagnostics-test-\(UUID().uuidString)")
+        var attemptedWrite = false
+
+        let rewritten = MarbleDiagnostics.rewrittenOutboxIfPersisted(
+            data: original,
+            uploadedOffset: original.count,
+            fileURL: fileURL,
+            write: { _, _ in
+                attemptedWrite = true
+                throw NSError(domain: "MarbleDiagnosticsTests", code: 1)
+            }
+        )
+
+        XCTAssertTrue(attemptedWrite)
+        XCTAssertNil(rewritten)
+    }
 }

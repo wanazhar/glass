@@ -72,5 +72,10 @@ final class MarbleDiagnosticsTests: XCTestCase {
         XCTAssertEqual(partialCursor.uploadedOffset, firstScrubbedEnd)
         let unuploaded = MarbleDiagnostics.scrubbedOutbox(data: original, uploadedOffset: 0)
         XCTAssertEqual(unuploaded.uploadedOffset, 0)
+        let staleCursor = MarbleDiagnostics.scrubbedOutbox(
+            data: original,
+            uploadedOffset: original.count + 1
+        )
+        XCTAssertEqual(staleCursor.uploadedOffset, 0)
     }
 }

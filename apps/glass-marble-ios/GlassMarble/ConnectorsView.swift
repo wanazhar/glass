@@ -183,7 +183,7 @@ private struct ConnectorSection: View {
     private var missingScopes: [String] {
         // Connector `scopes` are upstream service scopes such as GitHub's
         // `repo`; control grants use the contract's action verbs.
-        ["read", "write", "send", "delete"].filter { scope in
+        ["write", "send", "delete"].filter { scope in
             !connector.grants.contains { $0.scope == scope }
         }
     }

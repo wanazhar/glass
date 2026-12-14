@@ -2405,6 +2405,24 @@ final class MarbleParityWaveTwoTests: XCTestCase {
         )
     }
 
+    func testMemoryCharacterLimitFollowsHostCapability() {
+        XCTAssertEqual(
+            MarbleMemoryCapabilities.factCharacterLimit(limits: nil, advertisedKinds: nil),
+            280
+        )
+        XCTAssertEqual(
+            MarbleMemoryCapabilities.factCharacterLimit(limits: nil, advertisedKinds: []),
+            2_000
+        )
+        XCTAssertEqual(
+            MarbleMemoryCapabilities.factCharacterLimit(
+                limits: MarbleMemoryLimits(facts: 100, factChars: 321),
+                advertisedKinds: nil
+            ),
+            321
+        )
+    }
+
     func testNestedInlineHumanActionDecodesOnTranscriptEntry() throws {
         let json = """
         {

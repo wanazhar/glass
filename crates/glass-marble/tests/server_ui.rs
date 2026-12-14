@@ -37,11 +37,28 @@ fn spawn_single_lane(
 }
 
 fn python3_available() -> bool {
-    Command::new("python3")
+    let available = Command::new("python3")
         .arg("--version")
         .output()
         .map(|output| output.status.success())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    if available {
+        return true;
+    }
+    // A silent pass here used to let entire surfaces regress invisibly on
+    // hosts without python3. Skipping is still possible, but it is an
+    // explicit, logged decision — never the default.
+    if std::env::var_os("GLASS_MARBLE_ALLOW_SKIPS").is_some() {
+        eprintln!(
+            "skipping a python3-dependent test: python3 is not installed \
+             (GLASS_MARBLE_ALLOW_SKIPS is set)"
+        );
+        return false;
+    }
+    panic!(
+        "python3 is required for the fake-engine tests; install python3 or set \
+         GLASS_MARBLE_ALLOW_SKIPS=1 to skip explicitly"
+    );
 }
 
 fn test_state() -> ProductState {

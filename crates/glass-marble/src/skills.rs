@@ -564,11 +564,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// The sandbox runner is the real glass-core binary: without it these
+    /// tests prove nothing, and a silent pass is exactly how the sandbox
+    /// regressed invisibly before. Skipping is explicit and logged.
+    fn assert_core_binary() {
+        if std::env::var_os("GLASS_MARBLE_ALLOW_SKIPS").is_some() {
+            eprintln!(
+                "skipping a glass-core-dependent test: no built glass-core binary \
+                 (GLASS_MARBLE_ALLOW_SKIPS is set)"
+            );
+            return;
+        }
+        panic!(
+            "these tests need the glass-core binary: run `cargo build -p glass-core` first, \
+             or set GLASS_MARBLE_ALLOW_SKIPS=1 to skip explicitly"
+        );
+    }
+
     #[test]
     fn a_skill_runs_sandboxed_and_receives_its_input() {
         if !core_binary().is_file() && core_binary().as_path() == std::path::Path::new("glass-core")
         {
-            // No built Core binary anywhere: the sandbox runner cannot exist.
+            assert_core_binary();
             return;
         }
         let root = std::env::temp_dir().join(format!("skill-run-{}", crate::next_request_id()));
@@ -608,6 +625,7 @@ mod tests {
     fn a_failing_skill_reports_its_exit() {
         if !core_binary().is_file() && core_binary().as_path() == std::path::Path::new("glass-core")
         {
+            assert_core_binary();
             return;
         }
         let root = std::env::temp_dir().join(format!("skill-fail-{}", crate::next_request_id()));

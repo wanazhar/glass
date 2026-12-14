@@ -1407,6 +1407,30 @@ fn metadata(
             .map_err(|e| e.to_string())?,
         );
     }
+    if let Some(adaptive) = p.get("adaptiveReasoning") {
+        cfg.adaptive_reasoning = adaptive
+            .as_bool()
+            .ok_or("adaptiveReasoning must be boolean")?;
+    }
+    if let Some(extensions) = p.get("extensions") {
+        let extensions = extensions
+            .as_array()
+            .ok_or("extensions must be an array of command vectors")?;
+        if extensions.len() > 16 {
+            return Err("at most 16 session extensions".into());
+        }
+        cfg.extensions.clear();
+        for extension in extensions {
+            let encoded = serde_json::to_string(extension).map_err(|e| e.to_string())?;
+            let parts = crate::ext::host::arguments(&encoded)?;
+            if parts.len() > 32 || parts.iter().any(|part| part.len() > 4096) {
+                return Err(
+                    "extension command vectors may have at most 32 bounded arguments".into(),
+                );
+            }
+            cfg.extensions.push(encoded);
+        }
+    }
     let mode = match p.get("toolMode").and_then(Value::as_str).unwrap_or("host") {
         "host" => ToolMode::Host,
         "local" => {
@@ -1672,6 +1696,24 @@ pub fn serve(cfg: config::Config) -> Result<(), String> {
                             let turn = json!(format!("team-{}", c.session.log_len()));
                             if let Err(e) = run(c, &wire, &turn, Vec::new()) {
                                 event(&c.session.id, &turn, "error", json!({"message":e}));
+                            }
+                        }
+                    }
+                    if let (Some(host), Some(dir)) = (durable.as_mut(), root.as_ref()) {
+                        match host.job_completion_events(dir, &cfg) {
+                            Ok(notices) => {
+                                for notice in notices {
+                                    let conversation = notice["conversationId"]
+                                        .as_str()
+                                        .unwrap_or_default()
+                                        .to_owned();
+                                    event(&conversation, &Value::Null, "job_completion", notice);
+                                }
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "glass-core: durable job completion scan failed: {error}"
+                                );
                             }
                         }
                     }
@@ -2705,6 +2747,7 @@ fn run(
         .with_stream_factory(factory)
         .with_runtime_turn(turn)
         .with_limits(c.cfg.max_tokens,c.cfg.reasoning_budget,usize::MAX)
+        .with_adaptive_reasoning(c.cfg.adaptive_reasoning)
         .with_progress(|progress|{
             let publish=|kind:&str,data:Value|{if durable.is_none_or(|context|context.publish(kind,data.clone(),turn)){event(&sid,turn,kind,data);}};
             match progress{

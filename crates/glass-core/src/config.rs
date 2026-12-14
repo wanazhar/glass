@@ -82,6 +82,9 @@ pub struct Config {
     pub workspace: PathBuf,
     pub max_tokens: u32,
     pub reasoning_budget: Option<u32>,
+    /// Whether reasoning is spent adaptively inside one turn rather than on
+    /// every routine tool-result round.
+    pub adaptive_reasoning: bool,
     pub cost_limit: Option<f64>,
     /// Per-million token prices. `None` falls back to the built-in
     /// table, which covers the Anthropic models; an unknown model
@@ -162,6 +165,7 @@ impl Default for Config {
             workspace: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             max_tokens: 16_000,
             reasoning_budget: None,
+            adaptive_reasoning: false,
             cost_limit: None,
             pricing: None,
             skills_dir: None,
@@ -292,6 +296,7 @@ struct Raw {
     workspace: Option<String>,
     max_tokens: Option<u32>,
     reasoning_budget: Option<u32>,
+    adaptive_reasoning: Option<bool>,
     cost_limit: Option<f64>,
     pricing: Option<PricingRaw>,
     image_input: Option<bool>,
@@ -391,6 +396,9 @@ pub fn load(path: &Path) -> Result<Config, LoadError> {
     }
     if let Some(v) = raw.reasoning_budget {
         cfg.reasoning_budget = Some(v);
+    }
+    if let Some(v) = raw.adaptive_reasoning {
+        cfg.adaptive_reasoning = v;
     }
     if let Some(v) = raw.cost_limit {
         if !v.is_finite() || v <= 0.0 {

@@ -922,6 +922,94 @@ fn run_plan(args: &[String]) -> bool {
     false
 }
 
+/// Execute one already-materialized program under strict command confinement
+/// and print bounded JSON output. Marble uses this for skill files: the host
+/// authorizes the tool call, while this helper supplies the same filesystem
+/// and environment isolation as a Core shell child without needing a provider.
+fn sandbox_run(args: &[String], cfg: &config::Config) -> Result<(), String> {
+    let Some(separator) = args.iter().position(|arg| arg == "--") else {
+        return Err("usage: glass-core sandbox-run -- PROGRAM [ARGUMENTS]".into());
+    };
+    let command = &args[separator + 1..];
+    if command.is_empty() || command.len() > 64 {
+        return Err("sandbox-run requires one program and at most 63 arguments".into());
+    }
+    if command
+        .iter()
+        .any(|part| part.is_empty() || part.len() > 16 * 1024 || part.contains('\0'))
+    {
+        return Err("sandbox-run arguments are bounded nonempty strings".into());
+    }
+    let exact = command.join(" ");
+    let mut child_command = std::process::Command::new(&command[0]);
+    child_command
+        .args(&command[1..])
+        .current_dir(&cfg.workspace)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    sandbox::harden_command(
+        &mut child_command,
+        &exact,
+        &sandbox::SessionApprovals::default(),
+        false,
+        true,
+    )?;
+    let mut child = child_command.spawn().map_err(|e| e.to_string())?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or("sandbox-run stdout pipe unavailable")?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or("sandbox-run stderr pipe unavailable")?;
+    let stdout_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stdout, &mut bytes);
+        bytes
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stderr, &mut bytes);
+        bytes
+    });
+    let started = std::time::Instant::now();
+    let timeout = std::time::Duration::from_secs(30);
+    let (status, timed_out) = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break (Some(status), false),
+            Ok(None) if started.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break (None, true);
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(error) => return Err(error.to_string()),
+        }
+    };
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    let clip = |bytes: &[u8]| {
+        let text = String::from_utf8_lossy(bytes);
+        let mut out: String = text.chars().take(24 * 1024).collect();
+        if text.chars().count() > 24 * 1024 {
+            out.push_str("\n… output truncated");
+        }
+        out
+    };
+    println!(
+        "{}",
+        serde_json::json!({
+            "exitCode": status.and_then(|status| status.code()),
+            "timedOut": timed_out,
+            "stdout": clip(&stdout),
+            "stderr": clip(&stderr),
+        })
+    );
+    Ok(())
+}
+
 fn run(args: &[String]) -> Result<(), String> {
     let mode = args
         .first()
@@ -990,9 +1078,18 @@ fn run(args: &[String]) -> Result<(), String> {
             return Ok(());
         }
     }
-    auth::apply(&mut cfg)?;
-    addons::apply(&mut cfg)?;
-    profiles::apply_active(&mut cfg)?;
+    let sandbox_run_mode = args.first().is_some_and(|arg| arg == "sandbox-run");
+    if sandbox_run_mode {
+        cfg.workspace = std::env::current_dir().map_err(|e| e.to_string())?;
+        cfg.permission_profile = sandbox::PermissionProfile::WorkspaceEdit;
+        cfg.sandbox = sandbox::Policy::Strict;
+        cfg.sandbox_env = "scrub".into();
+        cfg.extensions.clear();
+    } else {
+        auth::apply(&mut cfg)?;
+        addons::apply(&mut cfg)?;
+        profiles::apply_active(&mut cfg)?;
+    }
     match mode {
         Some("--restricted") => {
             cfg.permission_profile = sandbox::PermissionProfile::WorkspaceEdit;
@@ -1010,6 +1107,9 @@ fn run(args: &[String]) -> Result<(), String> {
     crate::requirements::apply(&requirements, &mut cfg);
     for warning in sandbox::init(&cfg) {
         eprintln!("glass-core: {warning}");
+    }
+    if sandbox_run_mode {
+        return sandbox_run(args, &cfg);
     }
     session::configure_fsync(cfg.log_fsync == "always");
     // OSC 8 hyperlinks (wave D): conservative capability gate, off by

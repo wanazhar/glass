@@ -620,6 +620,22 @@ impl Host {
                 )?;
                 Ok(json!({"submission":self.store.borrow().state.tasks[&task],"duplicate":false}))
             }
+            "durable/jobs" => {
+                let cv = string(p, "conversationId")?;
+                let conversation = self
+                    .store
+                    .borrow()
+                    .state
+                    .conversations
+                    .get(cv)
+                    .cloned()
+                    .ok_or("unknown conversation")?;
+                let (settings, _, _, _) = metadata(&conversation.agent, cfg)?;
+                Ok(json!({
+                    "active": crate::jobs::has_running(&settings.workspace, cv),
+                    "watches": crate::jobs::has_watches(&settings.workspace, cv),
+                }))
+            }
             "durable/submission" => {
                 let cv = string(p, "conversationId")?;
                 let id = string(p, "requestId")?;
@@ -695,6 +711,60 @@ impl Host {
             _ => Err("unknown durable method".into()),
         }
     }
+
+    /// Scan durable conversations for finished watched shell jobs. Durable
+    /// generations are projections rather than entries in the runtime's
+    /// resident conversation map, so the ordinary idle scan never sees them.
+    /// The host owns the follow-up turn; Core only emits the bounded prompt.
+    pub fn job_completion_events(
+        &mut self,
+        dir: &std::path::Path,
+        cfg: &config::Config,
+    ) -> Result<Vec<Value>, String> {
+        let conversations = self
+            .store
+            .borrow()
+            .state
+            .conversations
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut events = Vec::new();
+        for conversation in conversations {
+            let Ok((settings, _, _, _)) = metadata(&conversation.agent, cfg) else {
+                continue;
+            };
+            if !crate::jobs::completion_ready(&settings.workspace, &conversation.id) {
+                continue;
+            }
+            let projection_dir = dir.join("durable-projections");
+            let projection = projection_dir.join(format!("{}.jsonl", conversation.id));
+            if !projection.is_file() {
+                continue;
+            }
+            let session =
+                Session::open(&projection_dir, &conversation.id).map_err(|e| e.to_string())?;
+            let mut state = tools::State::new();
+            state.restore_todo(&session.history_records())?;
+            let Some(notice) =
+                crate::jobs::completion_for_host(&settings.workspace, &session, &mut state)?
+            else {
+                continue;
+            };
+            crate::jobs::mark_completion_notified(
+                &settings.workspace,
+                &conversation.id,
+                &notice.jobs,
+            );
+            events.push(json!({
+                "conversationId": conversation.id,
+                "jobs": notice.jobs,
+                "prompt": notice.prompt,
+            }));
+        }
+        Ok(events)
+    }
+
     fn run_task(
         &mut self,
         task: &Task,

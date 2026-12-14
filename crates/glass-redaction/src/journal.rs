@@ -57,6 +57,11 @@ fn marker_matches(path: &Path) -> bool {
 /// have already passed a complete scrub. Appenders call this after appending a
 /// row that was redacted before serialization; the next startup sweep can then
 /// skip multi-megabyte clean journals instead of rewriting them once per lane.
+/// Forget a cleanliness marker when its journal is deleted or replaced.
+pub fn clear_jsonl_journal_scrubbed(path: &Path) {
+    let _ = std::fs::remove_file(marker_path(path));
+}
+
 pub fn mark_jsonl_journal_scrubbed(path: &Path) -> std::io::Result<()> {
     let (len, modified) = file_stamp(path)?;
     let marker = serde_json::json!({

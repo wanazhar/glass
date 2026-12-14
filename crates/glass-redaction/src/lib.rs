@@ -11,9 +11,9 @@ use std::sync::OnceLock;
 mod journal;
 
 pub use journal::{
-    JournalScrubOutcome, mark_jsonl_journal_scrubbed, redact_core_journal_line,
-    redact_core_journal_row, scrub_core_journal_file, scrub_jsonl_journal_file,
-    unreadable_journal_line,
+    JournalScrubOutcome, clear_jsonl_journal_scrubbed, mark_jsonl_journal_scrubbed,
+    redact_core_journal_line, redact_core_journal_row, scrub_core_journal_file,
+    scrub_jsonl_journal_file, unreadable_journal_line,
 };
 
 const REDACTED: &str = "[redacted]";

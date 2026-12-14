@@ -2173,7 +2173,7 @@ final class MarbleParityWaveOneTests: XCTestCase {
           "scopes":["repo","read:org"],
           "credentialRef":"marble-vault://credentials/connector-1",
           "auth":{"status":"connected","account":"octocat"},
-          "grants":[{"id":"grant-1","scope":"read","createdAt":1,"uses":4}],
+          "grants":[{"id":"grant-1","scope":"write","createdAt":1,"uses":4}],
           "tools":[{"name":"search_repositories","description":"Search repositories","inputSchema":{"type":"object"}}],
           "createdAt":1,
           "updatedAt":2,
@@ -2185,9 +2185,14 @@ final class MarbleParityWaveOneTests: XCTestCase {
         XCTAssertEqual(connector.auth.status, "connected")
         XCTAssertEqual(connector.auth.account, "octocat")
         XCTAssertEqual(connector.grants.count, 1)
-        XCTAssertTrue(connector.hasGrant("read"))
-        XCTAssertFalse(connector.hasGrant("write"))
+        XCTAssertTrue(connector.hasGrant("write"))
+        XCTAssertFalse(connector.hasGrant("send"))
         XCTAssertEqual(connector.tools.first?.name, "search_repositories")
+    }
+
+    func testConnectorGrantWithoutScopeFailsDecoding() throws {
+        let json = #"{"id":"grant-missing-scope","createdAt":1}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(MarbleConnectorGrant.self, from: Data(json.utf8)))
     }
 
     func testSparseConnectorUsesSafeDefaults() throws {

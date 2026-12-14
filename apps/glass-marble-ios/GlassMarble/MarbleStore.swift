@@ -3591,18 +3591,20 @@ final class MarbleStore: ObservableObject {
 
     // MARK: - Remembering
 
+    /// Returns nil after a successful save, or the message the memory form
+    /// should keep beside its draft after a rejection or failed request.
     @discardableResult
     func remember(
         _ text: String,
         owner: String = "",
         kind: String? = nil,
         metadata: MarbleJSON? = nil
-    ) async -> Bool {
+    ) async -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let client, !trimmed.isEmpty else { return false }
+        guard !trimmed.isEmpty else { return "Enter a memory first." }
+        guard let client else { return "Connect to a host before saving memories." }
         if let existing = MarbleMemoryCapabilities.conflictingKind(for: trimmed, owner: owner, kind: kind, in: memory.facts) {
-            errorMessage = "This memory is already saved as \(existing.kindLabel). Edit the existing memory to change its kind."
-            return false
+            return "This memory is already saved as \(existing.kindLabel). Edit the existing memory to change its kind."
         }
         var rememberedFact: MarbleMemoryFact?
         do {
@@ -3615,18 +3617,16 @@ final class MarbleStore: ObservableObject {
             let operationMessage = errorMessage
             await refresh()
             if operationMessage != nil { errorMessage = operationMessage }
-            return false
+            return operationMessage ?? "Couldn’t save the memory. Try again."
         }
         await refresh()
         if let kind, let rememberedFact, rememberedFact.kind != kind {
-            errorMessage = "This memory is already saved as \(rememberedFact.kindLabel). Edit the existing memory to change its kind."
-            return false
+            return "This memory is already saved as \(rememberedFact.kindLabel). Edit the existing memory to change its kind."
         }
         if let existing = MarbleMemoryCapabilities.conflictingKind(for: trimmed, owner: owner, kind: kind, in: memory.facts) {
-            errorMessage = "This memory is already saved as \(existing.kindLabel). Edit the existing memory to change its kind."
-            return false
+            return "This memory is already saved as \(existing.kindLabel). Edit the existing memory to change its kind."
         }
-        return true
+        return nil
     }
 
     @Published private(set) var memorySearchHits: [MarbleMemorySearchHit] = []

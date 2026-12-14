@@ -69,7 +69,7 @@ final class MarbleDiagnosticsTests: XCTestCase {
         XCTAssertFalse(String(decoding: scrubbed.data, as: UTF8.self).contains("secret body"))
 
         let partialCursor = MarbleDiagnostics.scrubbedOutbox(data: original, uploadedOffset: 5)
-        XCTAssertEqual(partialCursor.uploadedOffset, firstScrubbedEnd)
+        XCTAssertEqual(partialCursor.uploadedOffset, 0)
         let unuploaded = MarbleDiagnostics.scrubbedOutbox(data: original, uploadedOffset: 0)
         XCTAssertEqual(unuploaded.uploadedOffset, 0)
         let staleCursor = MarbleDiagnostics.scrubbedOutbox(

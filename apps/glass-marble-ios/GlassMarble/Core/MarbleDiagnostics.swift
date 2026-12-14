@@ -263,14 +263,12 @@ final class MarbleDiagnostics: @unchecked Sendable {
             mappedOffset = 0
         } else if let exact = rewrittenLineEnds[oldOffset] {
             mappedOffset = exact
-        } else if let nextLineEnd = rewrittenLineEnds.keys.filter({ $0 > oldOffset }).min(),
-                  let next = rewrittenLineEnds[nextLineEnd] {
-            // A cursor inside a row is not a complete acknowledgement. Move to
-            // the next row boundary rather than replaying rows the host may
-            // already have accepted.
-            mappedOffset = next
         } else {
-            mappedOffset = scrubbed.count
+            // A cursor inside a row is not a complete acknowledgement either:
+            // uploads only advance after the host accepts every record through
+            // a row boundary. Because the cursor cannot say which retained rows
+            // arrived, replaying them is safer than silently skipping them.
+            mappedOffset = 0
         }
         return ScrubbedOutbox(data: scrubbed, uploadedOffset: mappedOffset)
     }

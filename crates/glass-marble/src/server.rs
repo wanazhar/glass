@@ -667,6 +667,10 @@ fn normalized_pending_approvals(
         .iter()
         .cloned()
         .map(|mut approval| {
+            if glass_redaction::is_sensitive_input_tool(&approval.tool) {
+                approval.arguments =
+                    glass_redaction::redact_tool_arguments(&approval.tool, &approval.arguments);
+            }
             let Some(conversation) = approval
                 .engine_conversation_id
                 .clone()
@@ -9786,6 +9790,48 @@ mod tests {
         assert_eq!(
             normalized[0].engine_conversation_id.as_deref(),
             Some("everyone-session-thread-1__lead")
+        );
+    }
+
+    #[test]
+    fn state_normalization_redacts_sensitive_input_approval_arguments() {
+        let snapshot = ProductState::default();
+        let approval = PendingApproval {
+            request_id: "request-input".into(),
+            call_id: "call-input".into(),
+            tool: "glass.desktop.input".into(),
+            arguments: json!({
+                "action":"text",
+                "text":"typed-secret",
+                "x":0.5,
+                "steps":[{"action":"key-chord","keys":["Control","a"]}]
+            }),
+            conflict: None,
+            conversation_id: Some("chat-1".into()),
+            task_id: Some("task-1".into()),
+            thread_id: None,
+            agent_id: None,
+            agent_name: None,
+            engine_conversation_id: None,
+            category: None,
+            detail: None,
+            reason: None,
+            rememberable: false,
+            sign_in: None,
+            scope_kind: None,
+            scope_value: None,
+        };
+
+        let normalized = normalized_pending_approvals(&snapshot, &[approval]);
+        let encoded = normalized[0].arguments.to_string();
+        assert!(!encoded.contains("typed-secret"), "{encoded}");
+        assert!(!encoded.contains("Control"), "{encoded}");
+        assert_eq!(normalized[0].arguments["action"], "text");
+        assert_eq!(normalized[0].arguments["x"], json!(0.5));
+        assert!(
+            normalized[0].arguments["text"]["redacted"]
+                .as_bool()
+                .unwrap()
         );
     }
 

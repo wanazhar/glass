@@ -176,11 +176,12 @@ pub fn answer_tool(
                 "callId": &call.call_id,
                 "sessionId": &call.session_id,
                 "turnId": &call.turn_id,
-                "arguments": &call.arguments,
+                "arguments": glass_redaction::redact_tool_arguments(&call.name, &call.arguments),
                 "approval": format!("{approval:?}"),
                 "note": note,
                 "status": status,
-                "result": &outcome.text,
+                "result": glass_redaction::redact_tool_result(&call.name, &outcome.text),
+                "resultBytes": outcome.text.len(),
                 "isError": outcome.is_error,
                 "refused": outcome.refused,
                 "imageCount": outcome.images.len(),
@@ -415,6 +416,71 @@ for line in sys.stdin:
         assert!(!outcome.is_error, "{}", outcome.text);
         assert_eq!(std::fs::read_to_string(&calls).unwrap(), "browser_click\n");
         drop(router);
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn host_tool_execution_log_redacts_input_arguments_results_and_notes() {
+        use std::process::Command;
+
+        let root = std::env::temp_dir().join(format!(
+            "marble-input-log-redaction-{}",
+            crate::next_request_id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        crate::diagnostics::configure(&root);
+        let router = ToolRouter::new(&root).unwrap();
+        let mut runtime_command = Command::new("sh");
+        runtime_command.arg("-c").arg("cat >/dev/null");
+        let mut runtime =
+            glass_runtime_client::RuntimeClient::spawn_command(runtime_command).unwrap();
+        let call = glass_runtime_client::protocol::ToolRequest {
+            session_id: "session-1".into(),
+            turn_id: serde_json::json!("turn-1"),
+            call_id: "call-1".into(),
+            name: "glass.desktop.input".into(),
+            arguments: serde_json::json!({
+                "action":"text",
+                "text":"typed-secret",
+                "x":0.5,
+                "steps":[{"action":"key-chord","keys":["Control","a"]}]
+            }),
+        };
+
+        let outcome = answer_tool_request_with_note(
+            &mut runtime,
+            serde_json::json!("request-1"),
+            &call,
+            Approval::Deny,
+            &router,
+            Some("approval detail typed-secret"),
+        )
+        .unwrap();
+        assert!(outcome.is_error);
+
+        let journal = std::fs::read_to_string(root.join("diagnostics/host.jsonl")).unwrap();
+        assert!(!journal.contains("typed-secret"), "{journal}");
+        assert!(!journal.contains("Control"), "{journal}");
+        let row = journal
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|row| row["fields"]["callId"] == "call-1")
+            .expect("the denied input call is journaled");
+        let fields = &row["fields"];
+        assert_eq!(fields["tool"], "glass.desktop.input");
+        assert_eq!(fields["status"], "denied");
+        assert_eq!(fields["arguments"]["action"], "text");
+        assert_eq!(fields["arguments"]["x"], serde_json::json!(0.5));
+        assert!(fields["arguments"]["text"]["redacted"].as_bool().unwrap());
+        assert_eq!(
+            fields["arguments"]["steps"][0]["keys"]["length"],
+            serde_json::json!(2)
+        );
+        assert_eq!(fields["result"]["kind"], "inputToolResult");
+        assert!(fields["resultBytes"].as_u64().unwrap() > 0);
+        assert!(fields["durationMs"].as_u64().is_some());
         drop(runtime);
         let _ = std::fs::remove_dir_all(root);
     }

@@ -112,6 +112,13 @@
     const timeMinute = time => { const match = /^(\d{2}):(\d{2})$/.exec(time); return match && Number(match[1]) < 24 && Number(match[2]) < 60 ? Number(match[1]) * 60 + Number(match[2]) : null; };
     const recentTasks = tasks => tasks.filter(task => !['running', 'queued'].includes(task.status)).slice().sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 20);
     const deliveryLines = result => (result?.delivered || []).map(item => ({ ok: !!item.ok, text: [item.channel, item.ok ? 'Delivered' : 'Not delivered', item.detail].filter(Boolean).join(' · ') }));
+    // Webhook endpoints are write-only because their path or query can be the
+    // credential. An untouched display value is omitted from the save; only an
+    // explicit replacement or an explicitly cleared field is sent.
+    const notificationWebhookReplacement = (saved, entered) => {
+        const replacement = String(entered ?? '').trim();
+        return replacement === String(saved ?? '') ? {} : { webhookUrl: replacement };
+    };
     function scheduleLabel(spec) {
         const text = String(spec || '').trim().toLowerCase();
         if (!text) return 'Not scheduled';
@@ -133,7 +140,7 @@
         const label = distance === 0 ? 'Today' : distance === 1 ? 'Tomorrow' : date.toLocaleDateString(locale, { month: 'short', day: 'numeric', ...(date.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}) });
         return label + ', ' + date.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' });
     }
-    const api = { mentioned, whoAnswers, answerHint, reduceStatus, statusLabel, route, inline, markdown, messagePart, handoffSummary, handoffLine, marbleStatus, hues, nextHue, characterCount, minuteTime, timeMinute, recentTasks, deliveryLines, scheduleLabel, relativeRun };
+    const api = { mentioned, whoAnswers, answerHint, reduceStatus, statusLabel, route, inline, markdown, messagePart, handoffSummary, handoffLine, marbleStatus, hues, nextHue, characterCount, minuteTime, timeMinute, recentTasks, deliveryLines, notificationWebhookReplacement, scheduleLabel, relativeRun };
     if (typeof module !== 'undefined') module.exports = api;
     else root.MarbleLogic = api;
 })(typeof window === 'undefined' ? globalThis : window);

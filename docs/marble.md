@@ -862,7 +862,7 @@ recognition rather than falling back to a network service.
 | `/api/routines/{id}/enable` and `/disable` | POST | Pause or resume a routine |
 | `/api/routines/{id}/remove` | POST | Delete a routine |
 | `/api/routines/{id}/catch-up` | POST | Run the first tick after a gap, or skip to the next run (`enabled`) |
-| `/api/notifications` | GET/POST | Read or update webhook, events, APNs, retries, dedupe, quiet hours, and re-alert settings |
+| `/api/notifications` | GET/POST | Read or update notification settings; webhook URLs are write-only and read back only as masked display values |
 | `/api/notifications/test` | POST | Deliver a test notification and report each channel |
 | `/api/diagnostics/ios` | POST | Accept a bounded batch of redacted iOS diagnostic records for the host's private journal |
 | `/api/devices` | GET/POST | List prefixes, or register one APNs device token for an operator-wired client |
@@ -1039,8 +1039,8 @@ Four hash-routed destinations work with browser back and forward:
   timezone, catch-up and quiet hours. Settings holds connection health,
   permissions, grants, denied paths and decision history, model, notifications,
   devices, voice, exports and the workspace map. Notification tests report each
-  channel separately; empty webhook-token fields retain the saved token unless
-  removal is selected. Quiet hours use clock inputs with a saved UTC offset.
+  channel separately; webhook URLs are write-only masked reminders, and empty
+  webhook-token fields retain the saved token unless removal is selected. Quiet hours use clock inputs with a saved UTC offset.
   Permission radio choices save immediately with inline confirmation or errors.
   Schedules use plain words and relative next-run dates; the Add routine button
   opens the creation form. Connection uses compact label/value rows.

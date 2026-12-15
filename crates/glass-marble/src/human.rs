@@ -233,9 +233,11 @@ static REMEMBERED_APPROVALS: LazyLock<Mutex<Vec<(String, String)>>> =
 
 const REMEMBERED_APPROVAL_LIMIT: usize = 256;
 
-/// Categories whose approvals may be remembered at all.
+/// Categories whose approvals may be remembered at all. This is a whitelist,
+/// not merely the inverse of mandatory review: a missing or unfamiliar
+/// category is malformed input and must never become standing consent.
 fn rememberable_category(category: &str) -> bool {
-    !matches!(category, "payment" | "sign_in")
+    matches!(category, "delete" | "send_as_user" | "irreversible")
 }
 
 fn approval_key(operation: &str, category: &str) -> (String, String) {

@@ -468,7 +468,12 @@ impl AutonomySettings {
             "send_as_user" => self.send_as_user,
             "delete" => self.delete,
             "irreversible" => self.irreversible,
-            _ => false,
+            // Ordinary control of the managed desktop is a known low-risk
+            // category with its own profile and grant rules.
+            "desktop_control" => false,
+            // A missing or unrecognized category is malformed input, not proof
+            // of owner consent. It must reach the card rather than settle.
+            _ => true,
         }
     }
 }

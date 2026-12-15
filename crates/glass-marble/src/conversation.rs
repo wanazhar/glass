@@ -927,11 +927,19 @@ fn settled_approval_response(
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| params["operation"].to_string());
-    let settled = if !control.autonomy.asks_for(category) {
-        true
-    } else {
-        crate::human::approval_remembered(&operation, category)
-    };
+    // Core emits only these categories on the exact-operation approval
+    // channel. Anything missing or unfamiliar is malformed input and must
+    // show the card; it is never evidence that the owner relaxed a setting.
+    let known_shell_category = matches!(
+        category,
+        "payment" | "sign_in" | "send_as_user" | "delete" | "irreversible"
+    );
+    let settled = known_shell_category
+        && if !control.autonomy.asks_for(category) {
+            true
+        } else {
+            crate::human::approval_remembered(&operation, category)
+        };
     settled.then(|| {
         value!({
             "jsonrpc":"2.0",
@@ -6344,6 +6352,44 @@ mod tests {
             settled_approval_response(&frame("payment", "pay invoice 42"), &relaxed).is_none(),
             "payment stays mandatory even when every toggle is off"
         );
+        // Missing and unfamiliar categories are malformed input, never owner
+        // consent. Even with every autonomy toggle relaxed, they must show
+        // the card and must not become rememberable standing approval.
+        let mut missing = frame("irreversible", "write outside the workspace");
+        missing["params"]
+            .as_object_mut()
+            .unwrap()
+            .remove("category");
+        for malformed in [
+            missing.clone(),
+            frame("", "operation with an empty category"),
+            frame("desktop_control", "click the mouse"),
+            frame(
+                "unexpected_future_category",
+                "operation with an unknown category",
+            ),
+        ] {
+            assert!(
+                settled_approval_response(&malformed, &relaxed).is_none(),
+                "malformed or unknown categories never auto-settle: {malformed}"
+            );
+        }
+        let unknown_prompt = crate::human::open(
+            value!("holder-unknown"),
+            &frame("unexpected_future_category", "unknown exact operation")["params"],
+            "chat-remember-unknown",
+        );
+        let unknown_ticket = unknown_prompt["ticket"].as_str().unwrap().to_owned();
+        crate::human::answer_approval(&unknown_ticket, true, true).unwrap();
+        assert!(
+            settled_approval_response(
+                &frame("unexpected_future_category", "unknown exact operation"),
+                &relaxed,
+            )
+            .is_none(),
+            "an unknown category cannot become remembered standing consent"
+        );
+        crate::human::close(&unknown_ticket);
     }
 
     /// Observe/read-only still strips the shell: the exact tools that change

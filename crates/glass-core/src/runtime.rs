@@ -640,6 +640,9 @@ type SubagentQuery = dyn Fn(&str, &str, &Value) -> Result<Value, String> + Send 
 
 struct PendingHumanInput {
     question: bool,
+    /// Approval requests are neither questions nor secrets: their answer is
+    /// one allow/deny decision about an exact reviewed operation.
+    approval: bool,
     question_secrets: Vec<bool>,
     request_id: String,
     session_id: String,
@@ -650,6 +653,8 @@ struct PendingHumanInput {
 enum HumanSecretAnswer {
     Provided(Zeroizing<String>),
     Answers(Value),
+    /// The owner allowed the exact reviewed operation once.
+    Approved,
     Cancelled(Option<String>),
 }
 
@@ -748,6 +753,7 @@ impl Wire {
         let pending_session = pending.session_id.clone();
         let pending_turn = pending.turn_id.clone();
         let question = pending.question;
+        let approval = pending.approval;
         let question_secrets = pending.question_secrets.clone();
         let mut result = std::mem::replace(&mut message["result"], Value::Null);
         if question {
@@ -777,6 +783,13 @@ impl Wire {
                     }
                     _ => Err("human input answer had no answers".into()),
                 },
+                Some("answered") if approval => {
+                    if result.get("allow").and_then(Value::as_bool) == Some(true) {
+                        Ok(HumanSecretAnswer::Approved)
+                    } else {
+                        Ok(HumanSecretAnswer::Cancelled(Some("denied".to_owned())))
+                    }
+                }
                 Some("answered") => match secret {
                     Some(secret)
                         if !secret.trim().is_empty()
@@ -802,16 +815,19 @@ impl Wire {
         session: &str,
         turn: &Value,
     ) -> Result<Value, String> {
-        let question = match request.get("kind").and_then(Value::as_str) {
-            Some("secret") => false,
-            Some("question") => true,
+        let kind = match request.get("kind").and_then(Value::as_str) {
+            Some("secret") => "secret",
+            Some("question") => "question",
+            Some("approval") => "approval",
             _ => return Err("unsupported human input request".into()),
         };
+        let question = kind == "question";
+        let approval = kind == "approval";
         let questions = request["request"]["questions"].clone();
         if question && !questions.is_array() {
             return Err("question request had no questions".into());
         }
-        let secret = if question {
+        let secret = if question || approval {
             None
         } else {
             Some(crate::secrets::SecretRequest::parse(
@@ -820,6 +836,8 @@ impl Wire {
         };
         let what = if question {
             "question"
+        } else if approval {
+            "approval"
         } else {
             "secret request"
         };
@@ -838,32 +856,49 @@ impl Wire {
         let turn_id = turn.clone();
         self.pending_human_input = Some(PendingHumanInput {
             question,
+            approval,
             question_secrets: question_secret_flags(&questions),
             request_id: request_id.clone(),
             session_id: session.to_owned(),
             turn_id: turn.clone(),
             response: None,
         });
-        let params = match &secret {
-            Some(request) => json!({
+        let params = if approval {
+            // The full operation and its review text travel with the request:
+            // the owner decides from exactly what would run, never a summary.
+            json!({
                 "sessionId":session,
                 "turnId":turn_id,
-                "kind":"secret",
-                "purpose":request.purpose,
-                "destination":request.destination,
-                "tool":request.tool_name,
-                "operation":request.operation,
-                "expiresAtMs":expires_at_ms,
-                "maxBytes":crate::secrets::MAX_SECRET_BYTES
-            }),
-            None => json!({
-                "sessionId":session,
-                "turnId":turn_id,
-                "kind":"question",
-                "tool":"ask_user_question",
-                "questions":questions,
+                "kind":"approval",
+                "tool":request["request"]["name"].clone(),
+                "operation":request["request"]["operation"].clone(),
+                "reason":request["request"]["reason"].clone(),
+                "category":request["request"]["category"].clone(),
+                "review":request["request"]["review"].clone(),
                 "expiresAtMs":expires_at_ms
-            }),
+            })
+        } else {
+            match &secret {
+                Some(request) => json!({
+                    "sessionId":session,
+                    "turnId":turn_id,
+                    "kind":"secret",
+                    "purpose":request.purpose,
+                    "destination":request.destination,
+                    "tool":request.tool_name,
+                    "operation":request.operation,
+                    "expiresAtMs":expires_at_ms,
+                    "maxBytes":crate::secrets::MAX_SECRET_BYTES
+                }),
+                None => json!({
+                    "sessionId":session,
+                    "turnId":turn_id,
+                    "kind":"question",
+                    "tool":"ask_user_question",
+                    "questions":questions,
+                    "expiresAtMs":expires_at_ms
+                }),
+            }
         };
         if !send(json!({
             "jsonrpc":"2.0",
@@ -903,6 +938,9 @@ impl Wire {
                     }
                     Ok(HumanSecretAnswer::Answers(answers)) => {
                         Ok(json!({"status":"answered","answers":answers}))
+                    }
+                    Ok(HumanSecretAnswer::Approved) => {
+                        Ok(json!({"status":"answered","allow":true}))
                     }
                     Ok(HumanSecretAnswer::Cancelled(note)) => {
                         let mut cancelled = json!({"status":"cancelled"});
@@ -3339,6 +3377,7 @@ mod tests {
             human_input_counter: 1,
             pending_human_input: Some(PendingHumanInput {
                 question: false,
+                approval: false,
                 question_secrets: Vec::new(),
                 request_id: "human-1".into(),
                 session_id: "session-1".into(),
@@ -3374,6 +3413,7 @@ mod tests {
             HumanSecretAnswer::Provided(secret) => assert_eq!(secret.as_str(), sentinel),
             HumanSecretAnswer::Cancelled(_) => panic!("answered response became cancelled"),
             HumanSecretAnswer::Answers(_) => panic!("a secret answer became question answers"),
+            HumanSecretAnswer::Approved => panic!("a secret answer became an approval"),
         }
 
         let mut question_wire = wire_for_human_input();

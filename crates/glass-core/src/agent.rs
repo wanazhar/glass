@@ -1125,6 +1125,164 @@ impl<'a> Agent<'a> {
         None
     }
 
+    /// Normalize a path argument against the workspace the way the filesystem
+    /// operation itself would resolve it, so `..` and `.` cannot disguise
+    /// where a write lands.
+    fn workspace_normalized(&self, path: &str) -> std::path::PathBuf {
+        let mut normalized = std::path::PathBuf::new();
+        for component in self.workspace.join(path).components() {
+            match component {
+                std::path::Component::ParentDir => {
+                    normalized.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => normalized.push(other.as_os_str()),
+            }
+        }
+        normalized
+    }
+
+    /// The action-level guardrail: sandboxes and permission profiles decide
+    /// where a command may run, but say nothing about what it does. In the
+    /// unconstrained posture nothing else ever asks, so this gate classifies
+    /// every bash/edit/write for what it actually is — destructive, a payment,
+    /// a sign-in, or a send as the user — and holds exactly those on the
+    /// human approval path before they execute, while ordinary read, build,
+    /// test and status commands keep running with no prompt. It never relies
+    /// on the model volunteering `permission: "require_escalated"`.
+    ///
+    /// Reads and writes of the host's protected stores (the env-configured
+    /// credential paths) are refused outright: no approval can make printing
+    /// the vault key a legitimate action, and exact-value redaction is the
+    /// backstop behind this refusal.
+    fn action_risk_refusal(&mut self, call: &ToolCall) -> Option<String> {
+        if self.read_only || !matches!(call.name.as_str(), "bash" | "edit" | "write" | "read") {
+            return None;
+        }
+        // Protected host stores: hard refusal in every posture, before any
+        // approval question is even constructed.
+        if call.name == "bash" {
+            if let Some(command) = call.arg_str("command")
+                && crate::command_risk::command_references_protected(&command)
+            {
+                return Some(
+                    "That command reaches the host's protected credential store, which no agent operation may read, write, or run against. Nothing executed; choose an approach that never touches it."
+                        .into(),
+                );
+            }
+        } else if let Some(path) = call.arg_str("path") {
+            let normalized = self.workspace_normalized(&path);
+            if crate::command_risk::path_is_protected(&normalized) {
+                return Some(
+                    "That path is inside the host's protected credential store, which no agent operation may read, write, or run against. Nothing executed; choose an approach that never touches it."
+                        .into(),
+                );
+            }
+        }
+        if call.name == "read" {
+            return None;
+        }
+        // A human decision channel is what makes the gate possible at all.
+        // Headless sessions without one keep their legacy behavior rather
+        // than refusing work nobody could approve.
+        if self.input_keys.is_none() && self.human.is_none() {
+            return None;
+        }
+        let (category, detail, operation) = match call.name.as_str() {
+            "bash" => {
+                let command = call.arg_str("command")?;
+                let risk = crate::command_risk::classify_command(&command)?;
+                (risk.category(), risk.detail().to_owned(), command)
+            }
+            _ => {
+                // edit/write inside the workspace is ordinary work; outside it
+                // the write reaches the owner's machine beyond the task's
+                // footprint, which is exactly what the human should review.
+                let path = call.arg_str("path")?;
+                let normalized = self.workspace_normalized(&path);
+                if normalized.starts_with(self.workspace) {
+                    return None;
+                }
+                (
+                    "irreversible",
+                    format!("write outside the workspace at {}", normalized.display()),
+                    path,
+                )
+            }
+        };
+        // One approval covers exactly one operation once — never a blanket
+        // remember inside Core, so a repeated risky command asks again unless
+        // the host itself answered through a standing grant.
+        if self.approved_calls.get(&call.id) == Some(&operation) {
+            return None;
+        }
+        if call.arguments.len() > 65536 {
+            return Some("Operation exceeds the 64 KiB approval review bound; split it into smaller explicit operations".into());
+        }
+        if let Err(error) = self.session.append_checked(&[Record::Meta(format!(
+            "Approval pending: {} · {}",
+            call.name, operation
+        ))]) {
+            return Some(format!(
+                "Cannot record approval request: {error}; nothing executed"
+            ));
+        }
+        let payload = match serde_json::from_str::<serde_json::Value>(&call.arguments)
+            .and_then(|value| serde_json::to_string_pretty(&value))
+        {
+            Ok(payload) => payload,
+            Err(error) => return Some(error.to_string()),
+        };
+        let review = format!(
+            "**Paused · ↑↓/PgUp/PgDn scroll**
+**a allow once · d/Esc deny**
+
+This command {detail}.
+
+## Exact {} operation
+```json
+{payload}
+```
+
+Allowing runs this one operation; denial grants nothing.",
+            call.name
+        );
+        let chosen = if let Some(human) = &self.human {
+            match human(
+                &serde_json::json!({"kind":"approval","call_id":call.id,"name":call.name,"operation":serde_json::from_str::<serde_json::Value>(&call.arguments).unwrap_or_default(),"reason":format!("This command {detail}."),"category":category,"review":review}),
+            ) {
+                Ok(answer) if answer["allow"] == true => Some('a'),
+                Err(error) if error.contains("cancelled") || error.contains("expired") => {
+                    self.steer = Some(String::new());
+                    None
+                }
+                _ => None,
+            }
+        } else {
+            crate::modal::rich_actions(
+                self.input_keys.unwrap(),
+                "Approval required",
+                &review,
+                &[('a', "Allow once"), ('d', "Deny")],
+            )
+        };
+        if chosen != Some('a') {
+            self.session
+                .append(Record::Meta(format!("Approval denied: {}", call.id)));
+            return Some("User denied this operation. Do not repeat or work around the denial; choose an allowed approach or explain the blocker.".into());
+        }
+        if let Err(error) = self
+            .session
+            .append_checked(&[Record::Meta(format!("Approval granted once: {}", call.id))])
+        {
+            return Some(format!(
+                "Cannot record approval decision: {error}; nothing executed"
+            ));
+        }
+        self.approved_calls.insert(call.id.clone(), operation);
+        None
+    }
+
     pub fn with_prompt(
         mut self,
         base: String,
@@ -2682,6 +2840,10 @@ impl<'a> Agent<'a> {
             }
         }
         if let Some(reason) = self.approval_refusal(call) {
+            self.finish_tool(call, tools::Outcome::err(reason));
+            return;
+        }
+        if let Some(reason) = self.action_risk_refusal(call) {
             self.finish_tool(call, tools::Outcome::err(reason));
             return;
         }

@@ -4753,6 +4753,16 @@ impl MarbleServer {
                 Err(error) => Response::error(400, error),
             };
         }
+        if parsed.get("allow").is_some_and(|allow| allow.is_boolean()) {
+            let allow =
+                parsed["allow"].as_bool() == Some(true) && parsed["cancel"].as_bool() != Some(true);
+            let remember = allow && parsed["remember"].as_bool() == Some(true);
+            return match crate::human::answer_approval(ticket, allow, remember) {
+                Ok(()) => Response::json(200, json!({"ok": true})),
+                Err("unknown_request") => Response::error(404, "unknown_request"),
+                Err(error) => Response::error(400, error),
+            };
+        }
         let secret = if parsed["cancel"].as_bool() == Some(true) {
             None
         } else {

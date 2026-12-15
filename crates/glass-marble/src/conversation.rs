@@ -897,6 +897,41 @@ fn repeated_secret_decline_response(
     })
 }
 
+/// Answer an exact-operation approval without a card when the owner's own
+/// settings already settled it: either the autonomy category is one the owner
+/// no longer wants to be asked about, or this exact operation in this category
+/// was approved with remember before. Mandatory-review categories — payment
+/// and sign-in — always show the card, and nothing here can auto-approve them.
+fn settled_approval_response(
+    frame: &Value,
+    control: &crate::control::ControlState,
+) -> Option<Value> {
+    let params = &frame["params"];
+    if frame["method"] != "human/input/request" || params["kind"] != "approval" {
+        return None;
+    }
+    let category = params["category"].as_str().unwrap_or_default();
+    let operation = params["operation"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| params["operation"].to_string());
+    let settled = if !control.autonomy.asks_for(category) {
+        true
+    } else {
+        crate::human::approval_remembered(&operation, category)
+    };
+    settled.then(|| {
+        value!({
+            "jsonrpc":"2.0",
+            "id": frame["id"],
+            "result": {
+                "status":"answered",
+                "allow": true,
+            }
+        })
+    })
+}
+
 /// Durable conversation handle over the local runtime.
 pub struct Conversation {
     text_block_boundaries: bool,
@@ -3722,6 +3757,32 @@ impl Conversation {
                     }
                     return;
                 }
+                let settled = self.product_state().and_then(|product| {
+                    let state = product.lock().unwrap_or_else(|error| error.into_inner());
+                    settled_approval_response(frame, &state.control)
+                });
+                if let Some(response) = settled {
+                    let category = frame["params"]["category"].as_str().unwrap_or_default();
+                    let operation = frame["params"]["operation"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| frame["params"]["operation"].to_string());
+                    if let Some(product) = self.product_state() {
+                        let mut state = product.lock().unwrap_or_else(|error| error.into_inner());
+                        state.control.note(
+                            &self.active_conversation,
+                            &self.active_task,
+                            "bash",
+                            &operation.chars().take(160).collect::<String>(),
+                            "allowed",
+                            &format!("the {category} approval was already settled by the owner's settings"),
+                        );
+                    }
+                    if self.client.send(response).is_err() {
+                        self.transport_failed = true;
+                    }
+                    return;
+                }
                 let surface = self.action_surface(&self.active_conversation, &self.active_task);
                 let prompt = crate::human::open_with_surface_for_owner(
                     frame["id"].clone(),
@@ -6205,6 +6266,107 @@ mod tests {
             instructions_fn: None,
             scoped_runtimes: HashMap::new(),
         }
+    }
+
+    /// Mandatory-review categories always reach the owner; remembered exact
+    /// operations and owner-disabled categories settle without a card.
+    #[test]
+    fn settled_approvals_honor_autonomy_memory_and_mandatory_review() {
+        let control = crate::control::ControlState::default();
+        let frame = |category: &str, operation: &str| {
+            value!({
+                "method":"human/input/request",
+                "id":"human-1",
+                "params":{
+                    "kind":"approval",
+                    "category":category,
+                    "operation":operation,
+                }
+            })
+        };
+        // Payment and sign-in are mandatory review: neither memory nor any
+        // setting can auto-answer them.
+        for category in ["payment", "sign_in"] {
+            assert!(
+                settled_approval_response(&frame(category, "pay invoice 42"), &control).is_none(),
+                "{category} always asks"
+            );
+        }
+        // A delete the owner still wants asked shows the card.
+        assert!(
+            settled_approval_response(&frame("delete", "rm -rf target"), &control).is_none(),
+            "delete asks while the owner setting is on"
+        );
+        // Once that exact operation was approved with remember, it settles.
+        let ticket_holder = {
+            let prompt = crate::human::open(
+                value!("holder-1"),
+                &frame("delete", "rm -rf target")["params"],
+                "chat-remember-holder",
+            );
+            prompt["ticket"].as_str().unwrap().to_owned()
+        };
+        crate::human::answer_approval(&ticket_holder, true, true).unwrap();
+        assert!(
+            settled_approval_response(&frame("delete", "rm -rf target"), &control).is_some(),
+            "a remembered exact operation auto-settles"
+        );
+        assert!(
+            settled_approval_response(&frame("delete", "rm -rf other"), &control).is_none(),
+            "memory is exact: a different command still asks"
+        );
+        crate::human::close(&ticket_holder);
+        // And a category the owner turned off settles without memory.
+        let mut relaxed = crate::control::ControlState::default();
+        relaxed.autonomy.delete = false;
+        relaxed.autonomy.send_as_user = false;
+        relaxed.autonomy.irreversible = false;
+        assert!(
+            settled_approval_response(&frame("delete", "rm -rf anything"), &relaxed).is_some(),
+            "an owner-disabled category never shows the card"
+        );
+        assert!(
+            settled_approval_response(&frame("payment", "pay invoice 42"), &relaxed).is_none(),
+            "payment stays mandatory even when every toggle is off"
+        );
+    }
+
+    /// Observe/read-only still strips the shell: the exact tools that change
+    /// the machine — bash, edit, write — never reach a read-only engine's
+    /// native catalog, however the rest of the policy is shaped.
+    #[test]
+    fn the_read_only_posture_strips_shell_write_tools_from_the_native_catalog() {
+        let root =
+            std::env::temp_dir().join(format!("marble-read-only-strip-{}", std::process::id()));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let mut conversation = control_test_conversation(
+            &root,
+            &workspace,
+            ApprovalInbox::default(),
+            EventBus::default(),
+        );
+        conversation.agent_tools = Some(crate::tools::AgentTools {
+            native: crate::tools::all_native_tools(),
+            allowed: Vec::new(),
+            pebbles: None,
+        });
+        let writable = conversation.tool_options(false);
+        let native: Vec<String> = writable.native_tools.clone().unwrap_or_default();
+        assert!(
+            native.iter().any(|name| name == "bash"),
+            "the ordinary posture keeps the shell: {native:?}"
+        );
+        conversation.set_read_only_posture(true);
+        let read_only = conversation.tool_options(false);
+        let stripped: Vec<String> = read_only.native_tools.clone().unwrap_or_default();
+        for tool in crate::tools::CORE_WRITE_TOOLS {
+            assert!(
+                !stripped.iter().any(|name| name == tool),
+                "read-only must strip {tool}: {stripped:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]

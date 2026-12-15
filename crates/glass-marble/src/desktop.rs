@@ -41,6 +41,11 @@ const MAX_DESKTOP_STREAM_VIEWERS: usize = 4;
 const DESKTOP_STREAM_FRAME_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_OWNER_PASTE_BYTES: usize = 64 * 1024;
 const OWNER_INPUT_TIMEOUT: Duration = Duration::from_secs(4);
+const MINIMUM_DESKTOP_AGENT_PROTOCOL: u64 = 3;
+
+fn desktop_agent_protocol_is_current(status: &Value) -> bool {
+    status["agentProtocol"].as_u64().unwrap_or(0) >= MINIMUM_DESKTOP_AGENT_PROTOCOL
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Owner {
@@ -918,7 +923,7 @@ impl DesktopProxy {
 
     #[cfg(target_os = "linux")]
     fn agent_is_current(&self, status: &Value, manager: &DesktopManager) -> bool {
-        if status["agentProtocol"].as_u64().unwrap_or(0) < 2 {
+        if !desktop_agent_protocol_is_current(status) {
             return false;
         }
         let Some(pid) = status["agentPid"].as_u64().filter(|pid| *pid > 0) else {
@@ -2554,6 +2559,19 @@ mod tests {
     }
 
     #[test]
+    fn owner_input_requires_the_protocol_that_implements_it() {
+        assert!(desktop_agent_protocol_is_current(
+            &json!({"agentProtocol":3,"sessionId":"session-current"})
+        ));
+        assert!(!desktop_agent_protocol_is_current(
+            &json!({"agentProtocol":2,"sessionId":"session-current"})
+        ));
+        assert!(!desktop_agent_protocol_is_current(
+            &json!({"sessionId":"session-current"})
+        ));
+    }
+
+    #[test]
     fn only_pre_injection_owner_input_errors_are_retryable() {
         for error in [
             "The managed desktop session changed; call desktop_status and observe again",
@@ -2714,7 +2732,7 @@ mod tests {
         let listener = UnixListener::bind(&socket).unwrap();
         let server = std::thread::spawn(move || {
             let status = format!(
-                "{{\"agentProtocol\":2,\"agentPid\":{},\"sessionId\":\"owner-session\"}}\n",
+                "{{\"agentProtocol\":3,\"agentPid\":{},\"sessionId\":\"owner-session\"}}\n",
                 std::process::id()
             );
             let mut status_requests = 0usize;
@@ -2808,7 +2826,7 @@ mod tests {
                             "session-new"
                         };
                         let status = format!(
-                            "{{\"agentProtocol\":2,\"agentPid\":{},\"sessionId\":\"{session}\"}}\n",
+                            "{{\"agentProtocol\":3,\"agentPid\":{},\"sessionId\":\"{session}\"}}\n",
                             std::process::id()
                         );
                         stream
@@ -2871,11 +2889,11 @@ mod tests {
         let server = std::thread::spawn(move || {
             // The proxy now attaches to the managed desktop before dispatching:
             // it probes agent status until the session id appears, then sends
-            // the action. Answer every status probe as a current protocol-2
+            // the action. Answer every status probe as a current protocol-3
             // agent (the test process is not a private agent binary, so the
             // proxy treats it as adoptable) and return the input request.
             let status = format!(
-                "{{\"agentProtocol\":2,\"agentPid\":{},\"sessionId\":\"session-current\"}}\n",
+                "{{\"agentProtocol\":3,\"agentPid\":{},\"sessionId\":\"session-current\"}}\n",
                 std::process::id()
             );
             for _ in 0..8 {
@@ -2941,10 +2959,10 @@ mod tests {
         let socket = root.join("desktop-agent.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let server = std::thread::spawn(move || {
-            // Answer the attach-time status probes as a current protocol-2
+            // Answer the attach-time status probes as a current protocol-3
             // agent until the screenshot's frame request arrives.
             let status = format!(
-                "{{\"agentProtocol\":2,\"agentPid\":{},\"sessionId\":\"session-7\"}}\n",
+                "{{\"agentProtocol\":3,\"agentPid\":{},\"sessionId\":\"session-7\"}}\n",
                 std::process::id()
             );
             for _ in 0..8 {
@@ -3013,9 +3031,9 @@ mod tests {
         let server = std::thread::spawn(move || {
             // The attach path probes status before the wait itself reads the
             // pre-frame sequence, so answer every status probe as a current
-            // protocol-2 agent until the frame request arrives.
+            // protocol-3 agent until the frame request arrives.
             let status = format!(
-                "{{\"agentProtocol\":2,\"agentPid\":{},\"sessionId\":\"session-9\",\"frameSeq\":1}}\n",
+                "{{\"agentProtocol\":3,\"agentPid\":{},\"sessionId\":\"session-9\",\"frameSeq\":1}}\n",
                 std::process::id()
             );
             for _ in 0..8 {
@@ -3440,7 +3458,7 @@ mod tests {
         let server_requests = Arc::clone(&requests);
         let server = std::thread::spawn(move || {
             let status = format!(
-                "{{\"agentProtocol\":2,\"agentPid\":{},\"sessionId\":\"session-batch\",\"frameSeq\":41}}\n",
+                "{{\"agentProtocol\":3,\"agentPid\":{},\"sessionId\":\"session-batch\",\"frameSeq\":41}}\n",
                 std::process::id()
             );
             for _ in 0..24 {
@@ -3545,7 +3563,7 @@ mod tests {
         let server_requests = Arc::clone(&requests);
         let server = std::thread::spawn(move || {
             let status = format!(
-                "{{\"agentProtocol\":2,\"agentPid\":{},\"sessionId\":\"session-launch\",\"frameSeq\":50}}\n",
+                "{{\"agentProtocol\":3,\"agentPid\":{},\"sessionId\":\"session-launch\",\"frameSeq\":50}}\n",
                 std::process::id()
             );
             for _ in 0..24 {

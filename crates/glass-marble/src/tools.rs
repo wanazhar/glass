@@ -874,6 +874,12 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
                             "required": ["path", "contentBase64"],
                             "additionalProperties": false
                         }
+                    },
+                    "cli": {
+                        "type": "array",
+                        "maxItems": 8,
+                        "items": {"type": "string", "maxLength": 64},
+                        "description": "Operator CLIs this skill's runs may use, such as gh. The operator allowance is still the ceiling; declaring a CLI the owner never allowed grants nothing."
                     }
                 },
                 "required": ["name", "whenToUse", "steps"],
@@ -882,7 +888,7 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: SKILL_RUN.into(),
-            description: "Run one saved skill's executable entrypoint in the sandboxed workspace                  and return its bounded output. Input is passed as the first argument and                  MARBLE_SKILL_INPUT."
+            description: "Run one saved skill's executable entrypoint and return its bounded output.                  Input is passed as the first argument and MARBLE_SKILL_INPUT. Runs share the                  host like the owner's terminal unless the owner turns confinement on, which                  jails them in the strict sandbox."
                 .into(),
             input_schema: json!({
                 "type": "object",

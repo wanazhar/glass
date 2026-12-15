@@ -913,6 +913,11 @@ pub struct Conversation {
     autonomy: Option<crate::control::AutonomySettings>,
     /// A budget stop left the engine busy; replace it before the next turn.
     stale_runtime: bool,
+    /// The confinement posture the live engine actually spawned with. The
+    /// factory closure stamps it on every spawn; the reuse path compares it
+    /// against the owner's current setting so flipping confinement retires
+    /// running engines instead of leaving them in the old posture.
+    posture_stamp: std::sync::Arc<std::sync::Mutex<Option<bool>>>,
     /// The current turn handed off or delegated and ends without a reply.
     routed: bool,
     /// Marble names this conversation's owner may ask, for the ask enum.
@@ -1140,6 +1145,24 @@ fn scoped_core_config(
         .open(destination.join("config.toml"))?
         .write_all(config.to_string().as_bytes())?;
     Ok(root)
+}
+
+#[cfg(target_os = "linux")]
+fn apply_linux_engine_env(command: &mut Command, root: &Path, confinement: bool) {
+    if !confinement {
+        // Unconfined engines share the host exactly: no rewritten cache,
+        // config, bytecode or temp locations. The browser child carries its
+        // own scoped cache and config regardless of posture.
+        return;
+    }
+    // Confinement rewrites the environment the way a jail must.
+    command.env("XDG_CACHE_HOME", root.join(".browser-cache"));
+    command.env("GLASS_CACHE_HOME", root.join(".browser-cache"));
+    command.env("GLASS_CONFIG_HOME", root.join(".browser-config"));
+    command.env("PYTHONPYCACHEPREFIX", root.join(".tmp").join("pycache"));
+    for key in ["TMPDIR", "TMP", "TEMP"] {
+        command.env(key, root.join(".tmp"));
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1725,6 +1748,7 @@ impl Conversation {
             agent_tools: None,
             autonomy: None,
             stale_runtime: false,
+            posture_stamp: std::sync::Arc::new(std::sync::Mutex::new(None)),
             routed: false,
             roster: Vec::new(),
             is_lead: false,
@@ -1927,10 +1951,16 @@ impl Conversation {
         std::fs::create_dir_all(&root).map_err(MarbleError::Io)?;
         let root = root.canonicalize().map_err(MarbleError::Io)?;
         migrate_shared_chat_memory(&root, &cwd);
+        let posture_stamp = std::sync::Arc::new(std::sync::Mutex::new(None::<bool>));
         if let Some(mut cached) = self.scoped_runtimes.remove(id)
             && !cached.transport_failed
             && !cached.stopped
             && !cached.stale_runtime
+            && *cached
+                .posture_stamp
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                == Some(confinement)
         {
             cached.refresh_scoped_runtime(self, &cwd, zone)?;
             cached.product = self.product.clone();
@@ -1947,6 +1977,9 @@ impl Conversation {
             let cwd = cwd.clone();
             let host_cwd = self.cwd.clone();
             let product = self.product.clone();
+            let keeper: std::sync::Arc<std::sync::Mutex<Vec<ScopedCoreConfig>>> =
+                std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let stamp = posture_stamp.clone();
             let source = core_config_source(&factory().map_err(MarbleError::Io)?, &host_cwd);
             std::sync::Arc::new(move || {
                 // The confinement toggle applies to the next engine start, not
@@ -1962,6 +1995,7 @@ impl Conversation {
                             .confinement
                     })
                     .unwrap_or(confinement);
+                *stamp.lock().unwrap_or_else(|error| error.into_inner()) = Some(confinement);
                 let config = scoped_core_config(&source, &root, &cli_tools, confinement)?;
                 let engine = factory()?;
                 let mut command = if confinement {
@@ -1975,11 +2009,17 @@ impl Conversation {
                     // through variables nothing else reads.
                     engine
                 };
-                let ScopedCoreConfig(path) = &config;
-                command.env("GLASS_CORE_CONFIG_HOME", path);
+                {
+                    let ScopedCoreConfig(path) = &config;
+                    command.env("GLASS_CORE_CONFIG_HOME", path);
+                }
                 if !confinement {
                     command.env("GLASS_CORE_DATA_HOME", root.join(".core-data"));
                 }
+                keeper
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push(config);
                 match std::fs::metadata(source.join("auth.json")) {
                     Ok(_) => connect_core_auth_broker(&engine, &mut command, &host_cwd)?,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1995,6 +2035,9 @@ impl Conversation {
             let root = root.clone();
             let host_cwd = self.cwd.clone();
             let product = self.product.clone();
+            let keeper: std::sync::Arc<std::sync::Mutex<Vec<ScopedCoreConfig>>> =
+                std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let stamp = posture_stamp.clone();
             let source = core_config_source(&factory().map_err(MarbleError::Io)?, &host_cwd);
             std::sync::Arc::new(move || {
                 // Same live read as macOS: on Linux the posture travels inside
@@ -2010,18 +2053,23 @@ impl Conversation {
                             .confinement
                     })
                     .unwrap_or(confinement);
+                *stamp.lock().unwrap_or_else(|error| error.into_inner()) = Some(confinement);
                 let config = scoped_core_config(&source, &root, &cli_tools, confinement)?;
                 let mut command = factory()?;
-                let ScopedCoreConfig(path) = &config;
-                command.env("GLASS_CORE_CONFIG_HOME", path);
-                command.env("GLASS_CORE_DATA_HOME", root.join(".core-data"));
-                command.env("XDG_CACHE_HOME", root.join(".browser-cache"));
-                command.env("GLASS_CACHE_HOME", root.join(".browser-cache"));
-                command.env("GLASS_CONFIG_HOME", root.join(".browser-config"));
-                command.env("PYTHONPYCACHEPREFIX", root.join(".tmp").join("pycache"));
-                for key in ["TMPDIR", "TMP", "TEMP"] {
-                    command.env(key, root.join(".tmp"));
+                {
+                    let ScopedCoreConfig(path) = &config;
+                    command.env("GLASS_CORE_CONFIG_HOME", path);
+                    command.env("GLASS_CORE_DATA_HOME", root.join(".core-data"));
                 }
+                apply_linux_engine_env(&mut command, &root, confinement);
+                // The generated config must outlive the spawn: core reads it
+                // after the child starts, not before. Keeping every
+                // generation in the runtime's keeper preserves the original
+                // drop hygiene without deleting a live engine's config.
+                keeper
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push(config);
                 Ok(command)
             })
         };
@@ -2039,6 +2087,7 @@ impl Conversation {
             self.events.clone(),
         )?;
         scoped.product = self.product.clone();
+        scoped.posture_stamp = posture_stamp;
         scoped.store = self.store.clone();
         scoped.shutdown_requested = Arc::clone(&self.shutdown_requested);
         scoped.model = self.model.clone();
@@ -5282,6 +5331,168 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_engine_env_is_untouched_by_default_and_rewritten_when_confined() {
+        let root = std::env::temp_dir().join(format!(
+            "glass-marble-engine-env-{}",
+            crate::next_request_id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let envs = |confinement| {
+            let mut command = Command::new("/bin/sh");
+            super::apply_linux_engine_env(&mut command, &root, confinement);
+            command
+                .get_envs()
+                .filter_map(|(key, value)| value.map(|_| key.to_string_lossy().to_string()))
+                .collect::<Vec<_>>()
+        };
+        let shared = envs(false);
+        for key in [
+            "XDG_CACHE_HOME",
+            "GLASS_CACHE_HOME",
+            "GLASS_CONFIG_HOME",
+            "PYTHONPYCACHEPREFIX",
+            "TMPDIR",
+            "TMP",
+            "TEMP",
+        ] {
+            assert!(
+                !shared.contains(&key.to_string()),
+                "default posture leaves {key} exactly as the owner has it"
+            );
+        }
+        let confined = envs(true);
+        for key in ["XDG_CACHE_HOME", "TMPDIR"] {
+            assert!(
+                confined.contains(&key.to_string()),
+                "confined engines redirect {key} into the chat"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn flipping_confinement_retires_running_engines_and_renders_the_new_posture() {
+        let root =
+            std::env::temp_dir().join(format!("glass-marble-flip-{}", crate::next_request_id()));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let store = crate::store::StateStore::new(root.join("state.json"));
+        let approvals = ApprovalInbox::default();
+        let events = EventBus::default();
+        let mut state = ProductState::default();
+        state.control.profile = crate::control::ControlProfile::Workspace;
+        state.control.confinement = false;
+        let product = Arc::new(Mutex::new(state));
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/fake_glass_core_runtime.py");
+        let mut conversation = control_test_conversation(&root, &workspace, approvals, events);
+        conversation.set_store(Some(&store));
+        conversation = conversation
+            .with_product(product.clone())
+            .with_respawn(move || {
+                let mut command = Command::new("python3");
+                command.arg(&fixture);
+                command
+            });
+        let id = "flipchat";
+        let generations = |store: &crate::store::StateStore| {
+            let root = store.conversation_root(id).unwrap();
+            let mut generations: Vec<_> = std::fs::read_dir(&root)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|entry| entry.file_name().to_string_lossy().to_string())
+                        .filter(|name| name.starts_with(".core-config-"))
+                        .collect()
+                })
+                .unwrap_or_default();
+            generations.sort();
+            generations
+        };
+        let render = |store: &crate::store::StateStore, generation: &str| {
+            let path = store
+                .conversation_root(id)
+                .unwrap()
+                .join(generation)
+                .join("glass-core")
+                .join("config.toml");
+            std::fs::read_to_string(path).unwrap_or_default()
+        };
+        let confinement = |product: &Arc<Mutex<ProductState>>, value: bool| {
+            product
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .control
+                .confinement = value;
+        };
+        // Cache the scoped engine the way close_scoped_runtime does for a
+        // conversation with live background jobs: the engine keeps running
+        // inside the parent's cache.
+        let scope_and_cache = |conversation: &mut Conversation, id: &str| {
+            let scoped = conversation
+                .scoped_runtime(id, None)
+                .unwrap()
+                .expect("private storage scopes an engine");
+            conversation.scoped_runtimes.insert(id.to_string(), scoped);
+        };
+
+        // Unconfined start: one engine, one config generation, sharing
+        // posture. The generation's name identities the engine's config: a
+        // respawned engine generates a fresh one, and the retired engine's
+        // is cleaned up when it drops.
+        scope_and_cache(&mut conversation, id);
+        assert_eq!(generations(&store).len(), 1, "one engine, one config");
+        let first_name = generations(&store)[0].clone();
+        let first = render(&store, &first_name);
+        assert!(
+            first.contains("sandbox = \"off\""),
+            "unconfined start shares the host: {first}"
+        );
+
+        // Same posture again: the cached engine is reused, nothing respawns.
+        scope_and_cache(&mut conversation, id);
+        assert_eq!(
+            generations(&store),
+            vec![first_name.clone()],
+            "an unchanged posture reuses the live engine"
+        );
+
+        // Flip on: the cached engine's stamp mismatches, so the next turn
+        // spawns a new engine instead of reusing the unconfined one.
+        confinement(&product, true);
+        scope_and_cache(&mut conversation, id);
+        let names = generations(&store);
+        assert_eq!(names.len(), 1, "the retired engine's config is cleaned up");
+        assert_ne!(
+            names[0], first_name,
+            "the unconfined engine is retired, not reused"
+        );
+        let second = render(&store, &names[0]);
+        assert!(
+            second.contains("sandbox = \"strict\""),
+            "the flipped engine renders strict: {second}"
+        );
+        assert!(
+            second.contains("sandbox_env = \"scrub\""),
+            "the flipped engine scrubs: {second}"
+        );
+
+        // Flip back off: same retirement in the other direction.
+        confinement(&product, false);
+        scope_and_cache(&mut conversation, id);
+        let names = generations(&store);
+        assert_eq!(names.len(), 1, "flip back retires again");
+        let third = render(&store, &names[0]);
+        assert!(
+            third.contains("sandbox = \"off\""),
+            "the unflipped engine shares the host again: {third}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires GLASS_CORE_TEST_BINARY pointing to a built Core"]
@@ -5962,6 +6173,7 @@ mod tests {
             agent_tools: None,
             autonomy: None,
             stale_runtime: false,
+            posture_stamp: std::sync::Arc::new(std::sync::Mutex::new(None)),
             routed: false,
             roster: Vec::new(),
             is_lead: false,
@@ -6375,6 +6587,7 @@ for line in sys.stdin:
             agent_tools: None,
             autonomy: None,
             stale_runtime: false,
+            posture_stamp: std::sync::Arc::new(std::sync::Mutex::new(None)),
             routed: false,
             roster: Vec::new(),
             is_lead: false,

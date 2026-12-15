@@ -382,13 +382,267 @@ pub fn refresh_process_path() {
     }
 }
 
-/// Rewrite the installed unit when this invocation is the service
-/// configuration but the file on disk is stale — the upgrade path for hosts
-/// whose unit was written by an older binary. The gate is the rendered command
-/// line: an interactive run with different arguments must never overwrite the
-/// service definition, while the service restarting into a new binary renders
-/// the same command line and only ever updates the baked PATH and cosmetics.
-/// Returns what happened, for the startup log.
+/// Decode the word quoting systemd accepts in command lines. This is not a
+/// shell parser — there is no expansion — but double quotes, single quotes,
+/// and backslashes decide whether one installed unit really invokes this
+/// binary with these arguments. Returning `None` is deliberately conservative:
+/// an unusual unit is left untouched rather than rewritten on a guess.
+fn parse_systemd_words(input: &str) -> Option<Vec<String>> {
+    #[derive(PartialEq)]
+    enum Quote {
+        None,
+        Single,
+        Double,
+    }
+
+    let mut words = Vec::new();
+    let mut current: Option<String> = None;
+    let mut quote = Quote::None;
+    let mut chars = input.chars().peekable();
+    while let Some(character) = chars.next() {
+        match quote {
+            Quote::None if character.is_whitespace() => {
+                if let Some(word) = current.take() {
+                    words.push(word);
+                }
+            }
+            Quote::None if character == '\\' => {
+                let next = chars.next()?;
+                current.get_or_insert_with(String::new).push(next);
+            }
+            Quote::None if character == '\'' => {
+                current.get_or_insert_with(String::new);
+                quote = Quote::Single;
+            }
+            Quote::None if character == '"' => {
+                current.get_or_insert_with(String::new);
+                quote = Quote::Double;
+            }
+            Quote::Single if character == '\'' => quote = Quote::None,
+            Quote::Double if character == '"' => quote = Quote::None,
+            Quote::Double if character == '\\' => {
+                let next = chars.next()?;
+                current.get_or_insert_with(String::new).push(next);
+            }
+            _ => current.get_or_insert_with(String::new).push(character),
+        }
+    }
+    if quote != Quote::None {
+        return None;
+    }
+    if let Some(word) = current.take() {
+        words.push(word);
+    }
+    Some(words)
+}
+
+fn expected_invocation(spec: &ServiceSpec) -> Vec<String> {
+    let mut expected = vec![spec.binary.display().to_string()];
+    expected.extend(spec.arguments());
+    expected
+}
+
+/// The one command a systemd unit runs, after honouring the empty-ExecStart
+/// reset rule. Anything more complicated is not the generated service shape,
+/// so the refresh leaves it alone.
+fn systemd_invocation(unit: &str) -> Option<Vec<String>> {
+    let mut in_service = false;
+    let mut commands = Vec::new();
+    for line in unit.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_service = trimmed == "[Service]";
+            continue;
+        }
+        if !in_service || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some(value) = trimmed.strip_prefix("ExecStart=") else {
+            continue;
+        };
+        if value.trim().is_empty() {
+            commands.clear();
+        } else {
+            commands.push(parse_systemd_words(value)?);
+        }
+    }
+    (commands.len() == 1).then(|| commands.remove(0))
+}
+
+fn systemd_assignments(value: &str) -> Option<Vec<(String, String)>> {
+    let words = parse_systemd_words(value)?;
+    let mut assignments = Vec::new();
+    for word in words {
+        let (name, assignment) = word.split_once('=')?;
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '_')
+        {
+            return None;
+        }
+        assignments.push((name.to_string(), assignment.to_string()));
+    }
+    Some(assignments)
+}
+
+/// Update only the service manager's PATH in a systemd unit, preserving every
+/// unrelated directive byte for byte. Units whose environment syntax is more
+/// clever than the generated single-assignment line are left untouched instead
+/// of being simplified or partially rewritten.
+fn refresh_systemd_path(unit: &str, path_value: &str) -> Option<String> {
+    let mut lines = unit.lines().map(str::to_owned).collect::<Vec<_>>();
+    let mut in_service = false;
+    let mut path_line = None;
+    let mut last_environment = None;
+    let mut service_end = lines.len();
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            if in_service && service_end == lines.len() {
+                service_end = index;
+            }
+            in_service = trimmed == "[Service]";
+            continue;
+        }
+        if !in_service || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some(value) = trimmed.strip_prefix("Environment=") else {
+            continue;
+        };
+        last_environment = Some(index);
+        let assignments = systemd_assignments(value)?;
+        if assignments.iter().any(|(name, _)| name == "PATH") {
+            // One PATH-only assignment is the managed line. A multi-assignment
+            // line, or a second PATH assignment, has operator semantics this
+            // refresh cannot safely reorganize.
+            if assignments.len() != 1 || path_line.is_some() {
+                return None;
+            }
+            path_line = Some(index);
+        }
+    }
+    if in_service && service_end == lines.len() {
+        service_end = lines.len();
+    }
+    let managed = format!("Environment=PATH={}", quote(path_value));
+    if let Some(index) = path_line {
+        let indent = lines[index]
+            .chars()
+            .take_while(|character| character.is_whitespace())
+            .collect::<String>();
+        lines[index] = format!("{indent}{managed}");
+    } else {
+        // PATH is managed service state, so add it when an older unit predates
+        // it. Everything else stays exactly where the operator put it.
+        let insert_at = last_environment.map_or(service_end, |index| index + 1);
+        lines.insert(insert_at, managed);
+    }
+    let mut refreshed = lines.join("\n");
+    if unit.ends_with('\n') {
+        refreshed.push('\n');
+    }
+    Some(refreshed)
+}
+
+fn xml_unescape(value: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some(position) = rest.find('&') {
+        out.push_str(&rest[..position]);
+        rest = &rest[position..];
+        let end = rest.find(';')?;
+        let entity = &rest[..=end];
+        let decoded = match entity {
+            "&amp;" => '&',
+            "&lt;" => '<',
+            "&gt;" => '>',
+            "&quot;" => '"',
+            "&apos;" => '\'',
+            _ if entity.starts_with("&#x") || entity.starts_with("&#X") => {
+                let digits = entity
+                    .trim_start_matches("&#x")
+                    .trim_start_matches("&#X")
+                    .trim_end_matches(';');
+                char::from_u32(u32::from_str_radix(digits, 16).ok()?)?
+            }
+            _ if entity.starts_with("&#") => {
+                let digits = entity.trim_start_matches("&#").trim_end_matches(';');
+                char::from_u32(digits.parse::<u32>().ok()?)?
+            }
+            _ => return None,
+        };
+        out.push(decoded);
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// Extract the ProgramArguments array from the generated plist shape. The
+/// parser is intentionally narrow: a plist it cannot understand is a plist it
+/// must not rewrite.
+fn launchd_invocation(plist: &str) -> Option<Vec<String>> {
+    let key = plist.find("<key>ProgramArguments</key>")?;
+    let after_key = key + "<key>ProgramArguments</key>".len();
+    let array_start = plist[after_key..].find("<array>")? + after_key + "<array>".len();
+    let array_end = plist[array_start..].find("</array>")? + array_start;
+    let array = &plist[array_start..array_end];
+    let mut arguments = Vec::new();
+    let mut rest = array;
+    while !rest.trim().is_empty() {
+        rest = rest.trim_start();
+        if !rest.starts_with("<string>") {
+            return None;
+        }
+        let end = rest.find("</string>")?;
+        arguments.push(xml_unescape(&rest["<string>".len()..end])?);
+        rest = &rest[end + "</string>".len()..];
+    }
+    Some(arguments)
+}
+
+/// Update only the PATH string inside EnvironmentVariables in a launchd
+/// plist, keeping every other key, comment, and custom setting untouched.
+fn refresh_launchd_path(plist: &str, path_value: &str) -> Option<String> {
+    let environment_key = plist.find("<key>EnvironmentVariables</key>")?;
+    let after_environment = environment_key + "<key>EnvironmentVariables</key>".len();
+    let dict_start = plist[after_environment..].find("<dict>")? + after_environment;
+    let dict_end = plist[dict_start..].find("</dict>")? + dict_start;
+    let dictionary = &plist[dict_start..dict_end];
+    if let Some(path_key) = dictionary.find("<key>PATH</key>") {
+        let absolute_key = dict_start + path_key;
+        let after_key = absolute_key + "<key>PATH</key>".len();
+        let string_start = plist[after_key..].find("<string>")? + after_key + "<string>".len();
+        let string_end = plist[string_start..].find("</string>")? + string_start;
+        if string_end > dict_end {
+            return None;
+        }
+        let mut refreshed = String::with_capacity(plist.len() + path_value.len());
+        refreshed.push_str(&plist[..string_start]);
+        refreshed.push_str(&escape_xml(path_value));
+        refreshed.push_str(&plist[string_end..]);
+        Some(refreshed)
+    } else {
+        let insertion = format!(
+            "        <key>PATH</key>\n        <string>{}</string>\n",
+            escape_xml(path_value)
+        );
+        let mut refreshed = String::with_capacity(plist.len() + insertion.len());
+        refreshed.push_str(&plist[..dict_end]);
+        refreshed.push_str(&insertion);
+        refreshed.push_str(&plist[dict_end..]);
+        Some(refreshed)
+    }
+}
+
+/// Refresh the managed PATH in the installed unit when this invocation is the
+/// service configuration — the upgrade path for hosts whose unit was written
+/// by an older binary. The gate is the exact parsed invocation: an interactive
+/// run with different arguments must never overwrite the service definition.
+/// Custom operator settings are not part of the managed render, so refreshing
+/// changes PATH and nothing else. Returns what happened, for the startup log.
 pub fn refresh_installation(platform: ServicePlatform, spec: &ServiceSpec) -> Option<&'static str> {
     let path = target_path(platform).ok()?;
     refresh_installation_at(platform, spec, &path, true)
@@ -403,26 +657,23 @@ fn refresh_installation_at(
     reload: bool,
 ) -> Option<&'static str> {
     let existing = std::fs::read_to_string(path).ok()?;
-    let rendered = render(platform, spec);
-    if existing == rendered {
+    let expected = expected_invocation(spec);
+    let invocation = match platform {
+        ServicePlatform::Systemd => systemd_invocation(&existing),
+        ServicePlatform::Launchd => launchd_invocation(&existing),
+    }?;
+    if invocation != expected {
         return None;
     }
-    let same_invocation = match platform {
-        ServicePlatform::Systemd => {
-            existing.contains(&format!("ExecStart={}", spec.command_line()))
-        }
-        ServicePlatform::Launchd => {
-            existing.contains(&spec.binary.display().to_string())
-                && spec
-                    .arguments()
-                    .iter()
-                    .all(|argument| existing.contains(argument.as_str()))
-        }
-    };
-    if !same_invocation {
+    let current_path = service_path();
+    let refreshed = match platform {
+        ServicePlatform::Systemd => refresh_systemd_path(&existing, &current_path),
+        ServicePlatform::Launchd => refresh_launchd_path(&existing, &current_path),
+    }?;
+    if refreshed == existing {
         return None;
     }
-    std::fs::write(path, rendered).ok()?;
+    std::fs::write(path, refreshed).ok()?;
     // systemd caches unit files; the reload is best-effort because the next
     // restart rereads the file regardless. launchd rereads at every load.
     if reload && matches!(platform, ServicePlatform::Systemd) {
@@ -433,7 +684,7 @@ fn refresh_installation_at(
             .stderr(std::process::Stdio::null())
             .status();
     }
-    Some("rewrote the installed service definition with the current render")
+    Some("rewrote the installed service PATH without disturbing custom settings")
 }
 
 #[cfg(test)]
@@ -487,33 +738,49 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_unit_is_rewritten_only_for_the_same_invocation() {
+    fn a_stale_unit_refreshes_only_path_and_preserves_custom_settings() {
         let root =
             std::env::temp_dir().join(format!("glass-marble-service-test-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let unit = root.join("dev.glass.marble.service");
         let service = spec();
         let fresh = render(ServicePlatform::Systemd, &service);
+        let managed_path = fresh
+            .lines()
+            .find(|line| line.starts_with("Environment=PATH="))
+            .expect("the render carries the managed PATH")
+            .to_string();
 
-        // A unit written by an older binary: same command line, different PATH.
-        let stale = fresh.replacen(
-            "Environment=PATH=",
-            "Environment=PATH=/usr/bin:/bin # stale marker removed by mismatch:",
-            1,
-        );
+        // A unit written by an older binary plus operator customizations: the
+        // PATH refresh must not strip EnvironmentFile or unrelated variables.
+        let stale = fresh
+            .replacen(&managed_path, "Environment=PATH=/stale", 1)
+            .replacen(
+                "Environment=PATH=/stale
+",
+                "Environment=PATH=/stale
+EnvironmentFile=/etc/glass-marble/token.env
+Environment=GLASS_EXAMPLE_CUSTOM=keep-me
+",
+                1,
+            );
         assert_ne!(stale, fresh, "the stale render really differs");
         std::fs::write(&unit, &stale).unwrap();
         assert_eq!(
             refresh_installation_at(ServicePlatform::Systemd, &service, &unit, false),
-            Some("rewrote the installed service definition with the current render")
+            Some("rewrote the installed service PATH without disturbing custom settings")
         );
-        assert_eq!(
-            std::fs::read_to_string(&unit).unwrap(),
-            fresh,
-            "the unit now matches the current render"
+        let expected = stale.replacen("Environment=PATH=/stale", &managed_path, 1);
+        let refreshed = std::fs::read_to_string(&unit).unwrap();
+        assert_eq!(refreshed, expected);
+        assert!(refreshed.contains("EnvironmentFile=/etc/glass-marble/token.env"));
+        assert!(refreshed.contains("Environment=GLASS_EXAMPLE_CUSTOM=keep-me"));
+        assert_ne!(
+            refreshed, fresh,
+            "custom settings are not flattened back into the stock render"
         );
 
-        // A fresh unit is left alone.
+        // A correct unit is left alone.
         assert_eq!(
             refresh_installation_at(ServicePlatform::Systemd, &service, &unit, false),
             None
@@ -529,6 +796,62 @@ mod tests {
             None
         );
         assert_eq!(std::fs::read_to_string(&unit).unwrap(), stale);
+
+        // Substring resemblance is not invocation equality either: even when
+        // the expected command text appears inside a wrapper command, the file
+        // is not ours to rewrite.
+        let wrapped = fresh.replacen(
+            &format!("ExecStart={}", service.command_line()),
+            &format!("ExecStart=/bin/sh -c '{}'", service.command_line()),
+            1,
+        );
+        std::fs::write(&unit, &wrapped).unwrap();
+        assert_eq!(
+            refresh_installation_at(ServicePlatform::Systemd, &service, &unit, false),
+            None
+        );
+        assert_eq!(std::fs::read_to_string(&unit).unwrap(), wrapped);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_stale_launch_agent_refreshes_only_path_and_preserves_custom_keys() {
+        let root =
+            std::env::temp_dir().join(format!("glass-marble-launchd-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let plist_path = root.join("dev.glass.marble.plist");
+        let service = spec();
+        let fresh = render(ServicePlatform::Launchd, &service);
+        let managed_path = escape_xml(&service_path());
+        let stale = fresh
+            .replacen(
+                &format!("<string>{managed_path}</string>"),
+                "<string>/stale</string>",
+                1,
+            )
+            .replacen(
+                "    <key>RunAtLoad</key>",
+                "    <key>ThrottleInterval</key>
+    <integer>30</integer>
+    <key>RunAtLoad</key>",
+                1,
+            );
+        assert_ne!(stale, fresh);
+        std::fs::write(&plist_path, &stale).unwrap();
+
+        assert_eq!(
+            refresh_installation_at(ServicePlatform::Launchd, &service, &plist_path, false),
+            Some("rewrote the installed service PATH without disturbing custom settings")
+        );
+        let expected = stale.replacen(
+            "<string>/stale</string>",
+            &format!("<string>{managed_path}</string>"),
+            1,
+        );
+        let refreshed = std::fs::read_to_string(&plist_path).unwrap();
+        assert_eq!(refreshed, expected);
+        assert!(refreshed.contains("<key>ThrottleInterval</key>"));
+        assert!(refreshed.contains("<integer>30</integer>"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

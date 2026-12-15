@@ -537,8 +537,14 @@ fn start_capture_checked(
     auth_file: &Path,
     frames: &Arc<Mutex<Frames>>,
 ) -> Result<Child, String> {
+    let baseline_seq = frames
+        .lock()
+        .unwrap()
+        .current
+        .as_ref()
+        .map_or(0, |frame| frame.seq);
     let mut capture = start_capture(display, auth_file, frames)?;
-    if !super::capture::wait_for_first_frame(frames, &mut capture) {
+    if !super::capture::wait_for_first_frame(frames, &mut capture, baseline_seq) {
         super::capture::stop_child(&mut capture);
         return Err("Desktop capture did not produce a fresh frame".into());
     }
@@ -595,8 +601,19 @@ pub(super) fn start_capture(
         return Err("Desktop capture output unavailable".into());
     };
     let frame_sink = frames.clone();
-    let started = Instant::now();
-    thread::spawn(move || super::capture::read_frames(stdout, frame_sink, started));
+    let (started, epoch) = {
+        let mut state = frames.lock().unwrap();
+        state.epoch = state.epoch.saturating_add(1);
+        let epoch = state.epoch;
+        if let Some(started) = state.time_origin {
+            (started, epoch)
+        } else {
+            let started = Instant::now();
+            state.time_origin = Some(started);
+            (started, epoch)
+        }
+    };
+    thread::spawn(move || super::capture::read_frames(stdout, frame_sink, started, epoch));
     Ok(capture)
 }
 

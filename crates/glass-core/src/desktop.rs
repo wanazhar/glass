@@ -27,10 +27,12 @@ mod capture;
 mod clipboard;
 mod files;
 mod input;
+mod input_focus;
 mod process;
 mod recording;
 mod supervisor;
 mod updates;
+mod video;
 mod windows;
 use capture::Frames;
 
@@ -318,6 +320,23 @@ impl Lease {
     }
 }
 
+#[derive(Clone)]
+struct CaptureSession {
+    id: String,
+    workspace: PathBuf,
+    frames: Arc<Mutex<Frames>>,
+}
+
+impl CaptureSession {
+    fn new(session: &ManagedSession) -> Self {
+        Self {
+            id: session.id.clone(),
+            workspace: session.workspace.clone(),
+            frames: session.frames.clone(),
+        }
+    }
+}
+
 struct ManagedSession {
     id: String,
     display: String,
@@ -390,7 +409,14 @@ pub struct Desktop {
     /// Ensures concurrent first app launches share one registry warm-up.
     accessibility_registry_init: Mutex<()>,
     session: Mutex<Option<ManagedSession>>,
+    /// Capture lookup used by realtime video. Keeping it separate from the
+    /// mutable input session means a drag or key injection cannot freeze the
+    /// video path for the duration of that input.
+    capture_session: Mutex<Option<CaptureSession>>,
     region_checkpoints: Mutex<updates::Checkpoints>,
+    video_encoder: Mutex<Option<(String, video::H264Encoder)>>,
+    input_focus: Arc<Mutex<input_focus::InputFocusState>>,
+    input_focus_watcher: Arc<Mutex<input_focus::InputFocusWatcherState>>,
 }
 
 /// Preflight findings a human or model can act on before desktop work fails
@@ -530,7 +556,11 @@ impl Desktop {
             control: Mutex::new(()),
             accessibility_registry_init: Mutex::new(()),
             session: Mutex::new(None),
+            capture_session: Mutex::new(None),
             region_checkpoints: Mutex::new(updates::Checkpoints::default()),
+            video_encoder: Mutex::new(None),
+            input_focus: input_focus::shared_focus(),
+            input_focus_watcher: input_focus::shared_watcher(),
         }
     }
 
@@ -783,7 +813,12 @@ impl Desktop {
         let id = session.id.clone();
         let display = session.display.clone();
         let profile_id = session.profile_id.clone();
+        let capture_session = CaptureSession::new(&session);
         *guard = Some(session);
+        *self
+            .capture_session
+            .lock()
+            .map_err(|_| "Desktop capture state unavailable")? = Some(capture_session);
         Ok(
             json!({"started":true,"sessionId":id,"mode":"managedVirtualSession","environment":environment.as_str(),"lifecycle":lifecycle.as_str(),"profileId":profile_id,"displayId":display,"width":WIDTH,"height":HEIGHT}),
         )
@@ -870,7 +905,12 @@ impl Desktop {
                         .lock()
                         .map_err(|_| "Desktop state unavailable")?;
                     if guard.is_none() {
+                        let capture_session = CaptureSession::new(&session);
                         *guard = Some(session);
+                        *self
+                            .capture_session
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner()) = Some(capture_session);
                     }
                 }
                 Err(error) => {
@@ -1089,6 +1129,10 @@ impl Desktop {
             supervisor::stop(&self.profile_dir())?;
         }
         if guard.take().is_some() {
+            *self
+                .capture_session
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = None;
             Ok(json!({"stopped":true}))
         } else {
             Err("No managed desktop session is running".into())
@@ -1115,7 +1159,11 @@ impl Desktop {
             session.held_keys.clear();
             let _ = supervisor::write_lease(&self.profile_dir(), session.lease.as_str());
         }
-        guard.take();
+        if guard.take().is_some()
+            && let Ok(mut capture_session) = self.capture_session.lock()
+        {
+            *capture_session = None;
+        }
     }
 
     #[cfg(test)]
@@ -1206,11 +1254,100 @@ impl Desktop {
         self.input_for_session(role, None, value)
     }
 
+    /// Release transient XTest state after a realtime owner-input transport
+    /// disappears. Unlike a lease change this does not transfer control; it is
+    /// only the safety stop for keys or buttons whose release event was lost.
+    fn release_input_for_session(&self, expected_session_id: &str) -> Result<Value, String> {
+        let needs_restore = {
+            let guard = self
+                .session
+                .lock()
+                .map_err(|_| "Desktop state unavailable")?;
+            match guard.as_ref() {
+                Some(session) if session.id == expected_session_id => false,
+                Some(_) => {
+                    return Err(
+                        "The managed desktop session changed before input could be released".into(),
+                    );
+                }
+                None => true,
+            }
+        };
+        if needs_restore {
+            // A release can arrive just after Core restarted. Attaching the
+            // surviving reusable session is useful there because attachment
+            // itself releases any input left pressed by the crashed process.
+            // When a different session is already loaded, however, the stale
+            // release must not start or attach a replacement merely to fail.
+            self.restore_reusable_session()?;
+        }
+        let _control = self
+            .control
+            .lock()
+            .map_err(|_| "Desktop control unavailable")?;
+        let mut guard = self
+            .session
+            .lock()
+            .map_err(|_| "Desktop state unavailable")?;
+        let session = guard
+            .as_mut()
+            .ok_or("No managed desktop session is running")?;
+        if session.id != expected_session_id {
+            return Err(
+                "The managed desktop session changed before input could be released".into(),
+            );
+        }
+        let buttons = session.held_buttons.len();
+        let keys = session.held_keys.len();
+        input::release_held(
+            &session.display,
+            &session.auth_cookie,
+            &session.held_buttons,
+            &session.held_keys,
+        )
+        .map_err(|error| error.message().to_owned())?;
+        session.held_buttons.clear();
+        session.held_keys.clear();
+        session.scroll_x_remainder = 0.0;
+        session.scroll_y_remainder = 0.0;
+        session.accessibility_revision = session.accessibility_revision.saturating_add(1);
+        session.accessibility_targets.clear();
+        Ok(json!({
+            "released":true,
+            "sessionId":session.id,
+            "buttons":buttons,
+            "keys":keys,
+        }))
+    }
+
     fn input_for_session(
         &self,
         role: Lease,
         expected_session_id: Option<&str>,
         value: &Value,
+    ) -> Result<Value, InputError> {
+        self.input_for_session_with_policy(role, expected_session_id, value, true)
+    }
+
+    /// Inject input already authorized as the realtime owner's direct control.
+    /// Marble arbitrates owner/agent possession above this private socket, so
+    /// the Core agent lease must not make the owner's own keystrokes depend on
+    /// a lease transfer that the Marble product does not use. A read-only
+    /// desktop remains an explicit safety posture and still refuses input.
+    fn owner_input_for_session(
+        &self,
+        expected_session_id: Option<&str>,
+        value: &Value,
+    ) -> Result<Value, InputError> {
+        self.input_for_session_with_policy(Lease::Human, expected_session_id, value, false)
+    }
+
+    fn input_for_session_with_policy(
+        &self,
+        role: Lease,
+        expected_session_id: Option<&str>,
+        value: &Value,
+        enforce_caller_lease: bool,
     ) -> Result<Value, InputError> {
         self.restore_reusable_session()
             .map_err(|_| InputError::Unavailable)?;
@@ -1222,11 +1359,16 @@ impl Desktop {
                 "The managed desktop session changed; call desktop_status and observe again",
             ));
         }
-        require_lease(role, session.lease)?;
+        if enforce_caller_lease {
+            require_lease(role, session.lease)?;
+        } else if session.lease == Lease::ReadOnly {
+            return Err(InputError::LeaseConflict("read-only"));
+        }
         let action = value
             .get("action")
             .and_then(Value::as_str)
             .ok_or(InputError::Invalid("Missing action"))?;
+        let verify_focus = verify_focus_enabled(value);
         let xauthority = session.directory.join("Xauthority");
         let keyboard_input = matches!(action, "key" | "key-tap" | "key-chord" | "text");
         let requested_app = value.get("app").and_then(Value::as_str).map(str::to_owned);
@@ -1271,8 +1413,12 @@ impl Desktop {
                 }
             }
         }
-        let before_focus = windows::focused_window(&session.display, &xauthority);
-        if keyboard_input {
+        let before_focus = if keyboard_input && verify_focus {
+            windows::focused_window(&session.display, &xauthority)
+        } else {
+            None
+        };
+        if keyboard_input && verify_focus {
             if before_focus.is_none() {
                 return Ok(json!({
                     "sent": false,
@@ -1292,17 +1438,6 @@ impl Desktop {
                     "reason": format!("the focused window is not {app}, so keyboard input was not injected"),
                     "focusedApp": before_focus.as_ref().and_then(|focused| focused["app"].as_str()).unwrap_or_default(),
                 }));
-            }
-        }
-        if action == "text" {
-            let text = value
-                .get("text")
-                .and_then(Value::as_str)
-                .ok_or(InputError::Invalid("text must be a string"))?;
-            if unicode_text_conflicts_with_held_modifiers(text, &session.held_keys) {
-                return Err(InputError::Invalid(
-                    "release Control and Shift before entering Unicode text",
-                ));
             }
         }
         if action == "scroll" {
@@ -1352,7 +1487,7 @@ impl Desktop {
         }
         session.accessibility_revision = session.accessibility_revision.saturating_add(1);
         session.accessibility_targets.clear();
-        if keyboard_input {
+        if keyboard_input && verify_focus {
             thread::sleep(Duration::from_millis(80));
             let focus_may_change = keyboard_input_may_move_focus(action, value);
             let after_focus = windows::focused_window(&session.display, &xauthority);
@@ -1406,14 +1541,22 @@ impl Desktop {
                 }));
             }
         }
-        let focused = windows::focused_window(&session.display, &xauthority);
-        Ok(json!({
-            "sent": true,
-            "lease": session.lease.as_str(),
-            "focusedApp": focused.as_ref().and_then(|window| window["app"].as_str()).unwrap_or_default(),
-            "focusedWindowId": focused.as_ref().and_then(|window| window["id"].as_str()).unwrap_or_default(),
-            "targetWindowId": requested_window_id.as_deref().unwrap_or_default(),
-        }))
+        if verify_focus {
+            let focused = windows::focused_window(&session.display, &xauthority);
+            Ok(json!({
+                "sent": true,
+                "lease": session.lease.as_str(),
+                "focusedApp": focused.as_ref().and_then(|window| window["app"].as_str()).unwrap_or_default(),
+                "focusedWindowId": focused.as_ref().and_then(|window| window["id"].as_str()).unwrap_or_default(),
+                "targetWindowId": requested_window_id.as_deref().unwrap_or_default(),
+            }))
+        } else {
+            Ok(json!({
+                "sent": true,
+                "lease": session.lease.as_str(),
+                "targetWindowId": requested_window_id.as_deref().unwrap_or_default(),
+            }))
+        }
     }
 
     #[cfg(test)]
@@ -1803,13 +1946,20 @@ impl Desktop {
         after: u64,
         timeout: Duration,
     ) -> Result<Option<VerifiedDesktopFrame>, String> {
-        self.restore_reusable_session()?;
-        self.ensure_capture()?;
+        if self
+            .capture_session
+            .lock()
+            .map_err(|_| "Desktop capture state unavailable")?
+            .is_none()
+        {
+            self.restore_reusable_session()?;
+            self.ensure_capture()?;
+        }
         let (session_id, frame_state) = {
             let guard = self
-                .session
+                .capture_session
                 .lock()
-                .map_err(|_| "Desktop state unavailable")?;
+                .map_err(|_| "Desktop capture state unavailable")?;
             let session = guard
                 .as_ref()
                 .ok_or("No managed desktop session is running")?;
@@ -1821,6 +1971,23 @@ impl Desktop {
             }
             (session.id.clone(), session.frames.clone())
         };
+        let capture_healthy = {
+            let frames = frame_state
+                .lock()
+                .map_err(|_| "Desktop frame state unavailable")?;
+            frames.error.is_none()
+                && frames
+                    .current
+                    .as_ref()
+                    .is_some_and(|frame| frame.captured_at.elapsed() <= FRAME_STALE_AFTER)
+        };
+        if !capture_healthy {
+            // Capture recovery and lifecycle attachment intentionally remain
+            // serialized with input. Once the feed is healthy, however, the
+            // read-only frame path below must not queue behind a long drag.
+            self.restore_reusable_session()?;
+            self.ensure_capture()?;
+        }
         let deadline = Instant::now() + timeout;
         let result = loop {
             if STOPPING.load(std::sync::atomic::Ordering::Acquire) {
@@ -1846,9 +2013,9 @@ impl Desktop {
             thread::sleep(Duration::from_millis(4));
         };
         let guard = self
-            .session
+            .capture_session
             .lock()
-            .map_err(|_| "Desktop state unavailable")?;
+            .map_err(|_| "Desktop capture state unavailable")?;
         let session = guard
             .as_ref()
             .filter(|session| {
@@ -1864,6 +2031,86 @@ impl Desktop {
                 jpeg,
             )
         }))
+    }
+
+    fn encode_video_frame(
+        &self,
+        session_id: &str,
+        frame: &capture::Frame,
+        bitrate: u32,
+        force_keyframe: bool,
+    ) -> Result<video::EncodedVideoFrame, String> {
+        let mut guard = self
+            .video_encoder
+            .lock()
+            .map_err(|_| "Desktop video encoder unavailable")?;
+        if guard
+            .as_ref()
+            .is_none_or(|(encoder_session, _)| encoder_session != session_id)
+        {
+            // A replacement desktop starts a new decoder chain on every
+            // realtime consumer. Never let its first compressed frame reference
+            // pixels from the session it replaced.
+            *guard = Some((session_id.to_owned(), video::H264Encoder::new(bitrate)?));
+        }
+        let Some((_, encoder)) = guard.as_mut() else {
+            return Err("Desktop video encoder unavailable".into());
+        };
+        encoder.encode(&frame.rgb, frame.since_start_ms, bitrate, force_keyframe)
+    }
+
+    /// Wait for a changed capture frame and return it as one low-latency H.264
+    /// access unit. The capture sequence still advances while the picture is
+    /// identical; `skip_content` keeps those repeated captures on the host so
+    /// an idle desktop does not consume encoder CPU or network bandwidth.
+    fn video_frame_after_for_session(
+        &self,
+        expected_session_id: Option<&str>,
+        after: u64,
+        timeout: Duration,
+        skip_content: Option<u64>,
+        bitrate: u32,
+        force_keyframe: bool,
+    ) -> Result<Option<Value>, String> {
+        let deadline = Instant::now() + timeout;
+        let mut after = after;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(None);
+            }
+            let Some((session_id, workspace_root, seq, captured, frame)) =
+                self.frame_after_for_session(expected_session_id, after, remaining)?
+            else {
+                return Ok(None);
+            };
+            if !force_keyframe && skip_content == Some(frame.content) {
+                after = seq;
+                continue;
+            }
+            let encoded = self.encode_video_frame(&session_id, &frame, bitrate, force_keyframe)?;
+            let skipped = encoded.skipped || encoded.bitstream.is_empty();
+            return Ok(Some(json!({
+                "sessionId": session_id,
+                "workspaceRoot": workspace_root,
+                "seq": seq,
+                "content": frame.content,
+                "capturedAtMs": captured,
+                "capturedAgeMs": frame.captured_at.elapsed().as_millis(),
+                "width": WIDTH,
+                "height": HEIGHT,
+                "fps": video::VIDEO_FPS,
+                "bitrate": bitrate,
+                "keyframe": encoded.keyframe,
+                "skipped": skipped,
+                "encodeMs": encoded.encode_ms,
+                "h264": if skipped {
+                    String::new()
+                } else {
+                    base64::engine::general_purpose::STANDARD.encode(encoded.bitstream)
+                },
+            })));
+        }
     }
 
     /// Run the private, same-uid bridge used by Core's agent tools. It never
@@ -2220,6 +2467,13 @@ fn scroll_ticks(delta_pixels: f64, remainder: f64) -> Result<(i64, f64), InputEr
     Ok((ticks, next))
 }
 
+fn verify_focus_enabled(value: &Value) -> bool {
+    value
+        .get("verifyFocus")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
 /// Some keyboard input is meant to close a window or move focus (Alt+F4,
 /// Ctrl+Q, Ctrl+W). For those chords the post-injection focus cannot prove
 /// delivery: the target disappearing is a successful outcome, not evidence
@@ -2248,16 +2502,6 @@ fn keyboard_input_may_move_focus(action: &str, value: &Value) -> bool {
     let target = names.last().map(String::as_str).unwrap_or_default();
     (has("altl") || has("altr")) && target == "f4"
         || (has("controll") || has("controlr")) && matches!(target, "q" | "w")
-}
-
-fn unicode_text_conflicts_with_held_modifiers(text: &str, held_keys: &HashSet<String>) -> bool {
-    !text.is_ascii()
-        && held_keys.iter().any(|key| {
-            matches!(
-                key.as_str(),
-                "Control" | "Control_L" | "Control_R" | "Shift" | "Shift_L" | "Shift_R"
-            )
-        })
 }
 
 fn require_lease(caller: Lease, owner: Lease) -> Result<(), InputError> {
@@ -3181,7 +3425,10 @@ fn handle_agent_request(mut stream: UnixStream, desktop: Arc<Desktop>) -> Result
         .map_err(|e| e.to_string())?;
     let mut line = String::new();
     BufReader::new(stream.try_clone().map_err(|e| e.to_string())?)
-        .take(16 * 1024)
+        // Owner clipboard writes are bounded separately at 64 KiB before JSON
+        // encoding; keep the private socket cap above that bounded form while
+        // still preventing an unbounded line allocation.
+        .take(256 * 1024)
         .read_line(&mut line)
         .map_err(|e| e.to_string())?;
     let request: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
@@ -3191,6 +3438,20 @@ fn handle_agent_request(mut stream: UnixStream, desktop: Arc<Desktop>) -> Result
                 .input_for_session(Lease::Agent, Some(session_id), &request["value"])
                 .map_err(|error| error.message().to_owned()),
             None => Err("sessionId is required from desktop_status".into()),
+        },
+        Some("owner-input") => match request["value"]["sessionId"].as_str() {
+            Some(session_id) => desktop
+                .owner_input_for_session(Some(session_id), &request["value"])
+                .map_err(|error| error.message().to_owned()),
+            None => Err("sessionId is required from desktop_status".into()),
+        },
+        Some("release-input") => match request["value"]["sessionId"].as_str() {
+            Some(session_id) => desktop.release_input_for_session(session_id),
+            None => Err("sessionId is required before releasing desktop input".into()),
+        },
+        Some("input-focus") => match request["value"]["sessionId"].as_str() {
+            Some(session_id) => desktop.input_focus_for_session(session_id),
+            None => Err("sessionId is required before reading desktop input focus".into()),
         },
         Some("status") => {
             let mut status = desktop.status();
@@ -3228,6 +3489,7 @@ fn handle_agent_request(mut stream: UnixStream, desktop: Arc<Desktop>) -> Result
             .as_str()
             .ok_or_else(|| "trusted thread workspace is required".to_owned())
             .and_then(|workspace| desktop.clipboard(&request["value"], Path::new(workspace))),
+        Some("owner-clipboard") => desktop.owner_clipboard_write(&request["value"]),
         Some("windows") => desktop.windows(&request["value"]),
         Some("files") => request["workspace"].as_str()
             .ok_or_else(|| "trusted thread workspace is required".to_owned())
@@ -3237,6 +3499,29 @@ fn handle_agent_request(mut stream: UnixStream, desktop: Arc<Desktop>) -> Result
             None => Err("sessionId is required from desktop_status".into()),
         },
         Some("record") => desktop.record(&request["value"]),
+        Some("video-frame") => match request["value"]["sessionId"].as_str() {
+            Some(session_id) => {
+                let bitrate = video::clamp_bitrate(request["value"]["bitrate"].as_u64());
+                desktop
+                    .video_frame_after_for_session(
+                        Some(session_id),
+                        request["value"]["after"].as_u64().unwrap_or(0),
+                        Duration::from_millis(
+                            request["value"]["timeoutMs"]
+                                .as_u64()
+                                .unwrap_or(250)
+                                .clamp(1, 1_000),
+                        ),
+                        request["value"]["content"].as_u64(),
+                        bitrate,
+                        request["value"]["forceKeyframe"].as_bool() == Some(true),
+                    )
+                    .map(|frame| {
+                        frame.unwrap_or_else(|| json!({"timeout":true,"sessionId":session_id}))
+                    })
+            }
+            None => Err("sessionId is required from desktop_status".into()),
+        },
         Some("frame") => match request["sessionId"].as_str() {
             Some(session_id) => desktop
                 .frame_after_for_session(
@@ -4227,6 +4512,14 @@ mod tests {
     }
 
     #[test]
+    fn focus_verification_defaults_on_and_is_only_disabled_explicitly() {
+        assert!(verify_focus_enabled(&json!({"action":"key-tap"})));
+        assert!(verify_focus_enabled(&json!({"verifyFocus":true})));
+        assert!(verify_focus_enabled(&json!({"verifyFocus":"false"})));
+        assert!(!verify_focus_enabled(&json!({"verifyFocus":false})));
+    }
+
+    #[test]
     fn desktop_status_includes_nullable_frame_time() {
         let desktop = Desktop::new(std::env::temp_dir());
         let status = desktop.status();
@@ -4235,6 +4528,12 @@ mod tests {
 
     pub(super) fn desktop_with_test_session(workspace: &Path, session_id: &str) -> Desktop {
         let desktop = Desktop::new(workspace.to_path_buf());
+        let frames = Arc::new(Mutex::new(Frames::default()));
+        *desktop.capture_session.lock().unwrap() = Some(CaptureSession {
+            id: session_id.to_owned(),
+            workspace: workspace.to_path_buf(),
+            frames: frames.clone(),
+        });
         *desktop.session.lock().unwrap() = Some(ManagedSession {
             id: session_id.to_owned(),
             display: ":test".into(),
@@ -4250,7 +4549,7 @@ mod tests {
             capture: None,
             capture_started_at: None,
             capture_retry_at: None,
-            frames: Arc::new(Mutex::new(Frames::default())),
+            frames,
             session_bus_address: String::new(),
             _profile_lock: None,
             accessibility_revision: 1,
@@ -4265,6 +4564,146 @@ mod tests {
             last_launch_error: None,
         });
         desktop
+    }
+
+    fn install_capture_frame(desktop: &Desktop, seq: u64, content: u64, fill: u8) {
+        let frames = desktop
+            .capture_session
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("test capture session")
+            .frames
+            .clone();
+        frames.lock().unwrap().current = Some(capture::frame_for_test(seq, content, fill));
+    }
+
+    #[test]
+    fn realtime_video_skips_damage_repeats_but_forces_a_fresh_keyframe() {
+        let root = std::env::temp_dir();
+        let desktop = desktop_with_test_session(&root, "video-session");
+        install_capture_frame(&desktop, 1, 7, 32);
+        assert!(
+            desktop
+                .video_frame_after_for_session(
+                    Some("video-session"),
+                    0,
+                    Duration::from_millis(10),
+                    Some(7),
+                    video::DEFAULT_VIDEO_BITRATE,
+                    false,
+                )
+                .unwrap()
+                .is_none(),
+            "an unchanged capture must not consume encoder CPU or network bandwidth"
+        );
+        let forced = desktop
+            .video_frame_after_for_session(
+                Some("video-session"),
+                0,
+                Duration::from_millis(10),
+                Some(7),
+                video::DEFAULT_VIDEO_BITRATE,
+                true,
+            )
+            .unwrap()
+            .expect("a forced keyframe bypasses damage skipping");
+        assert_eq!(forced["seq"], 1);
+        assert_eq!(forced["keyframe"], true);
+        assert!(!forced["h264"].as_str().unwrap_or_default().is_empty());
+    }
+
+    #[test]
+    fn realtime_video_restarts_the_reference_chain_for_a_replaced_session() {
+        let root = std::env::temp_dir();
+        let desktop = desktop_with_test_session(&root, "video-session-a");
+        install_capture_frame(&desktop, 1, 1, 32);
+        let first = desktop
+            .video_frame_after_for_session(
+                Some("video-session-a"),
+                0,
+                Duration::from_millis(10),
+                None,
+                video::DEFAULT_VIDEO_BITRATE,
+                false,
+            )
+            .unwrap()
+            .expect("first session frame");
+        assert_eq!(first["keyframe"], true);
+
+        let frames = Arc::new(Mutex::new(Frames::default()));
+        frames.lock().unwrap().current = Some(capture::frame_for_test(1, 1, 48));
+        *desktop.capture_session.lock().unwrap() = Some(CaptureSession {
+            id: "video-session-b".into(),
+            workspace: root.clone(),
+            frames,
+        });
+        let replacement = desktop
+            .video_frame_after_for_session(
+                Some("video-session-b"),
+                0,
+                Duration::from_millis(10),
+                None,
+                video::DEFAULT_VIDEO_BITRATE,
+                false,
+            )
+            .unwrap()
+            .expect("replacement session frame");
+        assert_eq!(
+            replacement["keyframe"], true,
+            "the replacement desktop must never reference the previous session's pixels"
+        );
+    }
+
+    #[test]
+    fn realtime_input_release_is_session_bound_and_safe_when_idle() {
+        let root = std::env::temp_dir();
+        let desktop = desktop_with_test_session(&root, "current-session");
+        assert!(desktop.release_input_for_session("old-session").is_err());
+        let released = desktop
+            .release_input_for_session("current-session")
+            .unwrap();
+        assert_eq!(released["released"], true);
+        assert_eq!(released["buttons"], 0);
+        assert_eq!(released["keys"], 0);
+    }
+
+    #[test]
+    fn owner_direct_input_bypasses_agent_lease_but_not_read_only_posture() {
+        let root = std::env::temp_dir();
+        let desktop = desktop_with_test_session(&root, "owner-input-session");
+        desktop
+            .session
+            .lock()
+            .unwrap()
+            .as_mut()
+            .expect("test session")
+            .lease = Lease::Human;
+        let error = desktop
+            .owner_input_for_session(
+                Some("owner-input-session"),
+                &json!({"action":"not-a-real-action"}),
+            )
+            .expect_err("invalid input must fail after the owner lease check");
+        assert!(
+            !matches!(error, InputError::LeaseConflict(_)),
+            "owner-direct input must not depend on the Core agent lease: {error:?}"
+        );
+
+        desktop
+            .session
+            .lock()
+            .unwrap()
+            .as_mut()
+            .expect("test session")
+            .lease = Lease::ReadOnly;
+        assert!(matches!(
+            desktop.owner_input_for_session(
+                Some("owner-input-session"),
+                &json!({"action":"not-a-real-action"})
+            ),
+            Err(InputError::LeaseConflict("read-only"))
+        ));
     }
 
     #[test]
@@ -4424,26 +4863,6 @@ mod tests {
             0o755
         );
         let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn unicode_text_rejects_held_shortcut_modifiers() {
-        let mut held_keys = HashSet::new();
-        assert!(!unicode_text_conflicts_with_held_modifiers(
-            "Crème", &held_keys
-        ));
-        held_keys.insert("Control".to_owned());
-        assert!(unicode_text_conflicts_with_held_modifiers(
-            "Crème", &held_keys
-        ));
-        assert!(!unicode_text_conflicts_with_held_modifiers(
-            "Creme", &held_keys
-        ));
-        held_keys.clear();
-        held_keys.insert("Shift".to_owned());
-        assert!(unicode_text_conflicts_with_held_modifiers(
-            "Crème", &held_keys
-        ));
     }
 
     #[test]

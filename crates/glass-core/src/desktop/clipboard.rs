@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::{Desktop, Lease};
 
 pub(super) const MAX_CLIPBOARD_BYTES: usize = 4096;
+pub(super) const MAX_OWNER_PASTE_BYTES: usize = 64 * 1024;
 const XCLIP: &str = "xclip";
 const XCLIP_MISSING: &str = "xclip is not installed; install it (for example `sudo apt install xclip`) to use desktop_clipboard";
 
@@ -56,6 +57,37 @@ fn parse(value: &Value) -> Result<(&str, Request<'_>), String> {
         _ => return Err("action must be `read` or `write`".into()),
     };
     Ok((session_id, request))
+}
+
+fn parse_owner_paste(value: &Value) -> Result<(&str, &str), String> {
+    let object = value
+        .as_object()
+        .ok_or("owner paste arguments must be an object")?;
+    if object
+        .keys()
+        .any(|key| !matches!(key.as_str(), "sessionId" | "text"))
+    {
+        return Err("owner paste accepts only sessionId and text".into());
+    }
+    let session_id = value["sessionId"]
+        .as_str()
+        .ok_or("sessionId is required from desktop_status")?;
+    let text = value["text"]
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .ok_or("paste needs non-empty text")?;
+    if text.len() > MAX_OWNER_PASTE_BYTES {
+        return Err(format!(
+            "paste is limited to {MAX_OWNER_PASTE_BYTES} UTF-8 bytes"
+        ));
+    }
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+    {
+        return Err("text may contain newline and tab but no other control characters".into());
+    }
+    Ok((session_id, text))
 }
 
 fn truncate(text: &str) -> &str {
@@ -157,6 +189,39 @@ fn write(display: &str, xauthority: &Path, text: &str) -> Result<(), String> {
 }
 
 impl Desktop {
+    /// Write the realtime owner's paste text. This private host operation is
+    /// deliberately separate from the model-facing clipboard tool: it permits
+    /// realistic phone clipboard payloads while keeping the model clipboard
+    /// interface at its smaller bounded size.
+    pub(super) fn owner_clipboard_write(&self, value: &Value) -> Result<Value, String> {
+        let (session_id, text) = parse_owner_paste(value)?;
+        let guard = self
+            .session
+            .lock()
+            .map_err(|_| "Desktop state unavailable")?;
+        let (display, xauthority) = {
+            let session = guard
+                .as_ref()
+                .ok_or("No managed desktop session is running")?;
+            if session.id != session_id {
+                return Err(
+                    "The managed desktop session changed; call desktop_status and observe again"
+                        .into(),
+                );
+            }
+            if session.lease == Lease::ReadOnly {
+                return Err("Desktop input lease is read-only".into());
+            }
+            (
+                session.display.clone(),
+                session.directory.join("Xauthority"),
+            )
+        };
+        drop(guard);
+        write(&display, &xauthority, text)?;
+        Ok(json!({"sessionId":session_id,"written":true,"bytes":text.len()}))
+    }
+
     pub(super) fn clipboard(&self, value: &Value, workspace: &Path) -> Result<Value, String> {
         self.clipboard_with_in(value, Some(workspace), |display, xauthority, request| {
             let session_id = &value["sessionId"];
@@ -323,6 +388,50 @@ mod tests {
         let long = "a".repeat(MAX_CLIPBOARD_BYTES + 1);
         assert!(
             error(json!({"action":"write","sessionId":"s","text":long})).contains("smaller parts")
+        );
+    }
+
+    #[test]
+    fn owner_paste_is_closed_bounded_and_larger_than_the_model_clipboard() {
+        let text = "a".repeat(MAX_CLIPBOARD_BYTES + 1);
+        assert!(parse_owner_paste(&json!({"sessionId":"s","text":text})).is_ok());
+        let too_long = "a".repeat(MAX_OWNER_PASTE_BYTES + 1);
+        assert!(
+            parse_owner_paste(&json!({"sessionId":"s","text":too_long}))
+                .err()
+                .unwrap_or_default()
+                .contains("limited")
+        );
+        assert!(
+            parse_owner_paste(&json!({"sessionId":"s","text":"copy","action":"write"})).is_err()
+        );
+        assert!(parse_owner_paste(&json!({"sessionId":"s","text":""})).is_err());
+        assert!(
+            parse_owner_paste(&json!({"sessionId":"s","text":"\u{7}"}))
+                .err()
+                .unwrap_or_default()
+                .contains("control")
+        );
+    }
+
+    #[test]
+    fn owner_paste_bypasses_agent_lease_but_not_read_only_posture() {
+        let desktop = super::super::tests::desktop_with_test_session(&std::env::temp_dir(), "s");
+        let request = json!({"sessionId":"s","text":"owner paste"});
+        desktop.session.lock().unwrap().as_mut().unwrap().lease = Lease::Human;
+        match desktop.owner_clipboard_write(&request) {
+            Ok(_) => {}
+            Err(error) => assert!(
+                !error.contains("lease"),
+                "owner paste must not depend on the Core agent lease: {error}"
+            ),
+        }
+        desktop.session.lock().unwrap().as_mut().unwrap().lease = Lease::ReadOnly;
+        assert!(
+            desktop
+                .owner_clipboard_write(&request)
+                .unwrap_err()
+                .contains("read-only")
         );
     }
 

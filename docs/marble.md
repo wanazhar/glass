@@ -585,9 +585,40 @@ Marbles, expires idle ownership, and releases it on completion or cancellation.
 The person can take control and give it back. The `/api/desktop/status` route
 reports availability, holder, queue and any human handoff;
 `POST /api/desktop/control` accepts `take` or `give_back`; `/api/desktop/frame`
-returns a JPEG; `/api/desktop/stream` allows one multipart MJPEG viewer; and
-`POST /api/desktop/input` accepts the shared iOS `DesktopInput` JSON only while
-the person holds control. Workspace posture allows desktop status, window
+returns a JPEG; `/api/desktop/stream` allows up to four multipart MJPEG viewers
+as the fallback transport; and `POST /api/desktop/input` accepts the shared iOS
+`DesktopInput` JSON only while the person holds control.
+
+Realtime owner control uses H.264 over WebRTC when the status response contains
+`webrtc.supported`. Signaling stays on the authenticated same-origin host API:
+`POST /api/desktop/webrtc/offer` accepts `{"type":"offer","sdp":"…"}` and
+returns the SDP answer and `sessionId`; `/api/desktop/webrtc/candidate` and
+`/api/desktop/webrtc/close` use that session id. The paired client offers a
+receive-only video m-line and opens the ordered reliable data channel named
+`input`. One active realtime viewer is supported; a replacement offer closes
+the previous session. Video is constrained-baseline H.264 at 1280×800 and 30
+fps. Unchanged capture content is not encoded, and congestion-control estimates
+adapt the bitrate between 300 kbit/s and 4 Mbit/s. Signaling embeds host
+candidates for routable interfaces, preferring Tailscale; there is no public
+STUN/TURN dependency, so the client needs a direct overlay or LAN route.
+
+The realtime `input` channel carries only JSON messages. Owner input is
+`{"type":"input","input":{…}}`, where the inner object is the same bounded
+`DesktopInput` shape as the HTTP fallback; clipboard text is
+`{"type":"paste","text":"…"}` with a 64 KiB UTF-8 bound; explicit control is
+`{"type":"control","action":"take"}` or `"give_back"`. These messages go
+directly to Core's XTest input layer and never enter the model tool or approval
+path. The host sends `{"type":"state",…}` messages on that channel with the
+current control holder and `inputFocus` metadata, and bounded
+`{"type":"inputError","error":"…"}` messages when an accepted input or paste
+cannot be applied. `inputFocus` is AT-SPI focus state only —
+editable/protected/role and a sequence, never field text — so the client can
+present its keyboard when a desktop text control gains focus. Owner input
+pauses agent control using the realtime session as its ownership token; when
+the transport disconnects, transiently held keys and buttons are released and
+control returns to the queued agent after a short reconnect grace period.
+
+Workspace posture allows desktop status, window
 listing, screenshots and waits without a card; it asks before launches and
 other control unless a grant answers. Input into an application launched by the
 same task needs no new approval, while destructive or external command text

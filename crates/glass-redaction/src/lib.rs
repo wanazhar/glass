@@ -776,18 +776,17 @@ pub fn redacted_environment_journal_value(value: &Value) -> Value {
     let wrapper_keys_only = object
         .keys()
         .all(|key| key == "count" || key == "names" || key == "PATH");
-    if wrapper_keys_only {
-        if let Some(names) = object.get("names").and_then(Value::as_array)
-            && names.iter().all(Value::is_string)
-        {
-            return environment_names_metadata(
-                names
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect(),
-            );
-        }
+    if wrapper_keys_only
+        && let Some(names) = object.get("names").and_then(Value::as_array)
+        && names.iter().all(Value::is_string)
+    {
+        return environment_names_metadata(
+            names
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+        );
     }
     environment_names_metadata(object.keys().cloned().collect())
 }

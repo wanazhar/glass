@@ -689,7 +689,11 @@ A skill is a saved bundle of instructions plus the files it needs (scripts,
 templates, data), owned by one Marble and versioned in place. The model saves
 skills with `glass.skill.save` and runs a skill's entry point with
 `glass.skill.run`, which executes with the same machine access as any shell
-tool. Both surfaces browse and edit skills over the knowledge routes: saving
+tool: in the default posture the entrypoint runs directly as the host user
+with the real HOME and environment — so `gh` and the other CLIs work inside
+skills exactly as in the owner's terminal — and in the confined posture it
+runs inside the strict sandbox with only the operator-allowed CLIs reachable.
+Both surfaces browse and edit skills over the knowledge routes: saving
 validates every file before anything is written, so a rejected save leaves the
 existing skill byte for byte intact; deleting keeps the files for a restore
 window, and restoring brings the files back with it. Because a skill run
@@ -704,9 +708,14 @@ A connector is a saved MCP server — stdio command or streamable HTTP — plus 
 grants a Marble has given it. Secrets live in the host vault, never in the
 connector config: the config carries `{vault}` references, and a per-process
 ticket broker serves them to the connector bridge over a same-UID Unix socket.
-A ticket never outlives the shortest-lived credential it serves, brokered
-values are scrubbed out of tool output and connector errors before either
-reaches the model, and a credential in use cannot be deleted.
+A ticket never outlives the shortest-lived credential it serves, and a
+credential in use cannot be deleted. Brokered values are exact-registered for
+redaction the moment the vault seals or opens them, so ticket, key and
+credential bytes are scrubbed out of every host surface — transcript, event
+stream, state document, push copy and logs — whatever prints them; the model
+itself is kept away from the raw stores by the protected-path refusal, and
+the broker never serves anything broader than one connector's own scoped,
+expiring ticket.
 
 Grants are scopes, not a binary switch: every connector tool is classified
 `send`/`write`/`delete` from its name and description, and a call only runs
@@ -1120,22 +1129,55 @@ through variables nothing else reads, so concurrent chats never share engine
 state. An owner who explicitly configured Core's sandbox keeps that choice —
 Marble fills gaps, it does not override configuration.
 
-The guardrails sit on actions instead of the machine: spending money, sending
-as the owner, deleting and signing in still ask through the normal approval
-path, secrets are never logged, and the vault's brokered credentials are
-scrubbed out of tool output before the model sees them.
+The guardrails sit on actions instead of the machine, and they hold in both
+postures. Every `bash` command is classified before it executes: destructive
+commands (`rm`, `git reset --hard`, `git clean`, `dd`, `kubectl delete`, …),
+payment or purchase commands, sign-in commands (`gh auth login`, `aws sso
+login`, …), and commands that reach outside the machine as the owner (`ssh`,
+`curl`, `wget`, `git push`, `npm publish`, …) are held on the normal approval
+card before they run — they never execute until allowed, a denied one never
+runs, and approval covers exactly that one operation once. Payment and
+sign-in are mandatory review and can never be remembered; other categories
+follow the owner's autonomy settings, and an exact operation the owner
+approved with "remember" answers itself next time. `edit`/`write` outside the
+chat workspace ask the same way; inside the workspace they are ordinary work.
+Ordinary commands — `ls`, `cat`, `git status`, `gh pr view`, builds, tests,
+the agent CLIs — run with no prompt. Marble's own credential stores (the
+vault, the connector bridge, the owner token file, the state document and
+diagnostics) are refused to shell and file tools outright in every posture:
+no approval can make printing the vault key a legitimate action. Behind the
+refusal, exact-value redaction scrubs the owner token, the vault key, every
+decrypted credential, broker tickets and sensitive environment values out of
+every surface — the transcript, the event stream, /api/state, push copy,
+marble.log and the tool-call diagnostics — whatever prints them, and no
+environment values are ever written to diagnostics, only variable names. The
+Observe profile still strips the shell and write tools entirely.
 
 Confinement is still available as an opt-in. Settings carries a confinement
 toggle; when it is on, macOS chats run inside `sandbox-exec` and every chat
 gets Core's strict sandbox, a scrubbed environment and workspace-bound writes.
-In that posture an authenticated CLI cannot reach its own config directory or
-token by default, so operators opt in per CLI: `POST /api/control/cli-tools`
-with `{"cliTools":["gh"]}` records the allowance in the control document. An
-allowed CLI keeps exactly its own credential — its config directories stay
-readable and its token variables survive the scrub — while every other secret
-stays scrubbed and every unrelated directory stays jailed. Names are lowercase
-tool names, at most 16 entries. The cli-tools allowance only means anything
-with confinement on; unconfined shells already share the machine.
+Live engines are never reused across a toggle: each one retires at its next
+turn and respawns in the new posture. In the confined posture an authenticated
+CLI cannot reach its own config directory or token by default, so operators
+opt in per CLI: `POST /api/control/cli-tools` with `{"cliTools":["gh"]}`
+records the allowance in the control document. An allowed CLI keeps exactly
+its own credential — its config directories (`~/.config/<name>` and
+`~/.<name>`) stay readable and its token variables survive the scrub — while
+every other secret stays scrubbed and every unrelated directory stays jailed.
+Names are lowercase tool names, at most 16 entries. The cli-tools allowance
+only means anything with confinement on; unconfined shells already share the
+machine. Which CLIs actually work confined follows from their layouts: `gh`
+and `claude` keep everything under `~/.config` and work; `codex` authenticates
+from `~/.codex/auth.json`, which the pin covers, but writes session state back
+into the same read-only directory, so it cannot open or resume sessions
+confined; `devin` keeps its credentials in `~/.local/share/devin` — outside
+the pin entirely — and writes a state database, so it does not work confined;
+`herdr` works only if its configuration is confined to `~/.config/herdr`.
+Confined or not, the strict Linux jail also keeps `/proc` and `/sys` out of
+the readable set: `/proc/<pid>/environ` exposes the environment — and with it
+the credentials — of every host process, which is exactly what the jail
+exists to prevent, so a confined command that reaches for `/proc/self` fails
+by design while ordinary commands run unaffected.
 
 Linux hosts use Glass Core’s configured sandbox policy for shell tools when
 the owner set one. Saved connections use the host credential broker so OAuth

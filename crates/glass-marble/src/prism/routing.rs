@@ -128,20 +128,28 @@ fn names(list: &[String]) -> String {
 }
 
 fn request_recorded_for_task(state: &crate::state::ProductState, task_id: &str) -> Option<String> {
+    // The task record carries the owner's operational input verbatim. The
+    // transcript row is display copy and may have ordinary addresses or
+    // credential-shaped text redacted, so routing must never reconstruct a
+    // delegation's original-request context from it when the task input is
+    // available. Legacy rows whose task prompt is empty fall back to the
+    // transcript because that is the only context they have.
     state
-        .transcript
+        .tasks
         .iter()
-        .rev()
-        .find(|entry| {
-            entry.task_id == task_id && entry.kind == "user" && !entry.text.trim().is_empty()
-        })
-        .map(|entry| entry.text.clone())
+        .find(|task| task.id == task_id && !task.prompt.trim().is_empty())
+        .map(|task| task.prompt.clone())
         .or_else(|| {
             state
-                .tasks
+                .transcript
                 .iter()
-                .find(|task| task.id == task_id && !task.prompt.trim().is_empty())
-                .map(|task| task.prompt.clone())
+                .rev()
+                .find(|entry| {
+                    entry.task_id == task_id
+                        && entry.kind == "user"
+                        && !entry.text.trim().is_empty()
+                })
+                .map(|entry| entry.text.clone())
         })
 }
 
@@ -2369,6 +2377,57 @@ mod tests {
             "the original bytes are untouched"
         );
         drop(state);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn routed_requests_use_the_task_prompt_not_redacted_display_text() {
+        let root =
+            std::env::temp_dir().join(format!("marble-route-input-{}", crate::next_request_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let pool = test_pool(&root);
+        let scope = ToolScope::new("chat-route-input", "task-route-input");
+        let original = "send the notes to alice@example.com";
+        {
+            let mut state = pool.lock_state();
+            state.prism.install_template();
+            state.tasks.push(crate::state::TaskRecord {
+                id: scope.task_id.clone(),
+                conversation_id: scope.conversation_id.clone(),
+                status: "running".into(),
+                owner: "agent".into(),
+                prompt: original.into(),
+                ..Default::default()
+            });
+            state.push_transcript(crate::state::TranscriptEntry {
+                conversation_id: scope.conversation_id.clone(),
+                kind: "user".into(),
+                text: original.into(),
+                task_id: scope.task_id.clone(),
+                at: 1,
+                ..Default::default()
+            });
+        }
+
+        let outcome = pool.marble_tool(
+            "lead",
+            &root,
+            &scope,
+            MARBLE_ASK,
+            &json!({"to":"Engineer","question":"check the recipient"}),
+        );
+        assert!(!outcome.is_error, "the ask is admitted: {outcome:?}");
+        let batches = pool
+            .batches
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let batch = batches.get(&scope.task_id).expect("the ask opens a batch");
+        assert_eq!(batch.original_request, original);
+        assert!(
+            !batch.original_request.contains("[redacted-email]"),
+            "routing keeps the authoritative input rather than display redaction"
+        );
+        drop(batches);
         let _ = std::fs::remove_dir_all(&root);
     }
 

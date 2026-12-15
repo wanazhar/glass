@@ -358,12 +358,83 @@ pub fn effective_skill_cli(allowance: &[String], declared: &[String]) -> Vec<Str
         .collect()
 }
 
+struct BoundedOutput {
+    stdout: String,
+    stderr: String,
+    exit_code: Option<i64>,
+    timed_out: bool,
+}
+
+/// Clip piped output the way Core's sandbox-run does, so an unconfined skill
+/// cannot flood the transcript any more than a jailed one can.
+fn clip_output(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out: String = text.chars().take(24 * 1024).collect();
+    if text.chars().count() > 24 * 1024 {
+        out.push_str("\n… output truncated");
+    }
+    out
+}
+
+/// Spawn with the same timeout, concurrent pipe draining and output cap as
+/// `glass-core sandbox-run`, for the unconfined posture where no jail wraps
+/// the entrypoint. The reader threads keep a chatty skill from deadlocking
+/// on a full pipe while the clock runs.
+fn run_bounded(
+    command: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> Result<BoundedOutput, String> {
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let mut stdout = child.stdout.take().ok_or("skill stdout pipe unavailable")?;
+    let mut stderr = child.stderr.take().ok_or("skill stderr pipe unavailable")?;
+    let stdout_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stdout, &mut bytes);
+        bytes
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stderr, &mut bytes);
+        bytes
+    });
+    let started = std::time::Instant::now();
+    let (status, timed_out) = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break (Some(status), false),
+            Ok(None) if started.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break (None, true);
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(error) => return Err(error.to_string()),
+        }
+    };
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    Ok(BoundedOutput {
+        stdout: clip_output(&stdout),
+        stderr: clip_output(&stderr),
+        exit_code: status.and_then(|status| status.code().map(i64::from)),
+        timed_out,
+    })
+}
+
+/// Execute a skill's entrypoint. Confined runs keep the strict Core sandbox
+/// with the allowance-intersected CLI pins; unconfined runs — the default
+/// posture — execute directly as the host user with the real HOME and the
+/// normal environment, exactly like the owner launching the script from a
+/// terminal, because a single-owner host shares the machine with its owner.
+/// Both postures pass input as argv[1] and `MARBLE_SKILL_INPUT` uninterpreted
+/// by any shell, cap output, time out at 30 seconds, and remove the
+/// materialized copy before returning.
 pub fn run_skill(
     store: &StateStore,
     skill: &Skill,
     workspace: &Path,
     input: &str,
     cli: &[String],
+    confined: bool,
 ) -> ToolOutcome {
     if input.chars().count() > MAX_SKILL_INPUT_CHARS {
         return ToolOutcome::error("skill input is at most 16,000 characters");
@@ -380,51 +451,74 @@ pub fn run_skill(
         Err(error) => return ToolOutcome::error(format!("could not materialize skill: {error}")),
     };
     let program = materialized.root.join(&entry.path);
-    let mut command = std::process::Command::new(core_binary());
-    command.arg("sandbox-run");
-    for name in cli {
-        command.arg("--allow-cli").arg(name);
-    }
-    command
-        .arg("--")
-        .arg(&program)
-        .current_dir(workspace)
-        .env("MARBLE_SKILL_INPUT", input)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    if !input.is_empty() {
-        command.arg(input);
-    }
-    let output = match command.output() {
-        Ok(output) => output,
-        Err(error) => {
-            return ToolOutcome::error(format!(
-                "could not start the sandboxed skill runner: {error}"
-            ));
+    let result = if confined {
+        let mut command = std::process::Command::new(core_binary());
+        command.arg("sandbox-run");
+        for name in cli {
+            command.arg("--allow-cli").arg(name);
+        }
+        command
+            .arg("--")
+            .arg(&program)
+            .current_dir(workspace)
+            .env("MARBLE_SKILL_INPUT", input)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if !input.is_empty() {
+            command.arg(input);
+        }
+        let output = match command.output() {
+            Ok(output) => output,
+            Err(error) => {
+                return ToolOutcome::error(format!(
+                    "could not start the sandboxed skill runner: {error}"
+                ));
+            }
+        };
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let parsed: Value = match serde_json::from_str(stdout.trim()) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                return ToolOutcome::error(format!(
+                    "sandboxed skill runner did not return a result envelope: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                        .chars()
+                        .take(1000)
+                        .collect::<String>()
+                ));
+            }
+        };
+        BoundedOutput {
+            stdout: parsed["stdout"].as_str().unwrap_or_default().to_string(),
+            stderr: parsed["stderr"].as_str().unwrap_or_default().to_string(),
+            exit_code: parsed["exitCode"].as_i64(),
+            timed_out: parsed["timedOut"].as_bool() == Some(true),
+        }
+    } else {
+        let mut command = std::process::Command::new(&program);
+        command
+            .current_dir(workspace)
+            .env("MARBLE_SKILL_INPUT", input)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if !input.is_empty() {
+            command.arg(input);
+        }
+        match run_bounded(&mut command, std::time::Duration::from_secs(30)) {
+            Ok(result) => result,
+            Err(error) => {
+                return ToolOutcome::error(format!("could not start the skill: {error}"));
+            }
         }
     };
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let parsed: Value = match serde_json::from_str(stdout.trim()) {
-        Ok(parsed) => parsed,
-        Err(_) => {
-            return ToolOutcome::error(format!(
-                "sandboxed skill runner did not return a result envelope: {}",
-                String::from_utf8_lossy(&output.stderr)
-                    .chars()
-                    .take(1000)
-                    .collect::<String>()
-            ));
-        }
-    };
-    let body = parsed["stdout"].as_str().unwrap_or_default().trim();
-    let stderr = parsed["stderr"].as_str().unwrap_or_default().trim();
-    let timed_out = parsed["timedOut"].as_bool() == Some(true);
-    let exit = parsed["exitCode"].as_i64();
+    let body = result.stdout.trim();
+    let stderr = result.stderr.trim();
     let detail = if body.is_empty() { stderr } else { body };
-    if timed_out {
+    if result.timed_out {
         ToolOutcome::error(format!("skill timed out after 30 seconds\n{detail}"))
-    } else if exit == Some(0) {
+    } else if result.exit_code == Some(0) {
         ToolOutcome::ok(if detail.is_empty() {
             "skill completed without output".to_string()
         } else {
@@ -433,7 +527,9 @@ pub fn run_skill(
     } else {
         ToolOutcome::error(format!(
             "skill exited with {}\n{}",
-            exit.map(|code| code.to_string())
+            result
+                .exit_code
+                .map(|code| code.to_string())
                 .unwrap_or_else(|| "no status".into()),
             detail
         ))
@@ -690,7 +786,7 @@ mod tests {
             true,
         )
         .unwrap();
-        let outcome = run_skill(&store, &skill, &workspace, "hello", &[]);
+        let outcome = run_skill(&store, &skill, &workspace, "hello", &[], true);
         assert!(
             outcome.text.contains("skill ran: hello/hello"),
             "the script ran inside the sandbox with argv and env input: {:?}",
@@ -730,7 +826,7 @@ mod tests {
             true,
         )
         .unwrap();
-        let outcome = run_skill(&store, &skill, &workspace, "", &[]);
+        let outcome = run_skill(&store, &skill, &workspace, "", &[], true);
         assert!(
             outcome.is_error,
             "a nonzero exit is an error: {:?}",
@@ -777,7 +873,7 @@ mod tests {
         )
         .unwrap();
 
-        let bare = run_skill(&store, &skill, &workspace, "", &[]);
+        let bare = run_skill(&store, &skill, &workspace, "", &[], true);
         assert!(
             bare.text.contains("token=missing"),
             "without an allowance the scrub hides the credential: {bare:?}"
@@ -791,7 +887,14 @@ mod tests {
             "no credential material leaks: {bare:?}"
         );
 
-        let allowed = run_skill(&store, &skill, &workspace, "", &["testcli".to_string()]);
+        let allowed = run_skill(
+            &store,
+            &skill,
+            &workspace,
+            "",
+            &["testcli".to_string()],
+            true,
+        );
         assert!(
             allowed.text.contains("token=testcli-token-value"),
             "an explicit allowance keeps exactly this CLI's variables: {allowed:?}"
@@ -849,6 +952,121 @@ mod tests {
         assert!(WATCH_GITHUB_PR_SCRIPT.contains("NO_ACTIONABLE_CHANGES"));
         assert!(WATCH_GITHUB_PR_SCRIPT.contains("gh pr view"));
         assert!(WATCH_GITHUB_PR_SCRIPT.contains("gh pr checks"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_unconfined_skill_sees_the_real_home_and_environment() {
+        let root =
+            std::env::temp_dir().join(format!("skill-unconfined-{}", crate::next_request_id()));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let store = test_store(&root);
+        let mut skill = test_skill("skill-posture-probe");
+        put_file(
+            &store,
+            &mut skill,
+            "run.sh",
+            b"#!/bin/sh\necho \"home=$HOME probe=${MARBLE_PROBE_TOKEN:-missing}\"\n",
+            true,
+        )
+        .unwrap();
+        // SAFETY: write-once probe for this test; the value is unique so no
+        // concurrent test can accidentally satisfy the assertion. The name is
+        // credential-shaped on purpose: the confined scrub only removes
+        // sensitive-named variables, which is exactly the contrast under test.
+        unsafe { std::env::set_var("MARBLE_PROBE_TOKEN", "probe-token-value") };
+        let home = std::env::var_os("HOME")
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+
+        let unconfined = run_skill(&store, &skill, &workspace, "", &[], false);
+        assert!(
+            !unconfined.is_error,
+            "the unconfined run succeeds: {unconfined:?}"
+        );
+        assert!(
+            unconfined.text.contains(&format!("home={home}")),
+            "the default posture shares the real HOME: {unconfined:?}"
+        );
+        assert!(
+            unconfined.text.contains("probe=probe-token-value"),
+            "the default posture inherits the normal environment: {unconfined:?}"
+        );
+
+        // Confined, the same script is jailed: a credential-shaped variable
+        // is scrubbed unless its CLI is operator-allowed, exactly as before
+        // the toggle.
+        if core_binary().is_file() || core_binary().as_path() != std::path::Path::new("glass-core")
+        {
+            let confined = run_skill(&store, &skill, &workspace, "", &[], true);
+            assert!(
+                confined.text.contains("probe=missing"),
+                "the confined posture still scrubs the environment: {confined:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn watch_github_pr_runs_with_a_fake_gh_in_the_default_posture() {
+        // The original item-5 failure: the built-in runbook must authenticate
+        // through the owner's own gh in the default posture, with no cli-tools
+        // setup at all. A fake gh on PATH proves the mechanism end to end
+        // without touching a real account.
+        let root = std::env::temp_dir().join(format!("skill-watch-{}", crate::next_request_id()));
+        let workspace = root.join("workspace");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(
+            bin.join("gh"),
+            b"#!/bin/sh\nif [ \"$1\" = \"pr\" ] && [ \"$2\" = \"view\" ]; then\n  echo '{\"number\":7,\"title\":\"t\",\"url\":\"https://example/pr/7\",\"state\":\"MERGED\",\"isDraft\":false,\"mergeStateStatus\":\"CLEAN\",\"reviewDecision\":\"APPROVED\",\"headRefOid\":\"abc123\",\"baseRefName\":\"main\",\"author\":{\"login\":\"x\"},\"updatedAt\":\"2024-01-01T00:00:00Z\",\"reviews\":[],\"statusCheckRollup\":[],\"commits\":[]}'\n  exit 0\nfi\nif [ \"$1\" = \"pr\" ] && [ \"$2\" = \"checks\" ]; then\n  echo '[]'\n  exit 0\nfi\necho unexpected >&2\nexit 1\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = std::fs::metadata(bin.join("gh")).unwrap().permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(bin.join("gh"), permissions).unwrap();
+        }
+        let store = test_store(&root);
+        let mut memory = crate::memory::MemoryState::default();
+        assert!(ensure_builtin_skills(&mut memory, &store).unwrap());
+        let skill = memory
+            .skills
+            .iter()
+            .find(|skill| skill.id == "skill-builtin-watch-github-pr")
+            .expect("the built-in runbook is installed")
+            .clone();
+
+        // SAFETY: PATH is process-global; the prepended directory holds only
+        // the fake gh, the window is this one run, and the original value is
+        // restored before the test ends.
+        let original_path = std::env::var_os("PATH");
+        let mut paths = std::collections::VecDeque::from(vec![bin.clone()]);
+        if let Some(original) = &original_path {
+            paths.extend(std::env::split_paths(original));
+        }
+        let joined = std::env::join_paths(paths).unwrap();
+        unsafe { std::env::set_var("PATH", &joined) };
+        let outcome = run_skill(&store, &skill, &workspace, "7", &[], false);
+        unsafe {
+            match &original_path {
+                Some(original) => std::env::set_var("PATH", original),
+                None => std::env::remove_var("PATH"),
+            }
+        }
+        assert!(
+            !outcome.is_error,
+            "the runbook completes against the fake gh: {outcome:?}"
+        );
+        assert!(
+            outcome.text.contains("\"number\":7") && outcome.text.contains("merged"),
+            "the runbook reports what gh printed — it really ran: {outcome:?}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

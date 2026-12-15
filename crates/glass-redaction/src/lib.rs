@@ -116,6 +116,8 @@ fn sensitive_key(key: &str) -> bool {
         || normalized.contains("pairingcode")
         || normalized.contains("ownercode")
         || normalized.contains("privatekey")
+        || normalized.contains("accesskey")
+        || normalized.contains("dsn")
         || normalized == "code"
         || normalized == "sig"
         || normalized == "signature"
@@ -127,6 +129,13 @@ fn replacements() -> &'static [(regex::Regex, &'static str)] {
         [
             // HTTP authorization and common provider tokens.
             (r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}", "$1[redacted]"),
+            // Credentials embedded in a connection URL — postgres://user:pw@,
+            // redis://:pw@, amqp://user:pw@ — the password never survives even
+            // when the variable name that carried it looked innocent.
+            (
+                r"([a-zA-Z][a-zA-Z0-9+.-]*://[^\s/@:]+:)[^\s/@]+@",
+                "$1[redacted]@",
+            ),
             (r"sk-[A-Za-z0-9_-]{12,}", REDACTED),
             (r"ghp_[A-Za-z0-9_]{12,}", REDACTED),
             (r"github_pat_[A-Za-z0-9_]{12,}", REDACTED),
@@ -183,10 +192,59 @@ fn sensitive_environment_values() -> &'static [String] {
     })
 }
 
+/// Process-wide registry of exact secret strings: the owner token, vault key
+/// material, decrypted credentials, broker tickets, pairing codes — values no
+/// pattern can anticipate because they are random. Anything registered is
+/// scrubbed out of every `redact_text` everywhere, so a credential printed by
+/// an unconfined shell still cannot reach the transcript, the event stream,
+/// the state document, a push notification, or a diagnostic log. Values stay
+/// registered after rotation on purpose: an old secret in an old log line is
+/// still a secret. Registration is append-only and idempotent.
+fn exact_secrets() -> &'static std::sync::RwLock<Vec<String>> {
+    static REGISTRY: OnceLock<std::sync::RwLock<Vec<String>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| std::sync::RwLock::new(Vec::new()))
+}
+
+/// Register one exact secret value for process-wide redaction. Values shorter
+/// than 4 characters are ignored: redacting a two-character string everywhere
+/// would destroy ordinary text, and anything that short is not a credential
+/// this registry can protect without collateral damage.
+pub fn register_exact_secret(value: &str) {
+    if value.len() < 4 {
+        return;
+    }
+    let mut registry = exact_secrets()
+        .write()
+        .unwrap_or_else(|error| error.into_inner());
+    if !registry.iter().any(|registered| registered == value) {
+        registry.push(value.to_owned());
+    }
+}
+
+/// Register every exact secret value in one batch.
+pub fn register_exact_secrets<'a>(values: impl IntoIterator<Item = &'a str>) {
+    for value in values {
+        register_exact_secret(value);
+    }
+}
+
+fn redact_exact(text: &str) -> String {
+    let registry = exact_secrets()
+        .read()
+        .unwrap_or_else(|error| error.into_inner());
+    let mut redacted = text.to_owned();
+    for secret in registry.iter() {
+        if redacted.contains(secret) {
+            redacted = redacted.replace(secret, REDACTED);
+        }
+    }
+    redacted
+}
+
 /// Redact credentials, owner/pairing codes, presigned URL secrets, auth
 /// headers, and common personal identifiers from free text.
 pub fn redact_text(text: &str) -> String {
-    let mut redacted = text.to_owned();
+    let mut redacted = redact_exact(text);
     for (pattern, replacement) in replacements() {
         redacted = pattern.replace_all(&redacted, *replacement).into_owned();
     }
@@ -206,7 +264,11 @@ pub fn redact_value(value: &Value) -> Value {
             object
                 .iter()
                 .map(|(key, value)| {
-                    if sensitive_key(key) {
+                    // Only strings are blanked by key name: a boolean or
+                    // number under a key like "secret" is metadata about the
+                    // shape of a credential — not a credential — and blanking
+                    // it corrupts the structure consumers rely on.
+                    if sensitive_key(key) && value.is_string() {
                         (key.clone(), Value::String(REDACTED.into()))
                     } else {
                         (key.clone(), redact_value(value))
@@ -215,6 +277,25 @@ pub fn redact_value(value: &Value) -> Value {
                 .collect(),
         ),
         Value::Array(values) => Value::Array(values.iter().map(redact_value).collect()),
+        Value::String(text) => Value::String(redact_text(text)),
+        other => other.clone(),
+    }
+}
+
+/// Redact every string in a document, leaving structure, keys and non-string
+/// values exactly as they were. This is the surface-safe shape for documents
+/// clients legitimately read — unlike `redact_value`, nothing is blanked by
+/// key name, so state documents keep their device registrations and settings
+/// while exact-registered secrets and credential shapes still cannot cross.
+pub fn redact_strings(value: &Value) -> Value {
+    match value {
+        Value::Object(object) => Value::Object(
+            object
+                .iter()
+                .map(|(key, value)| (key.clone(), redact_strings(value)))
+                .collect(),
+        ),
+        Value::Array(values) => Value::Array(values.iter().map(redact_strings).collect()),
         Value::String(text) => Value::String(redact_text(text)),
         other => other.clone(),
     }
@@ -253,9 +334,83 @@ pub fn redacted_environment() -> Value {
     redacted_environment_entries(&entries)
 }
 
+/// Environment for diagnostics that must never carry a value: variable
+/// NAMES only, plus PATH with its entries text-redacted because launch and
+/// shell bugs are usually PATH bugs. Any other value — even one whose name
+/// looks innocent, like DATABASE_URL or AWS_ACCESS_KEY_ID — is a credential
+/// shaped exactly unlike its key, so none of them are written anywhere.
+pub fn environment_names_entries(entries: &[(String, String)]) -> Value {
+    let mut names: Vec<String> = entries.iter().map(|(key, _)| key.clone()).collect();
+    names.sort();
+    let names: Vec<Value> = names.into_iter().map(Value::String).collect();
+    let path = entries
+        .iter()
+        .find(|(key, _)| key == "PATH")
+        .map(|(_, value)| redact_text(value));
+    match path {
+        Some(path) => serde_json::json!({"names": names, "PATH": path}),
+        None => serde_json::json!({"names": names}),
+    }
+}
+
+/// This process's environment, names only, for tool diagnostics.
+pub fn environment_names() -> Value {
+    let entries = std::env::vars_os()
+        .map(|(key, value)| {
+            (
+                key.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    environment_names_entries(&entries)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_registered_secrets_are_redacted_anywhere_in_text() {
+        let unique = format!("exact-secret-{}", std::process::id());
+        register_exact_secret(&unique);
+        let text = format!("prefix {unique} suffix");
+        let redacted = redact_text(&text);
+        assert!(
+            !redacted.contains(&unique),
+            "the exact value never survives: {redacted}"
+        );
+        assert!(redacted.contains("[redacted]"));
+        // Registration is idempotent and short values are ignored.
+        register_exact_secret(&unique);
+        register_exact_secret("ab");
+        assert_eq!(redact_text("ab stays"), "ab stays");
+    }
+
+    #[test]
+    fn environment_names_never_carries_values() {
+        let entries = vec![
+            (
+                "AWS_ACCESS_KEY_ID".to_string(),
+                "AKIAEXAMPLE1234567".to_string(),
+            ),
+            (
+                "DATABASE_URL".to_string(),
+                "postgres://user:pw@host/db".to_string(),
+            ),
+            ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+        ];
+        let value = environment_names_entries(&entries);
+        let encoded = value.to_string();
+        assert!(!encoded.contains("AKIAEXAMPLE1234567"));
+        assert!(!encoded.contains("postgres"));
+        assert!(!encoded.contains("pw@host"));
+        assert!(encoded.contains("AWS_ACCESS_KEY_ID"), "names still log");
+        assert!(
+            encoded.contains("/usr/bin"),
+            "PATH entries survive redaction"
+        );
+    }
 
     #[test]
     fn credential_question_wording_is_detected_conservatively() {

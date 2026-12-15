@@ -527,7 +527,11 @@ pub(crate) fn note_tool_child_environment(call_id: &str, entries: Vec<(String, S
         .iter()
         .find(|(key, _)| key == "PATH")
         .map(|(_, value)| glass_redaction::redact_text(value));
-    let env = glass_redaction::redacted_environment_entries(&entries);
+    // Values never reach the diagnostic row: names only, PATH with its
+    // entries redacted. A credential-shaped value is shaped exactly unlike
+    // its key — AWS_ACCESS_KEY_ID, DATABASE_URL, every *_DSN — so no key
+    // list can keep up with them, and none are written.
+    let env = glass_redaction::environment_names_entries(&entries);
     let mut environments = tool_child_environments()
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -669,7 +673,7 @@ pub(crate) fn log_tool_call(
         .map(|value| glass_redaction::redact_value(&value))
         .unwrap_or_else(|_| serde_json::json!(glass_redaction::redact_text(&call.arguments)));
     let child_environment = child_environment.or_else(|| take_tool_child_environment(&call.id));
-    let process_env = glass_redaction::redacted_environment();
+    let process_env = glass_redaction::environment_names();
     let env = child_environment
         .as_ref()
         .and_then(|value| value.get("env").cloned())
@@ -857,6 +861,35 @@ pub fn usage_summary(session: &Session) -> Result<serde_json::Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tool_child_environments_log_names_only_never_values() {
+        let secret_value = format!("akia-never-logged-{}", std::process::id());
+        let entries = vec![
+            ("AWS_ACCESS_KEY_ID".to_string(), secret_value.clone()),
+            (
+                "DATABASE_URL".to_string(),
+                "postgres://user:pw-secret@host/db".to_string(),
+            ),
+            ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+        ];
+        note_tool_child_environment("call-env-names", entries);
+        let stored =
+            take_tool_child_environment("call-env-names").expect("the child environment was noted");
+        let encoded = stored.to_string();
+        assert!(
+            !encoded.contains(&secret_value),
+            "the access key value never reaches the row: {encoded}"
+        );
+        assert!(
+            !encoded.contains("pw-secret"),
+            "the database password never reaches the row: {encoded}"
+        );
+        assert!(
+            encoded.contains("AWS_ACCESS_KEY_ID"),
+            "variable names still log: {encoded}"
+        );
+    }
+
     #[test]
     fn bounded_optional_only_suppresses_missing_paths() {
         let root = std::env::temp_dir().join(format!(

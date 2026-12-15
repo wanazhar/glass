@@ -1581,6 +1581,11 @@ impl ProductState {
     }
 
     pub fn push_transcript(&mut self, mut entry: TranscriptEntry) {
+        // The transcript is a host surface — it feeds /api/state, the event
+        // stream and push copy — so secret values are scrubbed at write. The
+        // engine keeps its own unredacted context; what the person and the
+        // clients see never carries the exact values or credential shapes.
+        entry.text = glass_redaction::redact_text(&entry.text);
         let key = format!("task:{}", entry.task_id);
         let mention_ordered = entry.conversation_id == crate::everyone::EVERYONE_CONVERSATION
             && matches!(entry.kind.as_str(), "assistant" | "failure" | "system")

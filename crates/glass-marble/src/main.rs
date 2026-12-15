@@ -137,6 +137,45 @@ fn main() {
     }
 }
 
+/// stderr is what the service unit appends to marble.log, so it is a log
+/// surface like any other: complete lines pass through exact-value and
+/// pattern redaction before they reach disk. Buffering inside the writer
+/// keeps a secret split across write fragments reconstructable — and
+/// therefore redactable — before any byte leaves the process.
+struct RedactingWriter {
+    inner: std::io::Stderr,
+    pending: Vec<u8>,
+}
+
+impl std::io::Write for RedactingWriter {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.pending.extend_from_slice(buffer);
+        while let Some(newline) = self.pending.iter().position(|byte| *byte == b'\n') {
+            let mut line: Vec<u8> = self.pending.drain(..=newline).collect();
+            let redacted = glass_redaction::redact_text(&String::from_utf8_lossy(&line));
+            line.clear();
+            line.extend_from_slice(redacted.as_bytes());
+            self.inner.write_all(&line)?;
+        }
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if !self.pending.is_empty() {
+            let pending = std::mem::take(&mut self.pending);
+            let redacted = glass_redaction::redact_text(&String::from_utf8_lossy(&pending));
+            self.inner.write_all(redacted.as_bytes())?;
+        }
+        self.inner.flush()
+    }
+}
+
+impl Drop for RedactingWriter {
+    fn drop(&mut self) {
+        let _ = std::io::Write::flush(self);
+    }
+}
+
 fn init_tracing() {
     let filter = tracing_subscriber::EnvFilter::try_from_env("GLASS_MARBLE_LOG")
         .or_else(|_| tracing_subscriber::EnvFilter::try_from_default_env())
@@ -144,7 +183,10 @@ fn init_tracing() {
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(false)
-        .with_writer(std::io::stderr)
+        .with_writer(|| RedactingWriter {
+            inner: std::io::stderr(),
+            pending: Vec::new(),
+        })
         .init();
 }
 
@@ -368,6 +410,12 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     #[cfg(not(target_os = "linux"))]
     let _ = desktop_socket;
     let token = read_token(token_file.as_deref())?;
+    // The owner token is an exact redaction secret for the life of the
+    // process: no surface — transcript, event stream, state document, push
+    // copy, or diagnostic log — may ever carry it, whatever prints it.
+    if let Some(token) = token.as_deref() {
+        glass_redaction::register_exact_secret(token);
+    }
     #[cfg(target_os = "linux")]
     let desktop = Some(Arc::new(
         glass_marble::desktop::DesktopProxy::new(
@@ -1008,4 +1056,33 @@ fn tailscale_ipv4() -> Option<String> {
         .map(str::trim)
         .find(|line| !line.is_empty())
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_log_writer_redacts_registered_secrets_across_write_fragments() {
+        let secret = format!("log-writer-secret-{}", std::process::id());
+        glass_redaction::register_exact_secret(&secret);
+        // The writer buffers partial lines, so a secret split across two
+        // write fragments is still reconstructed and scrubbed before any
+        // byte reaches stderr — and therefore marble.log.
+        let mut writer = super::RedactingWriter {
+            inner: std::io::stderr(),
+            pending: Vec::new(),
+        };
+        use std::io::Write;
+        let split = secret.len() / 2;
+        writer
+            .write_all(format!("prefix {}", &secret[..split]).as_bytes())
+            .unwrap();
+        writer
+            .write_all(format!("{} suffix\n", &secret[split..]).as_bytes())
+            .unwrap();
+        let pending = String::from_utf8_lossy(&writer.pending).into_owned();
+        assert!(
+            !pending.contains(&secret),
+            "a complete line never stays pending: {pending}"
+        );
+    }
 }

@@ -188,8 +188,8 @@ pub fn answer_tool(
                 "cwd": router.root(),
                 "conversationId": &scope.conversation_id,
                 "taskId": &scope.task_id,
-                "pathEnv": std::env::var("PATH").ok(),
-                "env": glass_redaction::redacted_environment(),
+                "pathEnv": std::env::var("PATH").ok().map(|value| glass_redaction::redact_text(&value)),
+                "env": glass_redaction::environment_names(),
             }),
         );
     };

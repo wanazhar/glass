@@ -306,7 +306,11 @@ impl Notification {
         conversation_id: &str,
         task_id: &str,
     ) -> Self {
-        let body = body.into();
+        // A push leaves the machine entirely — there is no surface less
+        // forgiving — so notification copy is scrubbed at construction:
+        // exact-registered secrets and credential shapes never reach a lock
+        // screen, whatever the underlying event carried.
+        let body = glass_redaction::redact_text(&body.into());
         let body = if body.chars().count() > 320 {
             let mut short: String = body.chars().take(320).collect();
             short.push('…');
@@ -316,7 +320,7 @@ impl Notification {
         };
         Self {
             event: event.to_string(),
-            title: title.into(),
+            title: glass_redaction::redact_text(&title.into()),
             body,
             conversation_id: conversation_id.to_string(),
             task_id: task_id.to_string(),

@@ -643,22 +643,20 @@ fn unicode_keysym(character: char) -> c_ulong {
 }
 
 /// Type one Unicode scalar through a persistent direct Unicode keysym
-/// allocation. Unlike Ctrl+Shift+U compose, this does not depend on GTK,
-/// IBus, or the focused application's input-method support. X11 clients
-/// translate the keycode when they read the event, so restoring a temporary
-/// keymap immediately after `XSync` can erase the character before the focused
-/// application processes it. The managed display is private to the desktop
-/// session, so spare keycodes stay allocated for that server's lifetime;
-/// GTK/XIM compose remains the fallback when the keymap cannot supply one.
+/// allocation. X11 clients translate the keycode when they read the event, so
+/// restoring a temporary keymap immediately after `XSync` can erase the
+/// character before the focused application processes it. The managed display
+/// is private to the desktop session, so spare keycodes stay allocated for
+/// that server's lifetime. There is no compose fallback: in applications
+/// without Ctrl+Shift+U input-method support, those shortcut and hexadecimal
+/// keystrokes would corrupt the field while the caller saw success. When no
+/// keycode is available, fail the input instead.
 fn send_unicode_character(
     api: &XTest,
     display: *mut c_void,
     character: char,
 ) -> Result<(), InputError> {
-    if send_unicode_keysym(api, display, character).is_ok() {
-        return Ok(());
-    }
-    send_unicode_character_compose(api, display, character)
+    send_unicode_keysym(api, display, character)
 }
 
 fn send_unicode_keysym(
@@ -712,7 +710,9 @@ fn send_unicode_keysym(
         // is normalized across every level. Prefer an existing direct mapping:
         // keysym lookup otherwise sees the duplicate it already carried
         // instead of a newly allocated spare keycode. Never overwrite a real
-        // key; without a spare mapping the caller falls back to compose.
+        // key; without a spare mapping Unicode input must fail rather than
+        // corrupt the focused field with a compose sequence the application
+        // may not understand.
         let Some(keycode_index) = existing.or(empty) else {
             return Err(InputError::Display(
                 "Managed display keymap has no spare keycode for Unicode input".into(),
@@ -773,31 +773,6 @@ fn send_unicode_keysym(
     result
 }
 
-/// GTK/XIM Unicode compose fallback for displays whose keymap cannot be
-/// inspected. This path depends on input-method support in the focused app.
-fn send_unicode_character_compose(
-    api: &XTest,
-    display: *mut c_void,
-    character: char,
-) -> Result<(), InputError> {
-    send_key(api, display, "Control_L", true)?;
-    if let Err(error) = send_key(api, display, "Shift_L", true) {
-        let _ = send_key(api, display, "Control_L", false);
-        return Err(error);
-    }
-    let start_compose = send_character(api, display, 'u');
-    let release_shift = send_key(api, display, "Shift_L", false);
-    let release_control = send_key(api, display, "Control_L", false);
-    start_compose?;
-    release_shift?;
-    release_control?;
-    for digit in unicode_hex(character).chars() {
-        send_character(api, display, digit)?;
-    }
-    send_key(api, display, "space", true)?;
-    send_key(api, display, "space", false)
-}
-
 fn validate_text(text: &str) -> Result<(), InputError> {
     if text.len() > 512
         || text
@@ -809,10 +784,6 @@ fn validate_text(text: &str) -> Result<(), InputError> {
         ));
     }
     Ok(())
-}
-
-fn unicode_hex(character: char) -> String {
-    format!("{:x}", character as u32)
 }
 
 static AUTH_LOCK: Mutex<()> = Mutex::new(());
@@ -997,12 +968,6 @@ mod tests {
     }
 
     #[test]
-    fn unicode_compose_uses_unpadded_lowercase_hex_codepoints() {
-        assert_eq!(unicode_hex('é'), "e9");
-        assert_eq!(unicode_hex('🐢'), "1f422");
-    }
-
-    #[test]
     fn direct_unicode_keysyms_cover_bmp_and_astral_scalars() {
         assert_eq!(unicode_keysym('é'), 0x0100_00e9);
         assert_eq!(unicode_keysym('🐢'), 0x0101_f422);
@@ -1148,8 +1113,17 @@ mod tests {
         std::ptr::null_mut()
     }
 
-    unsafe extern "C" fn fake_string_to_keysym(_name: *const c_char) -> c_ulong {
-        0
+    unsafe extern "C" fn fake_string_to_keysym(name: *const c_char) -> c_ulong {
+        let name = unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes();
+        match name {
+            b"Control_L" => 0xffe3,
+            b"Shift_L" => 0xffe1,
+            b"space" => 0x20,
+            b"u" => 0x75,
+            [digit @ b'0'..=b'9'] => c_ulong::from(*digit),
+            [letter @ b'a'..=b'f'] => c_ulong::from(*letter),
+            _ => 0,
+        }
     }
 
     unsafe extern "C" fn fake_set_authorization(
@@ -1304,20 +1278,27 @@ mod tests {
     }
 
     #[test]
-    fn unicode_keysym_never_overwrites_a_real_key_when_no_spare_exists() {
+    fn unicode_input_fails_without_a_spare_keycode_instead_of_sending_compose_keystrokes() {
         let mut server = FakeKeymapServer::new();
-        server.keymap.fill(1);
+        // Fill every keycode so none is spare, but use keysyms that would make
+        // a Ctrl+Shift+U compose fallback able to emit events. The assertion
+        // below therefore proves that the Unicode path does not silently use
+        // that application-dependent fallback.
+        let compose_keysyms = [0xffe3, 0xffe1, 0x20, 0x75, 0x36, 0x37, 0x31, 0x61];
+        for (index, keysym) in server.keymap.iter_mut().enumerate() {
+            *keysym = compose_keysyms[index % compose_keysyms.len()];
+        }
         let display = (&mut server as *mut FakeKeymapServer).cast::<c_void>();
         let api = fake_keymap_api();
-        assert!(send_unicode_keysym(&api, display, '東').is_err());
+        assert!(send_unicode_character(&api, display, '東').is_err());
 
         assert!(server.key_events.is_empty());
         assert!(server.mapping_writes.is_empty());
-        assert!(server.keymap.iter().all(|keysym| *keysym == 1));
+        assert!(server.keymap.iter().all(|keysym| *keysym != 0));
     }
 
     #[test]
-    fn unicode_keysym_verification_failure_restores_before_compose_fallback() {
+    fn unicode_keysym_verification_failure_restores_the_original_mapping() {
         let mut server = FakeKeymapServer::new();
         server.fail_keysym_lookup = true;
         let display = (&mut server as *mut FakeKeymapServer).cast::<c_void>();

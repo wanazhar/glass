@@ -195,6 +195,14 @@ impl Desktop {
     /// interface at its smaller bounded size.
     pub(super) fn owner_clipboard_write(&self, value: &Value) -> Result<Value, String> {
         let (session_id, text) = parse_owner_paste(value)?;
+        // Clipboard contents can be credentials. Keep lifecycle control for
+        // the bounded xclip write so the validated desktop cannot be replaced
+        // underneath the write; the session lock itself is still released
+        // before spawning xclip.
+        let _control = self
+            .control
+            .lock()
+            .map_err(|_| "Desktop control unavailable")?;
         let guard = self
             .session
             .lock()

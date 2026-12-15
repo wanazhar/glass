@@ -701,15 +701,16 @@ fn send_unicode_keysym(
                 .all(|keysym| *keysym == 0)
         });
         let target_keysym = unicode_keysym(character);
-        let existing = (0..count).rev().find(|index| {
+        let existing = (0..count).find(|index| {
             keymap[index * per_keycode..(index + 1) * per_keycode].contains(&target_keysym)
         });
         // Xvfb/evdev normally has spare high keycodes. A keysym can also exist
         // only on one shift level, so even an existing direct mapping is filled
-        // across every level for the synthetic tap and restored below. Prefer a
-        // spare keycode, then the key already carrying the keysym, and finally
-        // the highest keycode; this desktop is not shared with a physical keyboard.
-        let keycode_index = empty.or(existing).unwrap_or(count - 1);
+        // across every level for the synthetic tap and restored below. Prefer
+        // that existing keycode: keysym lookup otherwise sees the duplicate it
+        // already carried instead of the temporary spare mapping. This desktop
+        // is not shared with a physical keyboard.
+        let keycode_index = existing.or(empty).unwrap_or(count - 1);
         let offset = keycode_index * per_keycode;
         let original = keymap[offset..offset + per_keycode].to_vec();
         // Fill every shift/group level with the same direct Unicode keysym.
@@ -1247,7 +1248,7 @@ mod tests {
         let mut server = FakeKeymapServer::new();
         let target = unicode_keysym('é');
         let per_keycode = server.keysyms_per_keycode as usize;
-        for keycode in 0..5 {
+        for keycode in 0..4 {
             server.keymap[keycode * per_keycode] = 1;
         }
         server.keymap[3 * per_keycode] = target;
@@ -1265,6 +1266,23 @@ mod tests {
                 .iter()
                 .all(|keysym| *keysym == target)
         );
+        assert_eq!(server.keymap, original);
+    }
+
+    #[test]
+    fn duplicate_unicode_keysyms_use_the_first_mapping_keysym_lookup_will_find() {
+        let mut server = FakeKeymapServer::new();
+        let target = unicode_keysym('é');
+        let per_keycode = server.keysyms_per_keycode as usize;
+        server.keymap[per_keycode] = target;
+        server.keymap[3 * per_keycode] = target;
+        let original = server.keymap.clone();
+        let display = (&mut server as *mut FakeKeymapServer).cast::<c_void>();
+        let api = fake_keymap_api();
+        send_unicode_keysym(&api, display, 'é').unwrap();
+
+        assert_eq!(server.key_events, [(9, 1), (9, 0)]);
+        assert_eq!(server.mapping_writes[0].0, 9);
         assert_eq!(server.keymap, original);
     }
 

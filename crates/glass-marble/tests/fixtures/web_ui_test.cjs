@@ -161,6 +161,15 @@ test('recent activity selects the latest twenty settled turns without changing s
   assert.equal(L.recentTasks([{ status: 'failed' }])[0].status, 'failed');
 });
 
+test('notification webhook replacement is omitted unless explicitly changed', () => {
+  const saved = 'https://hooks.example/…';
+  assert.deepEqual(L.notificationWebhookReplacement(saved, saved), {});
+  assert.deepEqual(L.notificationWebhookReplacement(saved, saved + ' '), {});
+  assert.deepEqual(L.notificationWebhookReplacement('', ''), {});
+  assert.deepEqual(L.notificationWebhookReplacement(saved, ''), { webhookUrl: '' });
+  assert.deepEqual(L.notificationWebhookReplacement(saved, 'https://hooks.example/new?token=secret'), { webhookUrl: 'https://hooks.example/new?token=secret' });
+});
+
 test('notification results retain each channel success and failure, including empty results', () => {
   assert.deepEqual(L.deliveryLines(null), []);
   assert.deepEqual(L.deliveryLines({ delivered: [] }), []);

@@ -232,6 +232,25 @@ impl Default for NotificationSettings {
     }
 }
 
+/// Display-only form of a configured webhook. webhook URLs often carry
+/// bearer material in their query or path (Slack-style incoming webhooks do),
+/// so API surfaces never hand the stored endpoint back to a form that may
+/// submit it later. The origin is enough for the owner to recognise which
+/// receiver is configured; every secret-bearing part stays write-only.
+fn display_webhook_url(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return "configured webhook URL".into();
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return "configured webhook URL".into();
+    }
+    format!("{}/…", parsed.origin().ascii_serialization())
+}
+
 impl NotificationSettings {
     /// Whether this event should be delivered somewhere.
     pub fn wants(&self, event: &str) -> bool {
@@ -249,7 +268,8 @@ impl NotificationSettings {
     /// Product document: settings plus what is actually deliverable.
     pub fn document(&self) -> Value {
         json!({
-            "webhookUrl": self.webhook_url,
+            "webhookUrl": display_webhook_url(&self.webhook_url),
+            "webhookUrlWriteOnly": true,
             "webhookTokenSet": !self.webhook_token.is_empty(),
             "events": self.events,
             "availableEvents": NOTIFY_EVENTS,

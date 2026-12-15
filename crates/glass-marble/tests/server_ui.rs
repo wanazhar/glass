@@ -1814,6 +1814,102 @@ fn a_hand_run_of_a_disabled_routine_overrides_the_pause() {
 }
 
 #[test]
+fn notification_webhook_urls_are_write_only_and_unrelated_saves_keep_them() {
+    let state = Arc::new(Mutex::new(ProductState::default()));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = MarbleServer::new(MarbleServerParts {
+        listener,
+        state: Arc::clone(&state),
+        store: None,
+        approvals: ApprovalInbox::default(),
+        events: EventBus::default(),
+        turn_tx: TurnSender::detached(),
+        steer_tx: mpsc::channel().0,
+        policy: AccessPolicy::new(None),
+        cancels: CancelRegistry::default(),
+    });
+    let original =
+        "https://user:pw@hooks.example.test/services/team-secret/channel-secret?token=abcdef123456";
+
+    let (status, body) = server.handle(
+        "POST",
+        "/api/notifications",
+        &json!({"webhookUrl": original}).to_string(),
+    );
+    assert_eq!(status, 200, "{body}");
+    let saved: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(saved["webhookConfigured"], json!(true));
+    assert_eq!(saved["webhookUrlWriteOnly"], json!(true));
+    assert_eq!(saved["webhookUrl"], json!("https://hooks.example.test/…"));
+    assert!(
+        !body.contains("abcdef123456")
+            && !body.contains("team-secret")
+            && !body.contains("user:pw"),
+        "the write-only surface never returns credential-bearing URL parts: {body}"
+    );
+    assert_eq!(
+        state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .notifications
+            .webhook_url,
+        original
+    );
+
+    // The settings form sends unrelated preference edits without the untouched
+    // display URL. That omission must leave the stored endpoint byte-for-byte
+    // intact; this is the regression the masked-roundtrip bug broke.
+    let (status, body) = server.handle(
+        "POST",
+        "/api/notifications",
+        r#"{"quietHours":{"enabled":true,"startMinute":1320,"endMinute":420}}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .notifications
+            .webhook_url,
+        original,
+        "an unrelated settings save preserves the original URL byte for byte"
+    );
+    let (_, body) = server.handle("GET", "/api/state?lean=1", "");
+    assert!(
+        !body.contains("abcdef123456") && !body.contains("team-secret"),
+        "the state surface carries only the masked display URL"
+    );
+
+    // Explicit replacement still works, and explicitly clearing the field
+    // really clears the endpoint.
+    let replacement = "https://receiver.example.org/plain";
+    let (status, _) = server.handle(
+        "POST",
+        "/api/notifications",
+        &json!({"webhookUrl": replacement}).to_string(),
+    );
+    assert_eq!(status, 200);
+    assert_eq!(
+        state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .notifications
+            .webhook_url,
+        replacement
+    );
+    let (status, _) = server.handle("POST", "/api/notifications", r#"{"webhookUrl":""}"#);
+    assert_eq!(status, 200);
+    assert!(
+        state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .notifications
+            .webhook_url
+            .is_empty()
+    );
+}
+
+#[test]
 fn notification_and_voice_settings_round_trip() {
     let server = free_server(ProductState::default());
     let (status, body) = server.handle(

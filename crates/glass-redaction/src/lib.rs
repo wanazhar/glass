@@ -136,7 +136,10 @@ fn replacements() -> &'static [(regex::Regex, &'static str)] {
                 r"([a-zA-Z][a-zA-Z0-9+.-]*://[^\s/@:]+:)[^\s/@]+@",
                 "$1[redacted]@",
             ),
-            (r"sk-[A-Za-z0-9_-]{12,}", REDACTED),
+            (
+                r"(^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{12,}",
+                "$1[redacted]",
+            ),
             (r"ghp_[A-Za-z0-9_]{12,}", REDACTED),
             (r"github_pat_[A-Za-z0-9_]{12,}", REDACTED),
             (r"xox[baprs]-[A-Za-z0-9-]{10,}", REDACTED),
@@ -473,5 +476,15 @@ mod tests {
         assert!(!encoded.contains("abcdef1234567890"));
         assert!(!encoded.contains("X-Amz-Signature=abcdef123456"));
         assert!(!encoded.contains("person@example.com"));
+    }
+
+    #[test]
+    fn provider_token_matching_does_not_corrupt_task_ids() {
+        let task = "task-18f169c4893c6f1f-179";
+        assert_eq!(redact_text(task), task);
+        assert_eq!(
+            redact_text("Authorization: sk-1234567890abcdef"),
+            "Authorization: [redacted]"
+        );
     }
 }

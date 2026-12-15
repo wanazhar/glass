@@ -866,15 +866,24 @@ impl Wire {
         let params = if approval {
             // The full operation and its review text travel with the request:
             // the owner decides from exactly what would run, never a summary.
+            // Core's approval callback carries these fields flat beside `kind`;
+            // question and secret callbacks use a nested `request` object.
+            let field = |key: &str| {
+                request
+                    .get(key)
+                    .or_else(|| request["request"].get(key))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            };
             json!({
                 "sessionId":session,
                 "turnId":turn_id,
                 "kind":"approval",
-                "tool":request["request"]["name"].clone(),
-                "operation":request["request"]["operation"].clone(),
-                "reason":request["request"]["reason"].clone(),
-                "category":request["request"]["category"].clone(),
-                "review":request["request"]["review"].clone(),
+                "tool":field("name"),
+                "operation":field("operation"),
+                "reason":field("reason"),
+                "category":field("category"),
+                "review":field("review"),
                 "expiresAtMs":expires_at_ms
             })
         } else {

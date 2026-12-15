@@ -233,7 +233,7 @@ fn approval_frame(frame: &Value) -> bool {
         && frame["params"]["kind"] == "approval"
 }
 
-fn run_gated_case(tag: &str, command: &str, allow: bool) {
+fn run_gated_case(tag: &str, command: &str, allow: bool, category: &str) {
     let storage = workspace(tag);
     let probe = storage.join("probe");
     let command = format!("{command}; touch {}", probe.display());
@@ -249,6 +249,10 @@ fn run_gated_case(tag: &str, command: &str, allow: bool) {
     );
     let request_id = approval["id"].as_str().unwrap().to_owned();
     assert_eq!(approval["params"]["kind"], "approval");
+    assert_eq!(
+        approval["params"]["category"], category,
+        "{tag}: the exact-operation category must survive the runtime envelope"
+    );
     if allow {
         runtime.answer(&request_id, json!({"status":"answered","allow":true}));
     } else {
@@ -272,15 +276,15 @@ fn run_gated_case(tag: &str, command: &str, allow: bool) {
 
 #[test]
 fn a_destructive_command_waits_for_approval_and_a_denied_one_never_runs() {
-    run_gated_case("delete-approve", "rm -rf target-subdir", true);
-    run_gated_case("delete-deny", "rm -rf target-subdir", false);
+    run_gated_case("delete-approve", "rm -rf target-subdir", true, "delete");
+    run_gated_case("delete-deny", "rm -rf target-subdir", false, "delete");
 }
 
 #[test]
 fn payment_and_send_commands_wait_for_approval() {
-    run_gated_case("payment", "pay invoice 42", true);
-    run_gated_case("signin-deny", "gh auth login", false);
-    run_gated_case("send", "curl --version", true);
+    run_gated_case("payment", "pay invoice 42", true, "payment");
+    run_gated_case("signin-deny", "gh auth login", false, "sign_in");
+    run_gated_case("send", "curl --version", true, "send_as_user");
 }
 
 #[test]

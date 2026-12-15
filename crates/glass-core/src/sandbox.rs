@@ -1868,6 +1868,65 @@ mod landlock {
             let _ = std::fs::remove_dir_all(&dir);
         }
 
+        /// /proc and /sys stay out of the strict readable set on purpose:
+        /// /proc/<pid>/environ and cmdline expose the environment of every
+        /// host process — exactly the tokens and credentials the scrubbed
+        /// jail exists to keep away from the command — and /sys describes
+        /// host hardware state. A strict command that needs /proc/self
+        /// therefore fails, and that is the intended behavior; ordinary
+        /// commands that do not reach for host internals run unaffected.
+        #[test]
+        fn a_strict_jail_denies_proc_and_sys_but_runs_ordinary_commands() {
+            if abi().is_none() {
+                return;
+            }
+            let dir = scratch("proc");
+            let ws = dir.join("ws");
+            std::fs::create_dir_all(&ws).unwrap();
+            let readable = readable_paths(&ws, &[]);
+            assert!(
+                !readable
+                    .iter()
+                    .any(|path| path.as_path() == std::path::Path::new("/proc")),
+                "the production readable set must not include /proc"
+            );
+            assert!(
+                !readable
+                    .iter()
+                    .any(|path| path.as_path() == std::path::Path::new("/sys")),
+                "the production readable set must not include /sys"
+            );
+            let fd = super::super::own_test_ruleset_fd(
+                build(&ws, std::slice::from_ref(&ws), &readable, true, None)
+                    .expect("ruleset")
+                    .0,
+            );
+            let mut cmd = Command::new("/bin/sh");
+            cmd.arg("-c").arg(
+                "echo ordinary-works; cat /proc/self/status 2>/dev/null || echo PROC-DENIED; ls /sys/kernel 2>/dev/null || echo SYS-DENIED",
+            );
+            unsafe {
+                use std::os::unix::process::CommandExt;
+                cmd.pre_exec(move || enter(fd.as_raw_fd()));
+            }
+            let out = cmd.output().unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                stdout.contains("ordinary-works"),
+                "ordinary commands run unaffected: {stdout}"
+            );
+            assert!(
+                stdout.contains("PROC-DENIED"),
+                "/proc/self must be unreadable in the strict jail: {stdout}"
+            );
+            assert!(
+                !stdout.contains("Name:"),
+                "no process status leaks through: {stdout}"
+            );
+            assert!(stdout.contains("SYS-DENIED"), "sys stays out: {stdout}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
         #[test]
         fn a_missing_allowlist_entry_is_not_fatal() {
             if abi().is_none() {

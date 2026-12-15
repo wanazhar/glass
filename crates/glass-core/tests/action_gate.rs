@@ -68,6 +68,7 @@ fn start_provider(command: &str) -> Provider {
                 );
                 std::thread::sleep(std::time::Duration::from_millis(10));
             };
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(std::time::Duration::from_secs(10)))
                 .unwrap();

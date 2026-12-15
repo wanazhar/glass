@@ -14,11 +14,6 @@ protocol MarbleDiagnosticsUploading: AnyObject {
 /// through the redactor before it touches disk; upload cursors advance only
 /// after the host accepts a batch, so a dead network does not silently drop
 /// the records needed to debug the phone side.
-protocol MarbleDiagnosticsUploading {
-    var endpoint: MarbleEndpoint { get }
-    func uploadDiagnostics(deviceId: String, records: [[String: Any]]) async throws -> Int
-}
-
 final class MarbleDiagnostics: @unchecked Sendable {
     static let shared = MarbleDiagnostics()
 

@@ -1658,7 +1658,22 @@ impl ProductState {
                 .cloned()
             && !previous.task_id.is_empty()
             && previous.task_id != entry.task_id
-            && previous.text.trim() == entry.text.trim()
+            && {
+                // Display text is redacted at write time. Two legitimate
+                // prompts that differ only in an ordinary address collapse to
+                // the same display text, so retry identity must compare the
+                // durable task inputs. Rows from before task prompts existed
+                // fall back to the only text they have.
+                let input_for = |task_id: &str, display: &str| {
+                    self.tasks
+                        .iter()
+                        .find(|task| task.id == task_id && !task.prompt.trim().is_empty())
+                        .map(|task| task.prompt.clone())
+                        .unwrap_or_else(|| display.to_string())
+                };
+                input_for(&previous.task_id, &previous.text).trim()
+                    == input_for(&entry.task_id, &entry.text).trim()
+            }
             && self.tasks.iter().any(|task| {
                 task.id == previous.task_id
                     && matches!(task.status.as_str(), "cancelled" | "failed" | "interrupted")
@@ -2492,6 +2507,72 @@ mod tests {
         assert_eq!(users.len(), 2);
         assert_eq!(users[0].id, "original-entry");
         assert_eq!(users[1].id, "new-entry");
+    }
+
+    #[test]
+    fn retry_identity_uses_task_inputs_rather_than_redacted_display_text() {
+        let mut state = super::ProductState::default();
+        let push_task = |state: &mut super::ProductState, id: &str, status: &str, prompt: &str| {
+            state.tasks.push(super::TaskRecord {
+                id: id.into(),
+                conversation_id: "c".into(),
+                status: status.into(),
+                owner: "agent".into(),
+                prompt: prompt.into(),
+                ..Default::default()
+            });
+        };
+        let alice = "write to alice@example.com";
+        let bob = "write to bob@example.com";
+        push_task(&mut state, "alice-task", "failed", alice);
+        push_task(&mut state, "bob-task", "running", bob);
+
+        state.push_transcript(retry_user_row("alice-entry", "alice-task", alice, 10));
+        state.push_transcript(retry_user_row("bob-entry", "bob-task", bob, 20));
+
+        let users = state
+            .transcript
+            .iter()
+            .filter(|entry| entry.kind == "user")
+            .collect::<Vec<_>>();
+        assert_eq!(
+            users.len(),
+            2,
+            "different addresses are different inputs even though display text redacts them together"
+        );
+        assert!(
+            users
+                .iter()
+                .all(|entry| entry.text == "write to [redacted-email]"),
+            "both display rows are still redacted: {users:?}"
+        );
+        assert!(
+            !state
+                .transcript
+                .iter()
+                .any(|entry| entry.text.contains("@example.com")),
+            "write-time display redaction remains intact"
+        );
+
+        // The same unredacted input is still a retry of the same request and
+        // reuses the failed row exactly as before.
+        state
+            .tasks
+            .iter_mut()
+            .find(|task| task.id == "bob-task")
+            .unwrap()
+            .status = "failed".into();
+        push_task(&mut state, "bob-retry", "running", bob);
+        state.push_transcript(retry_user_row("bob-retry-entry", "bob-retry", bob, 30));
+        let users = state
+            .transcript
+            .iter()
+            .filter(|entry| entry.kind == "user")
+            .collect::<Vec<_>>();
+        assert_eq!(users.len(), 2, "an exact retry still reuses its row");
+        assert_eq!(users[1].task_id, "bob-retry");
+        assert_eq!(users[1].id, "bob-entry");
+        assert_eq!(users[1].at, 20);
     }
 
     #[test]

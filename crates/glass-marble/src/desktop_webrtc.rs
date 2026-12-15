@@ -1655,6 +1655,7 @@ fn execute_owner_input(
             Ok(())
         }
         OwnerInputWork::Control(OwnerControl::GiveBack) => {
+            desktop.release_transient_input();
             desktop.arbiter.give_back_for(control_owner);
             Ok(())
         }
@@ -2102,6 +2103,96 @@ mod tests {
             SessionWork::InputError(ref error)
                 if error.len() <= 240 && error.contains("control characters")
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn explicit_give_back_releases_held_input_before_agent_resume() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "glass-webrtc-giveback-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let socket = root.join("desktop-agent.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let desktop = Arc::new(DesktopProxy::new(socket));
+        let actions = Arc::new(Mutex::new(Vec::new()));
+        let release_while_controlled = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let server = {
+            let arbiter = Arc::clone(&desktop.arbiter);
+            let actions = Arc::clone(&actions);
+            let release_while_controlled = Arc::clone(&release_while_controlled);
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let mut line = String::new();
+                            if BufReader::new(stream.try_clone().unwrap())
+                                .read_line(&mut line)
+                                .is_err()
+                            {
+                                continue;
+                            }
+                            let request: Value =
+                                serde_json::from_str(&line).unwrap_or_else(|_| json!({}));
+                            let action = request["action"].as_str().unwrap_or_default().to_owned();
+                            actions
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .push(action.clone());
+                            let response = match action.as_str() {
+                                "status" => json!({"sessionId":"session-realtime"}),
+                                "owner-input" => json!({}),
+                                "release-input" => {
+                                    release_while_controlled
+                                        .store(arbiter.user_holds_control(), Ordering::Release);
+                                    json!({})
+                                }
+                                _ => json!({"error":"unexpected action"}),
+                            };
+                            let _ = stream.write_all(format!("{response}\n").as_bytes());
+                        }
+                        Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })
+        };
+        let (error_sender, _errors) = mpsc::sync_channel(1);
+        assert!(execute_owner_input(
+            &desktop,
+            OwnerInputWork::Input(json!({"action":"key","key":"Shift","pressed":true})),
+            "rtc-test",
+            &error_sender,
+        ));
+        assert!(execute_owner_input(
+            &desktop,
+            OwnerInputWork::Control(OwnerControl::GiveBack),
+            "rtc-test",
+            &error_sender,
+        ));
+        stop.store(true, Ordering::Release);
+        server.join().expect("fake desktop server");
+
+        assert!(!desktop.arbiter.user_holds_control());
+        assert!(release_while_controlled.load(Ordering::Acquire));
+        assert_eq!(
+            *actions.lock().unwrap_or_else(|error| error.into_inner()),
+            vec!["status", "owner-input", "release-input"]
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

@@ -1214,7 +1214,7 @@ impl MarbleServer {
         if head.method == "GET"
             && let Some(id) = path.strip_prefix("/api/threads/")
         {
-            let state = self.cached_state();
+            let state = self.lock_state();
             return match state
                 .threads
                 .iter()

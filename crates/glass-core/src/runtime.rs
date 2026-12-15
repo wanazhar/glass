@@ -629,6 +629,7 @@ struct Wire {
     durable_task: Option<String>,
     protocol_version: Option<u64>,
     human_secret_input_supported: bool,
+    action_approval_supported: bool,
     /// The host vouched that its own secret prompt travels over HTTPS.
     host_secure_transport: bool,
     human_input_counter: u64,
@@ -706,16 +707,40 @@ fn scrub_human_input_secret_fields(message: &mut Value) {
     }
 }
 
+fn host_supports_runtime_capability(
+    protocol_version: u64,
+    capabilities: Option<&[Value]>,
+    capability: &str,
+) -> bool {
+    protocol_version >= 2
+        && capabilities
+            .is_some_and(|capabilities| capabilities.iter().any(|value| value == capability))
+}
+
 fn host_supports_masked_secret_input(
     protocol_version: u64,
     capabilities: Option<&[Value]>,
 ) -> bool {
-    protocol_version >= 2
-        && capabilities.is_some_and(|capabilities| {
-            capabilities
-                .iter()
-                .any(|value| value == "maskedSecretInput")
-        })
+    host_supports_runtime_capability(protocol_version, capabilities, "maskedSecretInput")
+}
+
+fn host_supports_action_approval(protocol_version: u64, capabilities: Option<&[Value]>) -> bool {
+    host_supports_runtime_capability(protocol_version, capabilities, "actionApproval")
+}
+
+/// Human-input kinds negotiate independently: a host that can present an
+/// approval card has not necessarily implemented masked secret entry, and a
+/// masked-secret host has not necessarily implemented action approval.
+fn human_input_kind_supported(
+    request: &Value,
+    secret_input_supported: bool,
+    action_approval_supported: bool,
+) -> bool {
+    match request.get("kind").and_then(Value::as_str) {
+        Some("secret" | "question") => secret_input_supported,
+        Some("approval") => action_approval_supported,
+        _ => false,
+    }
 }
 
 impl Wire {
@@ -1707,6 +1732,7 @@ pub fn serve(cfg: config::Config) -> Result<(), String> {
         durable_task: None,
         protocol_version: None,
         human_secret_input_supported: false,
+        action_approval_supported: false,
         host_secure_transport: false,
         text_block_boundaries: false,
         human_input_counter: 0,
@@ -1816,10 +1842,12 @@ pub fn serve(cfg: config::Config) -> Result<(), String> {
                     );
                     continue;
                 };
-                if capabilities
-                    .iter()
-                    .any(|value| value != "mixedTools" && value != "maskedSecretInput")
-                {
+                if capabilities.iter().any(|value| {
+                    !matches!(
+                        value.as_str(),
+                        Some("mixedTools" | "maskedSecretInput" | "actionApproval")
+                    )
+                }) {
                     error(&id, -32602, "unsupported required runtime capability");
                     continue;
                 }
@@ -1856,6 +1884,10 @@ pub fn serve(cfg: config::Config) -> Result<(), String> {
                 p["requiredCapabilities"].as_array().map(Vec::as_slice),
             );
             wire.borrow_mut().human_secret_input_supported = masked;
+            wire.borrow_mut().action_approval_supported = host_supports_action_approval(
+                requested_protocol,
+                p["requiredCapabilities"].as_array().map(Vec::as_slice),
+            );
             wire.borrow_mut().host_secure_transport =
                 masked && p["secureTransport"].as_bool() == Some(true);
             let text_blocks = requested_protocol == 2
@@ -1871,6 +1903,7 @@ pub fn serve(cfg: config::Config) -> Result<(), String> {
                 "capabilities":{"durable":true,"hostTools":true,"localTools":true,"steering":true,"followUp":true,"cancel":true,
                     "mixedTools":requested_protocol >= 2,
                     "maskedSecretInput":wire.borrow().human_secret_input_supported,
+                    "actionApproval":wire.borrow().action_approval_supported,
                     "resume":true,"fork":true,"rewind":"context_only","compact":true,"sessionConfigure":true,
                     "hostInteractions":"host tools provide workspace capabilities and structured questions; Glass does not re-decide Core tool permissions","concurrentTurns":false,
                     "imagePrompt":true,"completion":true,"typedContext":true,"structuredResults":true,"toolProgress":true,"toolCancellationAck":true,"incrementalEntries":true,"modelDiscovery":true,"authenticationReadiness":true,"structuredEntries":true,"sessionNames":true,"statistics":true,"lineage":true,"completionCancellation":true,"safeResumeById":true,"processCompletionNotifications":true,"toolReconciliation":true,"commandDiscovery":true,"commandDispatch":true,"subagentsReadOnly":true},
@@ -2835,16 +2868,33 @@ fn run(
             }
         });
     }
-    if wire.borrow().human_secret_input_supported {
+    if wire.borrow().human_secret_input_supported || wire.borrow().action_approval_supported {
         let io = wire.clone();
         let session = sid.clone();
         let turn = turn.clone();
+        let secret_input_supported = wire.borrow().human_secret_input_supported;
+        let action_approval_supported = wire.borrow().action_approval_supported;
         agent = agent
             .with_human(move |request| {
+                if !human_input_kind_supported(
+                    request,
+                    secret_input_supported,
+                    action_approval_supported,
+                ) {
+                    if request.get("kind").and_then(Value::as_str) == Some("approval") {
+                        return Ok(json!({
+                            "status":"cancelled",
+                            "note":"The host did not negotiate action approval; nothing was executed."
+                        }));
+                    }
+                    return Err(
+                        "cancelled: the host did not negotiate this human input kind".into(),
+                    );
+                }
                 io.borrow_mut()
                     .request_secret_input(request, &session, &turn)
             })
-            .with_masked_secret_input(true)
+            .with_masked_secret_input(secret_input_supported)
             .with_host_secure_transport(wire.borrow().host_secure_transport);
     }
     if let Some(tools) = &c.tools {
@@ -3381,6 +3431,7 @@ mod tests {
             durable_task: None,
             protocol_version: Some(2),
             human_secret_input_supported: true,
+            action_approval_supported: true,
             host_secure_transport: false,
             text_block_boundaries: false,
             human_input_counter: 1,
@@ -3568,9 +3619,10 @@ mod tests {
     }
 
     #[test]
-    fn masked_secret_input_is_available_only_when_explicitly_negotiated() {
+    fn human_input_capabilities_are_available_only_when_explicitly_negotiated() {
         let mixed = vec![json!("mixedTools")];
         let mixed_and_secret = vec![json!("mixedTools"), json!("maskedSecretInput")];
+        let mixed_and_approval = vec![json!("mixedTools"), json!("actionApproval")];
         assert!(!host_supports_masked_secret_input(
             1,
             Some(&mixed_and_secret)
@@ -3581,6 +3633,26 @@ mod tests {
             Some(&mixed_and_secret)
         ));
         assert!(!host_supports_masked_secret_input(2, None));
+        assert!(!host_supports_action_approval(1, Some(&mixed_and_approval)));
+        assert!(!host_supports_action_approval(2, Some(&mixed)));
+        assert!(!host_supports_action_approval(2, Some(&mixed_and_secret)));
+        assert!(host_supports_action_approval(2, Some(&mixed_and_approval)));
+        assert!(!host_supports_action_approval(2, None));
+
+        let secret = json!({"kind":"secret"});
+        let question = json!({"kind":"question"});
+        let approval = json!({"kind":"approval"});
+        assert!(human_input_kind_supported(&secret, true, false));
+        assert!(human_input_kind_supported(&question, true, false));
+        assert!(!human_input_kind_supported(&secret, false, true));
+        assert!(!human_input_kind_supported(&question, false, true));
+        assert!(human_input_kind_supported(&approval, false, true));
+        assert!(!human_input_kind_supported(&approval, true, false));
+        assert!(!human_input_kind_supported(
+            &json!({"kind":"unknown"}),
+            true,
+            true
+        ));
     }
 
     #[test]
@@ -4241,6 +4313,7 @@ mod tests {
             durable_task: None,
             protocol_version: None,
             human_secret_input_supported: false,
+            action_approval_supported: false,
             host_secure_transport: false,
             text_block_boundaries: false,
             human_input_counter: 0,
@@ -4288,6 +4361,7 @@ mod tests {
             durable_task: None,
             protocol_version: Some(2),
             human_secret_input_supported: false,
+            action_approval_supported: false,
             host_secure_transport: false,
             text_block_boundaries: false,
             human_input_counter: 0,

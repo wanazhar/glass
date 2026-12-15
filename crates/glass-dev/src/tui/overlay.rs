@@ -8,6 +8,7 @@ use super::state::DevTuiState;
 pub(super) enum ActiveOverlay {
     QuitConfirmation = 0,
     SecretPrompt = 1,
+    ApprovalPrompt = 46,
     ToolOutputInspector = 2,
     EditorExitPrompt = 3,
     BrowserDialog = 4,
@@ -70,6 +71,8 @@ pub(super) fn active_overlay(state: &DevTuiState) -> Option<ActiveOverlay> {
         Some(ActiveOverlay::QuitConfirmation)
     } else if state.secret_prompt_active() {
         Some(ActiveOverlay::SecretPrompt)
+    } else if state.approval_prompt_active() {
+        Some(ActiveOverlay::ApprovalPrompt)
     } else if state.subagents_viewer.is_some() {
         Some(ActiveOverlay::SubagentsViewer)
     } else if state.tool_output_inspector_call_id.is_some() {

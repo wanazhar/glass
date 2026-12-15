@@ -133,6 +133,15 @@ struct Runtime {
 }
 
 fn start_runtime(storage: &Path, provider_url: &str, protected: Option<&str>) -> Runtime {
+    start_runtime_with_action_approval(storage, provider_url, protected, true)
+}
+
+fn start_runtime_with_action_approval(
+    storage: &Path,
+    provider_url: &str,
+    protected: Option<&str>,
+    action_approval: bool,
+) -> Runtime {
     std::fs::create_dir_all(storage).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_glass-core"));
     command
@@ -148,11 +157,15 @@ fn start_runtime(storage: &Path, provider_url: &str, protected: Option<&str>) ->
     let mut child = command.spawn().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
     let mut events = Vec::new();
+    let mut required_capabilities = vec![json!("mixedTools"), json!("maskedSecretInput")];
+    if action_approval {
+        required_capabilities.push(json!("actionApproval"));
+    }
     request(
         &mut child,
         &mut output,
         "initialize",
-        json!({"protocolVersion":2,"requiredCapabilities":["mixedTools","maskedSecretInput"],"optionalCapabilities":[],"storageDir":storage.join("sessions")}),
+        json!({"protocolVersion":2,"requiredCapabilities":required_capabilities,"optionalCapabilities":[],"storageDir":storage.join("sessions")}),
         &mut events,
     );
     let conversation = request(
@@ -256,7 +269,7 @@ fn run_gated_case(tag: &str, command: &str, allow: bool, category: &str) {
     if allow {
         runtime.answer(&request_id, json!({"status":"answered","allow":true}));
     } else {
-        runtime.answer(&request_id, json!({"status":"cancelled"}));
+        runtime.answer(&request_id, json!({"status":"answered","allow":false}));
     }
     // Let the turn settle.
     runtime.read_until(|_| false);
@@ -285,6 +298,29 @@ fn payment_and_send_commands_wait_for_approval() {
     run_gated_case("payment", "pay invoice 42", true, "payment");
     run_gated_case("signin-deny", "gh auth login", false, "sign_in");
     run_gated_case("send", "curl --version", true, "send_as_user");
+}
+
+#[test]
+fn a_host_without_action_approval_fails_closed_without_a_card() {
+    let storage = workspace("approval-capability-missing");
+    let probe = storage.join("probe");
+    let command = format!("rm -rf target-subdir; touch {}", probe.display());
+    let provider = start_provider(&command);
+    let mut runtime = start_runtime_with_action_approval(&storage, &provider.url, None, false);
+    runtime.submit();
+    let approval = runtime.read_until(approval_frame);
+    assert!(
+        approval.is_none(),
+        "a host that did not negotiate actionApproval must never receive the card"
+    );
+    assert!(
+        !probe.exists(),
+        "the unsupported approval channel must deny the command rather than run it"
+    );
+    runtime.finish();
+    if let Some(join) = provider.join {
+        let _ = join.join();
+    }
 }
 
 #[test]

@@ -4342,6 +4342,11 @@
         },
         {
           "level": "2",
+          "title": "Human decisions and secret entry",
+          "anchor": "human-decisions-and-secret-entry"
+        },
+        {
+          "level": "2",
           "title": "Engine gaps Glass reports instead of hiding",
           "anchor": "engine-gaps-glass-reports-instead-of-hiding"
         },
@@ -9058,6 +9063,11 @@
           "level": "2",
           "title": "Events",
           "anchor": "events"
+        },
+        {
+          "level": "2",
+          "title": "Human input requests",
+          "anchor": "human-input-requests"
         },
         {
           "level": "2",

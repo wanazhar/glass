@@ -244,6 +244,7 @@ pub(crate) struct GlassCoreRuntime {
     pending_operations: HashMap<String, String>,
     pending_command_names: HashMap<String, String>,
     pending_secret_inputs: HashMap<String, crate::resident_harness::ResidentSecretInputRequest>,
+    pending_approval_inputs: HashMap<String, crate::resident_harness::ResidentApprovalInputRequest>,
     active_turn: Option<Value>,
 }
 
@@ -424,6 +425,7 @@ impl GlassCoreRuntime {
             pending_operations: HashMap::new(),
             pending_command_names: HashMap::new(),
             pending_secret_inputs: HashMap::new(),
+            pending_approval_inputs: HashMap::new(),
             active_turn: None,
         };
         runtime.initialize()?;
@@ -474,7 +476,7 @@ impl GlassCoreRuntime {
             "initialize",
             json!({
                 "protocolVersion": GLASS_CORE_PROTOCOL_VERSION,
-                "requiredCapabilities": ["mixedTools", "maskedSecretInput"],
+                "requiredCapabilities": ["mixedTools", "maskedSecretInput", "actionApproval"],
                 "storageDir": self.storage_dir,
             }),
         )?;
@@ -504,6 +506,15 @@ impl GlassCoreRuntime {
         {
             return Err(DevelopmentError::Process(
                 "Glass Core runtime does not support the masked secret input channel".into(),
+            ));
+        }
+        if !result
+            .pointer("/capabilities/actionApproval")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return Err(DevelopmentError::Process(
+                "Glass Core runtime does not support action approval input".into(),
             ));
         }
         Ok(())
@@ -934,7 +945,7 @@ impl GlassCoreRuntime {
 
     fn handle_frame(&mut self, value: Value) -> DevelopmentResult<()> {
         match value.get("method").and_then(Value::as_str) {
-            Some("human/input/request") => self.handle_secret_input_request(value),
+            Some("human/input/request") => self.handle_human_input_request(value),
             Some("human/input/cancel") => {
                 let params = value.get("params").cloned().unwrap_or(Value::Null);
                 let session = params.get("sessionId").and_then(Value::as_str);
@@ -943,7 +954,8 @@ impl GlassCoreRuntime {
                     return Ok(());
                 }
                 if let Some(request_id) = request_id
-                    && self.pending_secret_inputs.remove(request_id).is_some()
+                    && (self.pending_secret_inputs.remove(request_id).is_some()
+                        || self.pending_approval_inputs.remove(request_id).is_some())
                 {
                     self.host_events.push_back(json!({
                         "type":"human_input_cancelled",
@@ -1149,7 +1161,7 @@ impl GlassCoreRuntime {
         }))
     }
 
-    fn handle_secret_input_request(&mut self, value: Value) -> DevelopmentResult<()> {
+    fn handle_human_input_request(&mut self, value: Value) -> DevelopmentResult<()> {
         let id = value
             .get("id")
             .and_then(Value::as_str)
@@ -1159,28 +1171,60 @@ impl GlassCoreRuntime {
             })?
             .to_owned();
         let params = value.get("params").cloned().unwrap_or(Value::Null);
-        match parse_secret_input_request(&id, &params, &self.session_id) {
-            Ok(_) if self.pending_secret_inputs.contains_key(&id) => {
+        let duplicate = self.pending_secret_inputs.contains_key(&id)
+            || self.pending_approval_inputs.contains_key(&id);
+        if duplicate {
+            self.send_frame(&json!({
+                "jsonrpc":"2.0",
+                "id":id,
+                "error":{"code":-32600,"message":"human input request id is already active"}
+            }))?;
+            return Ok(());
+        }
+        match params.get("kind").and_then(Value::as_str) {
+            Some("secret") => match parse_secret_input_request(&id, &params, &self.session_id) {
+                Ok(request) => {
+                    self.pending_secret_inputs.insert(id, request.clone());
+                    self.host_events.push_back(json!({
+                        "type":"human_input_request",
+                        "request":request,
+                    }));
+                    Ok(())
+                }
+                Err(message) => {
+                    self.send_frame(&json!({
+                        "jsonrpc":"2.0",
+                        "id":id,
+                        "error":{"code":-32602,"message":message}
+                    }))?;
+                    Ok(())
+                }
+            },
+            Some("approval") => {
+                match parse_approval_input_request(&id, &params, &self.session_id) {
+                    Ok(request) => {
+                        self.pending_approval_inputs.insert(id, request.clone());
+                        self.host_events.push_back(json!({
+                            "type":"approval_input_request",
+                            "request":request,
+                        }));
+                        Ok(())
+                    }
+                    Err(message) => {
+                        self.send_frame(&json!({
+                            "jsonrpc":"2.0",
+                            "id":id,
+                            "error":{"code":-32602,"message":message}
+                        }))?;
+                        Ok(())
+                    }
+                }
+            }
+            _ => {
                 self.send_frame(&json!({
                     "jsonrpc":"2.0",
                     "id":id,
-                    "error":{"code":-32600,"message":"human input request id is already active"}
-                }))?;
-                Ok(())
-            }
-            Ok(request) => {
-                self.pending_secret_inputs.insert(id, request.clone());
-                self.host_events.push_back(json!({
-                    "type":"human_input_request",
-                    "request":request,
-                }));
-                Ok(())
-            }
-            Err(message) => {
-                self.send_frame(&json!({
-                    "jsonrpc":"2.0",
-                    "id":id,
-                    "error":{"code":-32602,"message":message}
+                    "error":{"code":-32602,"message":"unsupported human input request"}
                 }))?;
                 Ok(())
             }
@@ -1248,7 +1292,63 @@ impl GlassCoreRuntime {
         Ok(())
     }
 
-    pub(crate) fn cancel_pending_secret_inputs(&mut self) -> DevelopmentResult<()> {
+    pub(crate) fn answer_approval_input(
+        &mut self,
+        request: &crate::resident_harness::ResidentApprovalInputRequest,
+        answer: crate::resident_harness::ResidentApprovalInputAnswer,
+    ) -> DevelopmentResult<()> {
+        let Some(pending) = self.pending_approval_inputs.get(&request.request_id) else {
+            return Err(DevelopmentError::Conflict(
+                "approval request is no longer active".into(),
+            ));
+        };
+        if pending != request || request.session_id != self.session_id {
+            return Err(DevelopmentError::Conflict(
+                "approval request does not match the active Core session".into(),
+            ));
+        }
+        if request.expires_at_ms <= unix_time_ms() {
+            self.pending_approval_inputs.remove(&request.request_id);
+            self.send_frame(&json!({
+                "jsonrpc":"2.0",
+                "id":request.request_id,
+                "result":{"status":"cancelled"}
+            }))?;
+            if answer == crate::resident_harness::ResidentApprovalInputAnswer::Approved {
+                return Err(DevelopmentError::Conflict(
+                    "approval request expired before the answer was sent".into(),
+                ));
+            }
+            return Ok(());
+        }
+        self.send_frame(&json!({
+            "jsonrpc":"2.0",
+            "id":request.request_id,
+            "result":{"status":"answered","allow":answer.allow()}
+        }))?;
+        self.pending_approval_inputs.remove(&request.request_id);
+        Ok(())
+    }
+
+    fn cancel_approval_input(
+        &mut self,
+        request: &crate::resident_harness::ResidentApprovalInputRequest,
+    ) -> DevelopmentResult<()> {
+        if self
+            .pending_approval_inputs
+            .remove(&request.request_id)
+            .is_some()
+        {
+            self.send_frame(&json!({
+                "jsonrpc":"2.0",
+                "id":request.request_id,
+                "result":{"status":"cancelled"}
+            }))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cancel_pending_human_inputs(&mut self) -> DevelopmentResult<()> {
         let requests = self
             .pending_secret_inputs
             .values()
@@ -1259,6 +1359,14 @@ impl GlassCoreRuntime {
                 &request,
                 crate::resident_harness::ResidentSecretInputAnswer::Declined,
             )?;
+        }
+        let approvals = self
+            .pending_approval_inputs
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        for request in approvals {
+            self.cancel_approval_input(&request)?;
         }
         Ok(())
     }
@@ -2051,6 +2159,81 @@ fn unix_time_ms() -> u128 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis())
         .unwrap_or_default()
+}
+
+fn parse_approval_input_request(
+    request_id: &str,
+    params: &Value,
+    session_id: &str,
+) -> Result<crate::resident_harness::ResidentApprovalInputRequest, String> {
+    fn text(params: &Value, key: &str, max: usize, multiline: bool) -> Result<String, String> {
+        params
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|value| {
+                !value.trim().is_empty()
+                    && value.len() <= max
+                    && value.chars().all(|character| {
+                        !character.is_control() || (multiline && matches!(character, '\n' | '\t'))
+                    })
+            })
+            .map(str::to_owned)
+            .ok_or_else(|| format!("invalid human input {key}"))
+    }
+
+    if params.get("sessionId").and_then(Value::as_str) != Some(session_id)
+        || params.get("kind").and_then(Value::as_str) != Some("approval")
+    {
+        return Err("approval request does not match the active Core session".into());
+    }
+    let turn_id = match params.get("turnId") {
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 128 => value.clone(),
+        Some(Value::Number(value)) => value.to_string(),
+        _ => return Err("invalid approval turn id".into()),
+    };
+    let tool = text(params, "tool", 128, false)?;
+    let operation = params.get("operation").cloned().unwrap_or(Value::Null);
+    if !operation.is_object()
+        || serde_json::to_vec(&operation)
+            .map(|encoded| encoded.len() > 65_536)
+            .unwrap_or(true)
+    {
+        return Err("invalid approval operation".into());
+    }
+    let reason = text(params, "reason", 4_096, true)?;
+    let category = match params.get("category") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value))
+            if !value.trim().is_empty()
+                && value.len() <= 128
+                && !value.chars().any(char::is_control) =>
+        {
+            Some(value.clone())
+        }
+        _ => return Err("invalid approval category".into()),
+    };
+    let review = text(params, "review", 96 * 1024, true)?;
+    let expires_at_ms = params
+        .get("expiresAtMs")
+        .and_then(Value::as_u64)
+        .map(u128::from)
+        .ok_or_else(|| "invalid approval expiry".to_owned())?;
+    let now = unix_time_ms();
+    let latest_expiry = now.saturating_add(SECRET_INPUT_MAX_TTL.as_millis());
+    if expires_at_ms <= now || expires_at_ms > latest_expiry {
+        return Err("approval request is expired or exceeds its lifetime".into());
+    }
+    Ok(crate::resident_harness::ResidentApprovalInputRequest {
+        request_id: request_id.to_owned(),
+        session_id: session_id.to_owned(),
+        turn_id,
+        tool,
+        operation,
+        reason,
+        category,
+        review,
+        expires_at_ms,
+    })
 }
 
 fn parse_secret_input_request(

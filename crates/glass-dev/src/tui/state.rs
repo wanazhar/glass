@@ -1973,6 +1973,7 @@ pub struct DevTuiState {
     /// owns the shared workspace mutex.
     pending_subagents_open: Option<(Option<super::projection::SubagentActivityCard>, u8)>,
     secret_prompt: Option<PendingSecretPrompt>,
+    approval_prompt: Option<PendingApprovalPrompt>,
     native_gc_ui_last_sequence: std::collections::BTreeMap<crate::AgentId, u64>,
     pub composer_mode: bool,
     pub pending_plan: Option<WorkspacePlan>,
@@ -2309,6 +2310,12 @@ struct PendingSecretPrompt {
     input: Zeroizing<Vec<u8>>,
 }
 
+struct PendingApprovalPrompt {
+    agent_id: crate::AgentId,
+    request: crate::resident_harness::ResidentApprovalInputRequest,
+    scroll: u16,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BrowserVisualRequest {
     pub(crate) live: bool,
@@ -2354,6 +2361,105 @@ impl DevTuiState {
                 request: request.clone(),
                 input: Zeroizing::new(Vec::with_capacity(request.max_bytes)),
             });
+    }
+
+    fn sync_approval_prompt(
+        &mut self,
+        pending: &[(
+            crate::AgentId,
+            crate::resident_harness::ResidentApprovalInputRequest,
+        )],
+    ) {
+        if let Some(prompt) = &self.approval_prompt
+            && pending
+                .iter()
+                .any(|(agent, request)| agent == &prompt.agent_id && request == &prompt.request)
+        {
+            return;
+        }
+        self.approval_prompt = pending
+            .first()
+            .map(|(agent_id, request)| PendingApprovalPrompt {
+                agent_id: agent_id.clone(),
+                request: request.clone(),
+                scroll: 0,
+            });
+    }
+
+    pub(super) fn approval_prompt_active(&self) -> bool {
+        self.approval_prompt.is_some()
+    }
+
+    pub(super) fn pending_approval_prompt_metadata(
+        &self,
+    ) -> Option<(
+        &crate::AgentId,
+        &crate::resident_harness::ResidentApprovalInputRequest,
+    )> {
+        self.approval_prompt
+            .as_ref()
+            .map(|prompt| (&prompt.agent_id, &prompt.request))
+    }
+
+    pub(super) fn approval_prompt_scroll_position(&self) -> u16 {
+        self.approval_prompt
+            .as_ref()
+            .map(|prompt| prompt.scroll)
+            .unwrap_or(0)
+    }
+
+    pub(super) fn approval_prompt_scroll(&mut self, delta: i16) {
+        if let Some(prompt) = self.approval_prompt.as_mut() {
+            prompt.scroll = if delta.is_negative() {
+                prompt.scroll.saturating_sub(delta.unsigned_abs())
+            } else {
+                prompt.scroll.saturating_add(delta as u16)
+            };
+        }
+    }
+
+    fn answer_approval_prompt(&mut self, approved: bool) {
+        let Some(prompt) = self.approval_prompt.take() else {
+            return;
+        };
+        let answer = if approved {
+            crate::resident_harness::ResidentApprovalInputAnswer::Approved
+        } else {
+            crate::resident_harness::ResidentApprovalInputAnswer::Denied
+        };
+        match self.workspace.try_lock() {
+            Ok(mut workspace) => match workspace.agents().answer_approval_input(
+                &prompt.agent_id,
+                &prompt.request.request_id,
+                answer,
+            ) {
+                Ok(()) => {
+                    self.status = if approved {
+                        "Action approved once".into()
+                    } else {
+                        "Action denied".into()
+                    };
+                }
+                Err(_) => {
+                    self.approval_prompt = Some(prompt);
+                    self.status =
+                        "Approval request could not be reached; choose again if it is still active"
+                            .into();
+                }
+            },
+            Err(_) => {
+                self.approval_prompt = Some(prompt);
+                self.status = "Workspace is busy; choose again when the prompt returns".into();
+            }
+        }
+    }
+
+    pub(super) fn approval_prompt_approve(&mut self) {
+        self.answer_approval_prompt(true);
+    }
+
+    pub(super) fn approval_prompt_deny(&mut self) {
+        self.answer_approval_prompt(false);
     }
 
     pub(super) fn secret_prompt_active(&self) -> bool {
@@ -2602,6 +2708,7 @@ impl DevTuiState {
             subagents_viewer: None,
             pending_subagents_open: None,
             secret_prompt: None,
+            approval_prompt: None,
             native_gc_ui_last_sequence: std::collections::BTreeMap::new(),
             // Agent is the landing workspace and its composer is immediately
             // ready for text, including digits and slash commands.
@@ -17168,6 +17275,7 @@ impl DevTuiState {
 
     pub fn apply_snapshot(&mut self, snapshot: &super::snapshot::DisplaySnapshot) {
         self.sync_secret_prompt(&snapshot.pending_secret_inputs);
+        self.sync_approval_prompt(&snapshot.pending_approval_inputs);
         self.remember_row_selection_identity();
         let was_waiting_for_snapshot = !self.snapshot_ready;
         self.project_native_gc_ui_outputs(snapshot, was_waiting_for_snapshot);

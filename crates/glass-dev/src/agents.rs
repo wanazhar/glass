@@ -243,6 +243,10 @@ enum WorkerCommand {
         request: crate::resident_harness::ResidentSecretInputRequest,
         answer: crate::resident_harness::ResidentSecretInputAnswer,
     },
+    ApprovalInputAnswer {
+        request: crate::resident_harness::ResidentApprovalInputRequest,
+        answer: crate::resident_harness::ResidentApprovalInputAnswer,
+    },
     Shutdown,
 }
 
@@ -253,6 +257,10 @@ enum WorkerEvent {
     RequestFailed(AgentId, String, String),
     Engine(AgentId, Value),
     HumanInputRequest(AgentId, crate::resident_harness::ResidentSecretInputRequest),
+    ApprovalInputRequest(
+        AgentId,
+        crate::resident_harness::ResidentApprovalInputRequest,
+    ),
     HumanInputCancelled(AgentId, String),
     Failed(AgentId, String),
     Stopped(AgentId),
@@ -271,6 +279,7 @@ struct AgentRecord {
     resume_session_path: Option<PathBuf>,
     recovering: bool,
     pending_secret_input: Option<crate::resident_harness::ResidentSecretInputRequest>,
+    pending_approval_input: Option<crate::resident_harness::ResidentApprovalInputRequest>,
 }
 
 struct WorkerRuntime {
@@ -432,6 +441,7 @@ impl AgentRegistry {
                     }),
                     recovering: false,
                     pending_secret_input: None,
+                    pending_approval_input: None,
                 },
             );
         }
@@ -741,6 +751,7 @@ impl AgentRegistry {
                 resume_session_path: source.as_ref().map(|s| s.1.clone()),
                 recovering: source.is_some(),
                 pending_secret_input: None,
+                pending_approval_input: None,
             },
         );
         if status == AgentStatus::Starting {
@@ -1036,6 +1047,90 @@ impl AgentRegistry {
                     .map(|request| (id.clone(), request))
             })
             .collect())
+    }
+
+    /// Process-local pending approval prompts for the resident TUI only.
+    pub(crate) fn pending_approval_inputs(
+        &mut self,
+    ) -> DevelopmentResult<
+        Vec<(
+            AgentId,
+            crate::resident_harness::ResidentApprovalInputRequest,
+        )>,
+    > {
+        self.refresh()?;
+        let now = now_ms();
+        let expired = self
+            .records
+            .iter()
+            .filter_map(|(id, record)| {
+                record
+                    .pending_approval_input
+                    .as_ref()
+                    .filter(|request| request.expires_at_ms <= now)
+                    .map(|request| (id.clone(), request.clone()))
+            })
+            .collect::<Vec<_>>();
+        for (id, request) in expired {
+            let _ = self.answer_approval_input(
+                &id,
+                &request.request_id,
+                crate::resident_harness::ResidentApprovalInputAnswer::Denied,
+            );
+        }
+        Ok(self
+            .records
+            .iter()
+            .filter_map(|(id, record)| {
+                record
+                    .pending_approval_input
+                    .clone()
+                    .map(|request| (id.clone(), request))
+            })
+            .collect())
+    }
+
+    pub(crate) fn answer_approval_input(
+        &mut self,
+        id: &AgentId,
+        request_id: &str,
+        answer: crate::resident_harness::ResidentApprovalInputAnswer,
+    ) -> DevelopmentResult<()> {
+        self.refresh()?;
+        let record = self.record_mut(id)?;
+        let request = record
+            .pending_approval_input
+            .as_ref()
+            .filter(|request| request.request_id == request_id)
+            .cloned()
+            .ok_or_else(|| {
+                DevelopmentError::Conflict("approval request is stale or no longer active".into())
+            })?;
+        if request.expires_at_ms <= now_ms() {
+            if let Some(sender) = record.command.as_ref() {
+                let _ = sender.try_send(WorkerCommand::ApprovalInputAnswer {
+                    request: request.clone(),
+                    answer: crate::resident_harness::ResidentApprovalInputAnswer::Denied,
+                });
+            }
+            record.pending_approval_input = None;
+            return Err(DevelopmentError::Conflict(
+                "approval request has expired".into(),
+            ));
+        }
+        let sender = record.command.as_ref().ok_or_else(|| {
+            DevelopmentError::Process("resident worker is no longer connected".into())
+        })?;
+        sender
+            .try_send(WorkerCommand::ApprovalInputAnswer {
+                request: request.clone(),
+                answer,
+            })
+            .map_err(|_| {
+                DevelopmentError::Conflict("resident approval-input channel is unavailable".into())
+            })?;
+        record.pending_approval_input = None;
+        Ok(())
     }
 
     pub(crate) fn answer_secret_input(
@@ -2035,6 +2130,7 @@ impl AgentRegistry {
                     && !record.snapshot.status.terminal()
                 {
                     record.pending_secret_input = None;
+                    record.pending_approval_input = None;
                     record.snapshot.last_response_id = Some(request_id.clone());
                     record.snapshot.status = AgentStatus::Working;
                     record.awaiting_agent_settle |= waits_for_agent;
@@ -2052,20 +2148,42 @@ impl AgentRegistry {
             }
             WorkerEvent::HumanInputRequest(id, request) => {
                 if let Some(record) = self.records.get_mut(&id)
-                    && record.snapshot.status == AgentStatus::Working
+                    && matches!(
+                        record.snapshot.status,
+                        AgentStatus::Working | AgentStatus::Waiting
+                    )
                     && request.expires_at_ms > now_ms()
                 {
                     record.pending_secret_input = Some(request);
                 }
             }
-            WorkerEvent::HumanInputCancelled(id, request_id) => {
+            WorkerEvent::ApprovalInputRequest(id, request) => {
                 if let Some(record) = self.records.get_mut(&id)
-                    && record
+                    && matches!(
+                        record.snapshot.status,
+                        AgentStatus::Working | AgentStatus::Waiting
+                    )
+                    && request.expires_at_ms > now_ms()
+                {
+                    record.pending_approval_input = Some(request);
+                }
+            }
+            WorkerEvent::HumanInputCancelled(id, request_id) => {
+                if let Some(record) = self.records.get_mut(&id) {
+                    if record
                         .pending_secret_input
                         .as_ref()
                         .is_some_and(|request| request.request_id == request_id)
-                {
-                    record.pending_secret_input = None;
+                    {
+                        record.pending_secret_input = None;
+                    }
+                    if record
+                        .pending_approval_input
+                        .as_ref()
+                        .is_some_and(|request| request.request_id == request_id)
+                    {
+                        record.pending_approval_input = None;
+                    }
                 }
             }
             WorkerEvent::Engine(id, value) => {
@@ -2157,10 +2275,12 @@ impl AgentRegistry {
                         record.awaiting_agent_settle = false;
                         record.snapshot.status = AgentStatus::Idle;
                         record.pending_secret_input = None;
+                        record.pending_approval_input = None;
                     }
                     if failed_turn_response && !record.snapshot.status.terminal() {
                         record.awaiting_agent_settle = false;
                         record.pending_secret_input = None;
+                        record.pending_approval_input = None;
                     }
                     if event_type == Some("response")
                         && !record.awaiting_agent_settle
@@ -2202,6 +2322,7 @@ impl AgentRegistry {
                     && !record.snapshot.status.terminal()
                 {
                     record.pending_secret_input = None;
+                    record.pending_approval_input = None;
                     record.snapshot.status = if record.recovering {
                         AgentStatus::RecoveryPending
                     } else {
@@ -2217,6 +2338,7 @@ impl AgentRegistry {
                 if let Some(record) = self.records.get_mut(&id) {
                     record.command = None;
                     record.pending_secret_input = None;
+                    record.pending_approval_input = None;
                 }
                 self.record_event(&id, "stopped", Value::Null);
             }
@@ -2752,9 +2874,14 @@ fn run_worker(
                         tracing::debug!(agent_id = %id.as_str(), %error, "could not deliver the masked secret answer");
                     }
                 }
+                Ok(WorkerCommand::ApprovalInputAnswer { request, answer }) => {
+                    if let Err(error) = harness.answer_approval_input(&request, answer) {
+                        tracing::debug!(agent_id = %id.as_str(), %error, "could not deliver the action approval answer");
+                    }
+                }
                 Ok(WorkerCommand::Shutdown) | Err(TryRecvError::Disconnected) => {
-                    if let Err(error) = harness.cancel_pending_secret_inputs() {
-                        tracing::debug!(agent_id = %id.as_str(), %error, "could not cancel pending secret input during shutdown");
+                    if let Err(error) = harness.cancel_pending_human_inputs() {
+                        tracing::debug!(agent_id = %id.as_str(), %error, "could not cancel pending human input during shutdown");
                     }
                     send_critical_worker_event(&events, WorkerEvent::Stopped(id));
                     return;
@@ -2773,6 +2900,18 @@ fn run_worker(
                         send_critical_worker_event(
                             &events,
                             WorkerEvent::HumanInputRequest(id.clone(), request),
+                        );
+                    }
+                }
+                Some("approval_input_request") => {
+                    if let Ok(request) = serde_json::from_value::<
+                        crate::resident_harness::ResidentApprovalInputRequest,
+                    >(
+                        value.get("request").cloned().unwrap_or(Value::Null)
+                    ) {
+                        send_critical_worker_event(
+                            &events,
+                            WorkerEvent::ApprovalInputRequest(id.clone(), request),
                         );
                     }
                 }
@@ -3686,6 +3825,7 @@ mod tests {
                 resume_session_path: None,
                 recovering: false,
                 pending_secret_input: None,
+                pending_approval_input: None,
             },
         );
     }
@@ -3768,6 +3908,92 @@ mod tests {
             .unwrap();
         assert!(registry.pending_secret_inputs().unwrap().is_empty());
         assert!(registry.history(0).unwrap().is_empty());
+        drop(registry);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn approval_input_pending_metadata_is_process_local_and_one_shot() {
+        let root = test_root();
+        let mut registry = AgentRegistry::new(&root).unwrap();
+        let id = AgentId::parse("agent-transient-approval-test").unwrap();
+        let (command, commands) = mpsc::sync_channel(COMMAND_CAPACITY);
+        let (answered_tx, answered_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            while let Ok(command) = commands.recv() {
+                match command {
+                    WorkerCommand::ApprovalInputAnswer { request, answer } => {
+                        answered_tx
+                            .send((request.request_id, answer.allow()))
+                            .unwrap();
+                    }
+                    WorkerCommand::Shutdown => break,
+                    _ => {}
+                }
+            }
+        });
+        insert_test_worker(&mut registry, id.clone(), command, worker);
+        let request = crate::resident_harness::ResidentApprovalInputRequest {
+            request_id: "human-88".into(),
+            session_id: "fixture-session".into(),
+            turn_id: "turn-4".into(),
+            tool: "bash".into(),
+            operation: serde_json::json!({"command":"git push origin fixture"}),
+            reason: "This command writes outside the checkout.".into(),
+            category: Some("send_as_user".into()),
+            review: "Exact bash operation".into(),
+            expires_at_ms: now_ms() + 60_000,
+        };
+        registry
+            .apply_worker_event(WorkerEvent::Engine(
+                id.clone(),
+                serde_json::json!({"type":"waiting"}),
+            ))
+            .unwrap();
+        let history_before = registry.history(0).unwrap().len();
+        registry
+            .apply_worker_event(WorkerEvent::ApprovalInputRequest(
+                id.clone(),
+                request.clone(),
+            ))
+            .unwrap();
+        let history = registry.history(0).unwrap();
+        assert_eq!(history.len(), history_before);
+        assert!(
+            !serde_json::to_string(&history)
+                .unwrap()
+                .contains("human-88")
+        );
+        let visible = registry.pending_approval_inputs().unwrap();
+        assert_eq!(visible, vec![(id.clone(), request.clone())]);
+        let snapshot = registry.snapshot(&id).unwrap();
+        assert!(
+            !serde_json::to_string(&snapshot)
+                .unwrap()
+                .contains("human-88")
+        );
+        registry
+            .answer_approval_input(
+                &id,
+                "human-88",
+                crate::resident_harness::ResidentApprovalInputAnswer::Approved,
+            )
+            .unwrap();
+        assert_eq!(
+            answered_rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            ("human-88".into(), true)
+        );
+        assert!(registry.pending_approval_inputs().unwrap().is_empty());
+        assert!(
+            registry
+                .answer_approval_input(
+                    &id,
+                    "human-88",
+                    crate::resident_harness::ResidentApprovalInputAnswer::Denied,
+                )
+                .is_err(),
+            "approval answers are one-shot"
+        );
         drop(registry);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -3858,6 +4084,7 @@ mod tests {
                         return;
                     }
                     WorkerCommand::HumanInputAnswer { .. } => {}
+                    WorkerCommand::ApprovalInputAnswer { .. } => {}
                 }
             }
         });

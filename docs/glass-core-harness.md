@@ -40,8 +40,8 @@ The ownership split is:
 | Browser, Git, project/workspace integrations and their schemas | Glass |
 | Integration execution, evidence, workspace revisions and leases | Glass (Core owns call authorization) |
 
-Glass negotiates runtime protocol v2 and requires the `mixedTools` and
-`maskedSecretInput` capabilities. The session uses `toolMode: "mixed"`: Core keeps its native
+Glass negotiates runtime protocol v2 and requires the `mixedTools`,
+`maskedSecretInput`, and `actionApproval` capabilities. The session uses `toolMode: "mixed"`: Core keeps its native
 coding tools and Glass registers only its namespaced `glass.*` integrations.
 Core executes its own coding tools; Glass registers browser and Git tools,
 workspace/project inspection, read-only editor and language-server context,
@@ -147,9 +147,10 @@ commands.
 
 ## Session lifecycle
 
-1. `initialize` — protocol version `2`, required capabilities `mixedTools`
-   and `maskedSecretInput`, and an absolute session storage directory. Glass rejects an engine that does
-   not advertise the negotiated contract.
+1. `initialize` — protocol version `2`, required capabilities `mixedTools`,
+   `maskedSecretInput`, and `actionApproval`, and an absolute session storage
+   directory. Glass rejects an engine that does not advertise the negotiated
+   contract.
 2. `session/new` — the canonical workspace root, `toolMode: "mixed"`, only the
    Glass integration catalog, and the Glass collaboration brief. With `resume`, Glass lists
    stored sessions and resumes the newest mixed-mode session whose `cwd`
@@ -183,6 +184,28 @@ Results are bounded to 512 KiB, and denial returns `isError: true` with the
 reason, so the model can recover instead of stalling. Glass records a
 `glass_tool_evidence` or `glass_browser_evidence` event for every executed
 call, with secret-like tokens redacted.
+
+## Human decisions and secret entry
+
+`maskedSecretInput` and `actionApproval` are independent runtime capabilities.
+The first covers secret and structured-question input; the second covers Core's
+native action gate. A host that negotiates only one must not receive the other
+kind.
+
+For an action approval, Core sends `human/input/request` with `kind:
+"approval"`, the session and turn ids, the native tool name, the exact tool
+argument object, its risk category when one exists, a plain-language reason,
+review text, and an expiry. Glass displays the exact operation and replies on
+the same JSON-RPC request id with `{"status":"answered","allow":true|false}`;
+cancellation uses `{"status":"cancelled"}`. Glass never executes the operation
+itself: approval only lets Core run that one presented operation once, while
+denial, expiry, malformed metadata, cancellation, and process shutdown fail
+closed. Approval metadata is process-local prompt state rather than transcript
+or durable history.
+
+Secret entry keeps the existing masked-channel contract and size limits. Glass
+does not write either kind of human decision payload to logs or durable agent
+history.
 
 ## Engine gaps Glass reports instead of hiding
 

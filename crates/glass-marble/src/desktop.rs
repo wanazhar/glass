@@ -41,6 +41,8 @@ const MAX_DESKTOP_STREAM_VIEWERS: usize = 4;
 const DESKTOP_STREAM_FRAME_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_OWNER_PASTE_BYTES: usize = 64 * 1024;
 const OWNER_INPUT_TIMEOUT: Duration = Duration::from_secs(4);
+pub(crate) const OWNER_CONTROL_HANDED_BACK: &str =
+    "Owner control was handed back before input reached the desktop";
 #[cfg(any(target_os = "linux", test))]
 const MINIMUM_DESKTOP_AGENT_PROTOCOL: u64 = 3;
 
@@ -1067,22 +1069,47 @@ impl DesktopProxy {
     pub(crate) fn owner_input(&self, input: Value, control_owner: &str) -> Result<Value, String> {
         validate_desktop_input(&input)?;
         self.arbiter.take_control_for(control_owner);
+        let result = self.inject_owner_input(input, true);
+        match result {
+            Err(error) => {
+                if error == "desktop session is unavailable" {
+                    self.arbiter.give_back_for(control_owner);
+                }
+                Err(error)
+            }
+            Ok(value) => Ok(value),
+        }
+    }
+
+    /// Inject owner input from the explicit HTTP fallback while keeping Core's
+    /// normal focus verification. Unlike realtime input, this path requires the
+    /// caller to hold user control already; it must not silently take control.
+    pub(crate) fn owner_input_with_focus_verification(
+        &self,
+        input: Value,
+    ) -> Result<Value, String> {
+        validate_desktop_input(&input)?;
+        self.inject_owner_input(input, false)
+    }
+
+    fn inject_owner_input(&self, input: Value, realtime: bool) -> Result<Value, String> {
         let mut retry_pre_injection_error = true;
         loop {
             let Some(session_id) = self.realtime_session_id_timed(Duration::from_millis(500))
             else {
-                self.arbiter.give_back_for(control_owner);
                 return Err("desktop session is unavailable".into());
             };
-            let input = desktop_input_for_realtime_session(input.clone(), &session_id);
+            let input = if realtime {
+                desktop_input_for_realtime_session(input.clone(), &session_id)
+            } else {
+                desktop_input_for_session(input.clone(), &session_id)
+            };
             let result = self
                 .arbiter
                 .while_user_holds_control(|| {
                     self.request_timed("owner-input", input, OWNER_INPUT_TIMEOUT)
                 })
-                .ok_or_else(|| {
-                    String::from("Owner control was handed back before input reached the desktop")
-                })?;
+                .ok_or_else(|| String::from(OWNER_CONTROL_HANDED_BACK))?;
             match result {
                 Ok(value) => return Ok(value),
                 Err(error) => {
@@ -1977,6 +2004,23 @@ impl DesktopProxy {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(session_id.clone());
         Some(session_id)
+    }
+
+    pub(crate) fn cached_realtime_input_session(&self) -> Option<String> {
+        self.realtime_input_session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn note_realtime_input_session(&self, session_id: &str) {
+        if session_id.is_empty() {
+            return;
+        }
+        *self
+            .realtime_input_session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(session_id.to_owned());
     }
 
     fn invalidate_realtime_input_session(&self, session_id: &str) {

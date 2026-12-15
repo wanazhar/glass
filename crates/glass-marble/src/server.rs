@@ -1123,6 +1123,12 @@ impl MarbleServer {
                             json!({"error":status["reason"].as_str().unwrap_or("desktop session is unavailable")}),
                         );
                     }
+                    if let Some(session_id) = status["sessionId"]
+                        .as_str()
+                        .filter(|session_id| !session_id.is_empty())
+                    {
+                        desktop.note_realtime_input_session(session_id);
+                    }
                     desktop.arbiter.take_control();
                     "take"
                 }
@@ -1197,30 +1203,36 @@ impl MarbleServer {
                     json!({"error":"invalid_desktop_input","message":reason}),
                 );
             }
-            let status = match desktop.request("status", json!({})) {
-                Ok(status) => status,
-                Err(error) => return Response::json(502, json!({"error":error})),
-            };
-            if status["available"].as_bool() != Some(true) {
-                return Response::json(
-                    503,
-                    json!({"error":status["reason"].as_str().unwrap_or("desktop session is unavailable")}),
-                );
+            if desktop.cached_realtime_input_session().is_none() {
+                let status = match desktop.request("status", json!({})) {
+                    Ok(status) => status,
+                    Err(error) => return Response::json(502, json!({"error":error})),
+                };
+                if status["available"].as_bool() != Some(true) {
+                    return Response::json(
+                        503,
+                        json!({"error":status["reason"].as_str().unwrap_or("desktop session is unavailable")}),
+                    );
+                }
+                let Some(session_id) = status["sessionId"].as_str().filter(|id| !id.is_empty())
+                else {
+                    return Response::json(
+                        503,
+                        json!({"error":status["reason"].as_str().unwrap_or("desktop session is unavailable")}),
+                    );
+                };
+                desktop.note_realtime_input_session(session_id);
             }
-            let Some(session_id) = status["sessionId"].as_str().filter(|id| !id.is_empty()) else {
-                return Response::json(
-                    503,
-                    json!({"error":status["reason"].as_str().unwrap_or("desktop session is unavailable")}),
-                );
-            };
-            let input = desktop_input_for_session(value, session_id);
-            let result = desktop
-                .arbiter
-                .while_user_holds_control(|| desktop.request("owner-input", input));
+            let result = desktop.owner_input_with_focus_verification(value);
             return match result {
-                None => Response::error(409, "user_does_not_hold_desktop_control"),
-                Some(Ok(result)) => Response::json(200, result),
-                Some(Err(error)) => Response::json(502, json!({"error":error})),
+                Ok(result) => Response::json(200, result),
+                Err(error) if error == crate::desktop::OWNER_CONTROL_HANDED_BACK => {
+                    Response::error(409, "user_does_not_hold_desktop_control")
+                }
+                Err(error) if error == "desktop session is unavailable" => {
+                    Response::json(503, json!({"error":error}))
+                }
+                Err(error) => Response::json(502, json!({"error":error})),
             };
         }
         let device_time_zone = head
@@ -9220,10 +9232,6 @@ fn valid_conversation_id(id: &str) -> bool {
 
 fn validate_desktop_input(value: &Value) -> Result<(), String> {
     crate::desktop::validate_desktop_input(value)
-}
-
-fn desktop_input_for_session(input: Value, session_id: &str) -> Value {
-    crate::desktop::desktop_input_for_session(input, session_id)
 }
 
 fn write_event(stream: &mut impl Write, event: &TurnEvent) -> std::io::Result<()> {

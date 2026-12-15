@@ -101,7 +101,7 @@ jobs:
         env:
           GLASS_CORE_TEST_BINARY: ${{ github.workspace }}/target/core-release/glass-core
         run: |
-          python3 ../../scripts/run-smokes.py --jobs "$(nproc)" --manifest scripts/ci-smokes.txt \
+          python3 ../../scripts/run-smokes.py --jobs "$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)" --manifest scripts/ci-smokes.txt \
             --save-stdout scripts/smoke-workflow-next.py=workflow-report.json
           cargo test -p glass-runtime-client --locked --test runtime -- --ignored
           npm run test --workspace @glass-core/runtime-client

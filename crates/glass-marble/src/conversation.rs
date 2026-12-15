@@ -748,9 +748,21 @@ fn wait_for_approval(
 
 /// Canonical skill-grant scope for one skill call. A skill run is repeatable,
 /// so the grant must survive renames: when the call names a skill the Marble
-/// can see, the scope is the skill's stable id; a save that creates a brand
-/// new skill has no id yet and scopes by the name it carries.
+/// can see, the scope is the skill's stable id. A save is different: it keys
+/// on the owner's (name) pair — saving under a new name creates, saving under
+/// an existing name replaces — so the name itself, normalized the way the
+/// save path normalizes it, is the save's identity. Scoping a save to a
+/// resolved id would let a standing grant minted for one skill authorize a
+/// save that merely spells its name like that skill's id, and a first save
+/// scoped to a random new id would never match the grant its approval stored.
 fn skill_grant_scope(state: &ProductState, marble: &str, tool: &str, wanted: &str) -> String {
+    if tool == crate::tools::SKILL_SAVE {
+        return wanted
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
+    }
     let visible = |skill: &crate::memory::Skill| {
         skill.built_in || skill.owner == marble || skill.shared_with.iter().any(|id| id == marble)
     };
@@ -759,11 +771,7 @@ fn skill_grant_scope(state: &ProductState, marble: &str, tool: &str, wanted: &st
         .skills
         .iter()
         .filter(|skill| visible(skill))
-        .find(|skill| {
-            skill.id == wanted
-                || skill.name.eq_ignore_ascii_case(wanted)
-                || (tool == crate::tools::SKILL_SAVE && skill.name == wanted)
-        });
+        .find(|skill| skill.id == wanted || skill.name.eq_ignore_ascii_case(wanted));
     resolved
         .map(|skill| skill.id.clone())
         .unwrap_or_else(|| wanted.to_owned())
@@ -5163,11 +5171,33 @@ mod tests {
             "deploy front-end",
             "an invisible skill's name never resolves to its id"
         );
-        // A save creating a brand-new skill has no id to resolve to — the
-        // name it carries is the scope.
+        // A save keys on the normalized name, whether the skill exists or
+        // not: first save and every later replacement share one scope, so a
+        // remembered approval keeps matching — and a grant minted for a
+        // skill's id never authorizes saving a different skill whose name
+        // merely spells that id.
+        state.memory.skills[0].owner = "marble".into();
+        for phrasing in ["brand new", "  Brand   New  ", "BRAND NEW"] {
+            assert_eq!(
+                super::skill_grant_scope(&state, "marble", crate::tools::SKILL_SAVE, phrasing),
+                "brand new",
+                "the save scope is the normalized name identity"
+            );
+        }
         assert_eq!(
-            super::skill_grant_scope(&state, "marble", crate::tools::SKILL_SAVE, "brand new"),
-            "brand new"
+            super::skill_grant_scope(
+                &state,
+                "marble",
+                crate::tools::SKILL_SAVE,
+                "deploy front-end"
+            ),
+            "deploy front-end",
+            "replacing an existing skill still scopes to its name, not its id"
+        );
+        assert_eq!(
+            super::skill_grant_scope(&state, "marble", crate::tools::SKILL_SAVE, "skill-abc123"),
+            "skill-abc123",
+            "a save never resolves to an id — a name spelling an id scopes as a name"
         );
     }
 

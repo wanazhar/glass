@@ -923,6 +923,44 @@ fn run_plan(args: &[String]) -> bool {
     false
 }
 
+const SANDBOX_OUTPUT_CHARS: usize = 24 * 1024;
+// A Unicode display prefix of 24 Ki characters needs at most four bytes per
+// character. One extra byte tells the reader whether anything was discarded
+// without letting an unbounded child stream grow the runner without bound.
+const SANDBOX_CAPTURE_BYTES: usize = SANDBOX_OUTPUT_CHARS * 4 + 1;
+
+/// Drain one pipe continuously into a bounded prefix. The rest of the stream
+/// is read and discarded so the child cannot deadlock on a full pipe, while
+/// neither the runner nor the host that spawned it allocates proportionally
+/// to the child's output.
+fn read_pipe_bounded(mut pipe: impl std::io::Read) -> (Vec<u8>, bool) {
+    let mut captured = Vec::with_capacity(4096);
+    let mut overflow = false;
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => {
+                let room = SANDBOX_CAPTURE_BYTES.saturating_sub(captured.len());
+                let keep = room.min(count);
+                captured.extend_from_slice(&chunk[..keep]);
+                overflow |= keep < count;
+            }
+            Err(_) => break,
+        }
+    }
+    (captured, overflow)
+}
+
+fn clip_captured_output(bytes: &[u8], overflow: bool) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out: String = text.chars().take(SANDBOX_OUTPUT_CHARS).collect();
+    if overflow || text.chars().count() > SANDBOX_OUTPUT_CHARS {
+        out.push_str("\n… output truncated");
+    }
+    out
+}
+
 /// Execute one already-materialized program under strict command confinement
 /// and print bounded JSON output. Marble uses this for skill files: the host
 /// authorizes the tool call, while this helper supplies the same filesystem
@@ -968,24 +1006,16 @@ fn sandbox_run(args: &[String], cfg: &config::Config) -> Result<(), String> {
         true,
     )?;
     let mut child = child_command.spawn().map_err(|e| e.to_string())?;
-    let mut stdout = child
+    let stdout = child
         .stdout
         .take()
         .ok_or("sandbox-run stdout pipe unavailable")?;
-    let mut stderr = child
+    let stderr = child
         .stderr
         .take()
         .ok_or("sandbox-run stderr pipe unavailable")?;
-    let stdout_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut stdout, &mut bytes);
-        bytes
-    });
-    let stderr_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut stderr, &mut bytes);
-        bytes
-    });
+    let stdout_reader = std::thread::spawn(move || read_pipe_bounded(stdout));
+    let stderr_reader = std::thread::spawn(move || read_pipe_bounded(stderr));
     let started = std::time::Instant::now();
     let timeout = std::time::Duration::from_secs(30);
     let (status, timed_out) = loop {
@@ -1000,23 +1030,15 @@ fn sandbox_run(args: &[String], cfg: &config::Config) -> Result<(), String> {
             Err(error) => return Err(error.to_string()),
         }
     };
-    let stdout = stdout_reader.join().unwrap_or_default();
-    let stderr = stderr_reader.join().unwrap_or_default();
-    let clip = |bytes: &[u8]| {
-        let text = String::from_utf8_lossy(bytes);
-        let mut out: String = text.chars().take(24 * 1024).collect();
-        if text.chars().count() > 24 * 1024 {
-            out.push_str("\n… output truncated");
-        }
-        out
-    };
+    let (stdout, stdout_overflow) = stdout_reader.join().unwrap_or_default();
+    let (stderr, stderr_overflow) = stderr_reader.join().unwrap_or_default();
     println!(
         "{}",
         serde_json::json!({
             "exitCode": status.and_then(|status| status.code()),
             "timedOut": timed_out,
-            "stdout": clip(&stdout),
-            "stderr": clip(&stderr),
+            "stdout": clip_captured_output(&stdout, stdout_overflow),
+            "stderr": clip_captured_output(&stderr, stderr_overflow),
         })
     );
     Ok(())
@@ -6221,6 +6243,31 @@ mod painter_tests {
         assert!(out.contains("╭─ sh"));
         assert!(out.contains("│ "));
         assert!(!out.contains("```"));
+    }
+}
+
+#[cfg(test)]
+mod sandbox_output_capture_tests {
+    use super::*;
+
+    #[test]
+    fn pipe_capture_retains_a_bounded_prefix_and_marks_discard() {
+        let input = vec![b'x'; SANDBOX_CAPTURE_BYTES + 32_768];
+        let (captured, overflow) = read_pipe_bounded(std::io::Cursor::new(input));
+        assert_eq!(captured.len(), SANDBOX_CAPTURE_BYTES);
+        assert!(overflow);
+        let clipped = clip_captured_output(&captured, overflow);
+        assert!(clipped.ends_with("\n… output truncated"));
+        assert!(clipped.chars().count() <= SANDBOX_OUTPUT_CHARS + 32);
+    }
+
+    #[test]
+    fn pipe_capture_keeps_small_output_exactly() {
+        let input = b"short output".to_vec();
+        let (captured, overflow) = read_pipe_bounded(std::io::Cursor::new(input.clone()));
+        assert_eq!(captured, input);
+        assert!(!overflow);
+        assert_eq!(clip_captured_output(&captured, overflow), "short output");
     }
 }
 

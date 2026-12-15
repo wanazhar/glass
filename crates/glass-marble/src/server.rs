@@ -6713,9 +6713,13 @@ impl MarbleServer {
                     "",
                     "allowed",
                     if confinement {
-                        "confinement enabled: engines start strict, scrubbed, and workspace-confined"
+                        // Live engines are never reused across a posture
+                        // change: each scoped runtime carries the posture it
+                        // spawned with, and the next turn retires and
+                        // respawns it in the new posture.
+                        "confinement enabled: live engines retire at their next turn and respawn strict, scrubbed, and workspace-confined"
                     } else {
-                        "confinement disabled: engines share the host like the owner's terminal"
+                        "confinement disabled: live engines retire at their next turn and respawn sharing the host like the owner's terminal"
                     },
                 );
             }

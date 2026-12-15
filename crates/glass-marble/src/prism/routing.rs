@@ -2481,10 +2481,10 @@ mod tests {
         let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, jpeg);
         let server = std::thread::spawn(move || {
             // The proxy attaches to the managed desktop before dispatching, so
-            // answer the attach-time status probes as a current protocol-2
+            // answer the attach-time status probes as a current protocol-3
             // agent until the frame request arrives.
             let status = format!(
-                "{{\"agentProtocol\":2,\"agentPid\":{},\"sessionId\":\"session-1\"}}\n",
+                "{{\"agentProtocol\":3,\"agentPid\":{},\"sessionId\":\"session-1\"}}\n",
                 std::process::id()
             );
             for _ in 0..8 {
@@ -2573,7 +2573,7 @@ mod tests {
         let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, jpeg);
         let server = std::thread::spawn(move || {
             let status = format!(
-                "{{\"agentProtocol\":2,\"agentPid\":{},\"sessionId\":\"session-attach\",\"frameSeq\":7}}\n",
+                "{{\"agentProtocol\":3,\"agentPid\":{},\"sessionId\":\"session-attach\",\"frameSeq\":7}}\n",
                 std::process::id()
             );
             for _ in 0..8 {

@@ -3457,7 +3457,7 @@ fn handle_agent_request(mut stream: UnixStream, desktop: Arc<Desktop>) -> Result
             let mut status = desktop.status();
             if let Some(object) = status.as_object_mut() {
                 object.insert("agentPid".into(), json!(std::process::id()));
-                object.insert("agentProtocol".into(), json!(2));
+                object.insert("agentProtocol".into(), json!(3));
                 object.insert("agentVersion".into(), json!(env!("CARGO_PKG_VERSION")));
             }
             Ok(status)

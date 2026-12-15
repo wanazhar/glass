@@ -365,82 +365,122 @@ struct BoundedOutput {
     timed_out: bool,
 }
 
-/// Clip piped output the way Core's sandbox-run does, so an unconfined skill
-/// cannot flood the transcript any more than a jailed one can.
-fn clip_output(bytes: &[u8]) -> String {
-    let text = String::from_utf8_lossy(bytes);
-    let mut out: String = text.chars().take(24 * 1024).collect();
-    if text.chars().count() > 24 * 1024 {
-        out.push_str("\n… output truncated");
-    }
-    out
+fn canonical_path(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Spawn with the same timeout, concurrent pipe draining and output cap as
-/// `glass-core sandbox-run`, for the unconfined posture where no jail wraps
-/// the entrypoint. The reader threads keep a chatty skill from deadlocking
-/// on a full pipe while the clock runs.
-fn run_bounded(
-    command: &mut std::process::Command,
-    timeout: std::time::Duration,
-) -> Result<BoundedOutput, String> {
-    let mut child = command.spawn().map_err(|error| error.to_string())?;
-    let mut stdout = child.stdout.take().ok_or("skill stdout pipe unavailable")?;
-    let mut stderr = child.stderr.take().ok_or("skill stderr pipe unavailable")?;
-    let stdout_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut stdout, &mut bytes);
-        bytes
-    });
-    let stderr_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut stderr, &mut bytes);
-        bytes
-    });
-    let started = std::time::Instant::now();
-    let (status, timed_out) = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break (Some(status), false),
-            Ok(None) if started.elapsed() >= timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break (None, true);
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
-            Err(error) => return Err(error.to_string()),
+fn paths_overlap(left: &Path, right: &Path) -> bool {
+    left == right || left.starts_with(right) || right.starts_with(left)
+}
+
+/// Whether Core's strict filesystem allowlist can keep Marble's protected
+/// stores out of one skill run. Landlock and seatbelt rules are allowlists:
+/// once a broad parent is pinned there is no nested deny, so a credential
+/// store placed inside one of those parents cannot be isolated and the run
+/// must fail closed instead of pretending the posture is safe.
+fn credential_isolation_error(
+    store: &StateStore,
+    workspace: &Path,
+    cli: &[String],
+) -> Option<String> {
+    let data_dir = store.data_dir()?;
+    let data_dir = canonical_path(data_dir);
+    let workspace = canonical_path(workspace);
+    let mut protected = vec![
+        data_dir.join("vault"),
+        data_dir.join("connectors"),
+        data_dir.join("diagnostics"),
+        data_dir.join("product-state.json"),
+    ];
+    // Startup publishes the complete protected set, including token files
+    // that may live outside the data directory. Keep those exact entries in
+    // the preflight instead of rediscovering only the conventional paths.
+    if let Ok(value) = std::env::var("GLASS_PROTECTED_PATHS") {
+        protected.extend(
+            value
+                .split(':')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(PathBuf::from),
+        );
+    }
+    let protected = protected
+        .iter()
+        .map(|path| canonical_path(path))
+        .collect::<Vec<_>>();
+    let mut broad = vec![
+        PathBuf::from("/usr"),
+        PathBuf::from("/bin"),
+        PathBuf::from("/sbin"),
+        PathBuf::from("/lib"),
+        PathBuf::from("/lib64"),
+        PathBuf::from("/etc"),
+        PathBuf::from("/opt"),
+        PathBuf::from("/run"),
+        PathBuf::from("/dev"),
+        PathBuf::from("/var/tmp"),
+    ];
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        broad.push(home.join(".cache"));
+        broad.push(home.join(".cargo"));
+        broad.push(home.join(".rustup"));
+        for name in cli {
+            broad.push(home.join(".config").join(name));
+            broad.push(home.join(format!(".{name}")));
         }
-    };
-    let stdout = stdout_reader.join().unwrap_or_default();
-    let stderr = stderr_reader.join().unwrap_or_default();
-    Ok(BoundedOutput {
-        stdout: clip_output(&stdout),
-        stderr: clip_output(&stderr),
-        exit_code: status.and_then(|status| status.code().map(i64::from)),
-        timed_out,
+    }
+    // Core pins the resolved parent of operator CLI launchers so their
+    // executables work in the jail. If a protected store lives beneath one of
+    // those parents, that pin would expose it too.
+    if let Some(path) = std::env::var_os("PATH") {
+        for directory in std::env::split_paths(&path) {
+            for tool in ["gh", "devin", "codex", "herdr"] {
+                let executable = directory.join(tool);
+                if executable.is_file()
+                    && let Some(parent) = executable
+                        .canonicalize()
+                        .ok()
+                        .and_then(|resolved| resolved.parent().map(Path::to_path_buf))
+                {
+                    broad.push(parent);
+                }
+            }
+        }
+    }
+    let exposed = protected.iter().any(|path| {
+        paths_overlap(path, &workspace)
+            || broad
+                .iter()
+                .any(|root| path == root || path.starts_with(root))
+    });
+    exposed.then(|| {
+        "skill credential storage overlaps a path the strict sandbox must allow; refusing to run".into()
     })
 }
 
-/// Execute a skill's entrypoint. Confined runs keep the strict Core sandbox
-/// with the allowance-intersected CLI pins; unconfined runs — the default
-/// posture — execute directly as the host user with the real HOME and the
-/// normal environment, exactly like the owner launching the script from a
-/// terminal, because a single-owner host shares the machine with its owner.
-/// Both postures pass input as argv[1] and `MARBLE_SKILL_INPUT` uninterpreted
-/// by any shell, cap output, time out at 30 seconds, and remove the
-/// materialized copy before returning.
+/// Execute a skill's entrypoint inside a fresh strict Core sandbox. Saved
+/// skills are reusable agent-authored code, so they never inherit Marble's
+/// ambient host authority — even when ordinary chat engines are unconfined.
+/// Only the operator-allowed CLIs the skill declared keep their conventional
+/// credential files and variables. Input is passed as argv[1] and
+/// `MARBLE_SKILL_INPUT` uninterpreted by any shell, output is bounded, the
+/// run times out at 30 seconds, and the materialized copy is removed before
+/// returning.
 pub fn run_skill(
     store: &StateStore,
     skill: &Skill,
     workspace: &Path,
     input: &str,
     cli: &[String],
-    confined: bool,
 ) -> ToolOutcome {
     if input.chars().count() > MAX_SKILL_INPUT_CHARS {
         return ToolOutcome::error("skill input is at most 16,000 characters");
     }
     if skill.files.is_empty() {
         return ToolOutcome::error("this skill has no files to run");
+    }
+    if let Some(error) = credential_isolation_error(store, workspace, cli) {
+        return ToolOutcome::error(error);
     }
     let entry = match entrypoint(skill) {
         Ok(entry) => entry.clone(),
@@ -451,67 +491,59 @@ pub fn run_skill(
         Err(error) => return ToolOutcome::error(format!("could not materialize skill: {error}")),
     };
     let program = materialized.root.join(&entry.path);
-    let result = if confined {
-        let mut command = std::process::Command::new(core_binary());
-        command.arg("sandbox-run");
-        for name in cli {
-            command.arg("--allow-cli").arg(name);
+    let scratch = materialized.root.join("tmp");
+    if let Err(error) = std::fs::create_dir_all(&scratch) {
+        return ToolOutcome::error(format!(
+            "could not create the skill scratch directory: {error}"
+        ));
+    }
+    let mut command = std::process::Command::new(core_binary());
+    command.arg("sandbox-run");
+    for name in cli {
+        command.arg("--allow-cli").arg(name);
+    }
+    command
+        .arg("--")
+        .arg(&program)
+        .current_dir(workspace)
+        .env("MARBLE_SKILL_INPUT", input)
+        // `sandbox-run` derives the temp allowances before it execs. Pointing
+        // TMPDIR inside this run's materialization keeps the host's real
+        // /tmp — and any host state stored beneath it — outside the strict
+        // read/write allowlist while mktemp and friends keep working.
+        .env("TMPDIR", &scratch)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if !input.is_empty() {
+        command.arg(input);
+    }
+    let output = match command.output() {
+        Ok(output) => output,
+        Err(error) => {
+            return ToolOutcome::error(format!(
+                "could not start the sandboxed skill runner: {error}"
+            ));
         }
-        command
-            .arg("--")
-            .arg(&program)
-            .current_dir(workspace)
-            .env("MARBLE_SKILL_INPUT", input)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        if !input.is_empty() {
-            command.arg(input);
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: Value = match serde_json::from_str(stdout.trim()) {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            return ToolOutcome::error(format!(
+                "sandboxed skill runner did not return a result envelope: {}",
+                String::from_utf8_lossy(&output.stderr)
+                    .chars()
+                    .take(1000)
+                    .collect::<String>()
+            ));
         }
-        let output = match command.output() {
-            Ok(output) => output,
-            Err(error) => {
-                return ToolOutcome::error(format!(
-                    "could not start the sandboxed skill runner: {error}"
-                ));
-            }
-        };
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let parsed: Value = match serde_json::from_str(stdout.trim()) {
-            Ok(parsed) => parsed,
-            Err(_) => {
-                return ToolOutcome::error(format!(
-                    "sandboxed skill runner did not return a result envelope: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                        .chars()
-                        .take(1000)
-                        .collect::<String>()
-                ));
-            }
-        };
-        BoundedOutput {
-            stdout: parsed["stdout"].as_str().unwrap_or_default().to_string(),
-            stderr: parsed["stderr"].as_str().unwrap_or_default().to_string(),
-            exit_code: parsed["exitCode"].as_i64(),
-            timed_out: parsed["timedOut"].as_bool() == Some(true),
-        }
-    } else {
-        let mut command = std::process::Command::new(&program);
-        command
-            .current_dir(workspace)
-            .env("MARBLE_SKILL_INPUT", input)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        if !input.is_empty() {
-            command.arg(input);
-        }
-        match run_bounded(&mut command, std::time::Duration::from_secs(30)) {
-            Ok(result) => result,
-            Err(error) => {
-                return ToolOutcome::error(format!("could not start the skill: {error}"));
-            }
-        }
+    };
+    let result = BoundedOutput {
+        stdout: parsed["stdout"].as_str().unwrap_or_default().to_string(),
+        stderr: parsed["stderr"].as_str().unwrap_or_default().to_string(),
+        exit_code: parsed["exitCode"].as_i64(),
+        timed_out: parsed["timedOut"].as_bool() == Some(true),
     };
     let body = result.stdout.trim();
     let stderr = result.stderr.trim();
@@ -786,7 +818,7 @@ mod tests {
             true,
         )
         .unwrap();
-        let outcome = run_skill(&store, &skill, &workspace, "hello", &[], true);
+        let outcome = run_skill(&store, &skill, &workspace, "hello", &[]);
         assert!(
             outcome.text.contains("skill ran: hello/hello"),
             "the script ran inside the sandbox with argv and env input: {:?}",
@@ -826,7 +858,7 @@ mod tests {
             true,
         )
         .unwrap();
-        let outcome = run_skill(&store, &skill, &workspace, "", &[], true);
+        let outcome = run_skill(&store, &skill, &workspace, "", &[]);
         assert!(
             outcome.is_error,
             "a nonzero exit is an error: {:?}",
@@ -873,7 +905,7 @@ mod tests {
         )
         .unwrap();
 
-        let bare = run_skill(&store, &skill, &workspace, "", &[], true);
+        let bare = run_skill(&store, &skill, &workspace, "", &[]);
         assert!(
             bare.text.contains("token=missing"),
             "without an allowance the scrub hides the credential: {bare:?}"
@@ -887,14 +919,7 @@ mod tests {
             "no credential material leaks: {bare:?}"
         );
 
-        let allowed = run_skill(
-            &store,
-            &skill,
-            &workspace,
-            "",
-            &["testcli".to_string()],
-            true,
-        );
+        let allowed = run_skill(&store, &skill, &workspace, "", &["testcli".to_string()]);
         assert!(
             allowed.text.contains("token=testcli-token-value"),
             "an explicit allowance keeps exactly this CLI's variables: {allowed:?}"
@@ -956,9 +981,13 @@ mod tests {
     }
 
     #[test]
-    fn an_unconfined_skill_sees_the_real_home_and_environment() {
-        let root =
-            std::env::temp_dir().join(format!("skill-unconfined-{}", crate::next_request_id()));
+    fn skills_never_inherit_ambient_host_credentials() {
+        if !core_binary().is_file() && core_binary().as_path() == std::path::Path::new("glass-core")
+        {
+            assert_core_binary();
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("skill-posture-{}", crate::next_request_id()));
         let workspace = root.join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
         let store = test_store(&root);
@@ -967,54 +996,148 @@ mod tests {
             &store,
             &mut skill,
             "run.sh",
-            b"#!/bin/sh\necho \"home=$HOME probe=${MARBLE_PROBE_TOKEN:-missing}\"\n",
+            br#"#!/bin/sh
+echo "probe=${MARBLE_PROBE_TOKEN:-missing}"
+"#,
             true,
         )
         .unwrap();
-        // SAFETY: write-once probe for this test; the value is unique so no
-        // concurrent test can accidentally satisfy the assertion. The name is
-        // credential-shaped on purpose: the confined scrub only removes
-        // sensitive-named variables, which is exactly the contrast under test.
+        // SAFETY: write-once probe for this test; the name is credential-shaped
+        // on purpose because strict skill runs must scrub exactly this class of
+        // ambient host authority even when chat engines themselves are unconfined.
         unsafe { std::env::set_var("MARBLE_PROBE_TOKEN", "probe-token-value") };
-        let home = std::env::var_os("HOME")
-            .unwrap()
-            .to_string_lossy()
-            .to_string();
 
-        let unconfined = run_skill(&store, &skill, &workspace, "", &[], false);
+        let outcome = run_skill(&store, &skill, &workspace, "", &[]);
+        unsafe { std::env::remove_var("MARBLE_PROBE_TOKEN") };
+        assert!(!outcome.is_error, "the skill run succeeds: {outcome:?}");
         assert!(
-            !unconfined.is_error,
-            "the unconfined run succeeds: {unconfined:?}"
+            outcome.text.contains("probe=missing"),
+            "saved skills do not inherit ambient credential variables: {outcome:?}"
         );
-        assert!(
-            unconfined.text.contains(&format!("home={home}")),
-            "the default posture shares the real HOME: {unconfined:?}"
-        );
-        assert!(
-            unconfined.text.contains("probe=probe-token-value"),
-            "the default posture inherits the normal environment: {unconfined:?}"
-        );
-
-        // Confined, the same script is jailed: a credential-shaped variable
-        // is scrubbed unless its CLI is operator-allowed, exactly as before
-        // the toggle.
-        if core_binary().is_file() || core_binary().as_path() != std::path::Path::new("glass-core")
-        {
-            let confined = run_skill(&store, &skill, &workspace, "", &[], true);
-            assert!(
-                confined.text.contains("probe=missing"),
-                "the confined posture still scrubs the environment: {confined:?}"
-            );
-        }
+        assert!(!outcome.text.contains("probe-token-value"));
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
-    fn watch_github_pr_runs_with_a_fake_gh_in_the_default_posture() {
-        // The original item-5 failure: the built-in runbook must authenticate
-        // through the owner's own gh in the default posture, with no cli-tools
-        // setup at all. A fake gh on PATH proves the mechanism end to end
-        // without touching a real account.
+    fn a_skill_cannot_read_marble_credential_storage() {
+        if !core_binary().is_file() && core_binary().as_path() == std::path::Path::new("glass-core")
+        {
+            assert_core_binary();
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("skill-vault-{}", crate::next_request_id()));
+        let workspace = root.join("workspace");
+        let vault = root.join("vault");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&vault).unwrap();
+        std::fs::write(vault.join("vault.key"), "vault-canary-never-leak").unwrap();
+        let store = test_store(&root);
+        let mut skill = test_skill("skill-vault-probe");
+        let key = vault.join("vault.key");
+        let script = format!(
+            "#!/bin/sh\nif cat {} 2>/dev/null; then echo STORE_READ; else echo STORE_DENIED; fi\n",
+            key.display()
+        );
+        put_file(&store, &mut skill, "run.sh", script.as_bytes(), true).unwrap();
+
+        let outcome = run_skill(&store, &skill, &workspace, "", &[]);
+
+        assert!(
+            !outcome.is_error,
+            "the probe itself completes so the denial is observable: {outcome:?}"
+        );
+        assert!(
+            outcome.text.contains("STORE_DENIED"),
+            "the strict sandbox denies the Marble vault even beneath the host temp directory: {outcome:?}"
+        );
+        assert!(
+            !outcome.text.contains("vault-canary-never-leak")
+                && !outcome.text.contains("STORE_READ"),
+            "no credential-store bytes reach the skill result: {outcome:?}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn skill_runs_fail_closed_when_credential_storage_overlaps_the_workspace() {
+        let root = std::env::temp_dir().join(format!("skill-overlap-{}", crate::next_request_id()));
+        let workspace = root.join("vault");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let store = test_store(&root);
+        let mut skill = test_skill("skill-overlap-probe");
+        put_file(
+            &store,
+            &mut skill,
+            "run.sh",
+            b"#!/bin/sh
+echo no\n",
+            true,
+        )
+        .unwrap();
+
+        let outcome = run_skill(&store, &skill, &workspace, "", &[]);
+
+        assert!(outcome.is_error);
+        assert!(
+            outcome.text.contains("credential storage overlaps"),
+            "an unisolatable credential store refuses the run closed: {outcome:?}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn oversized_skill_output_is_bounded() {
+        if !core_binary().is_file() && core_binary().as_path() == std::path::Path::new("glass-core")
+        {
+            assert_core_binary();
+            return;
+        }
+        if std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipping: python3 is unavailable");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("skill-output-{}", crate::next_request_id()));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let store = test_store(&root);
+        let mut skill = test_skill("skill-output-probe");
+        put_file(
+            &store,
+            &mut skill,
+            "run.sh",
+            br#"#!/bin/sh
+python3 -c 'import sys; sys.stdout.write("x" * 200000)'
+"#,
+            true,
+        )
+        .unwrap();
+
+        let outcome = run_skill(&store, &skill, &workspace, "", &[]);
+
+        assert!(!outcome.is_error, "the chatty child completes: {outcome:?}");
+        assert!(
+            outcome.text.contains("… output truncated"),
+            "oversized output is marked truncated: {:.80}",
+            outcome.text
+        );
+        assert!(
+            outcome.text.chars().count() <= 25 * 1024,
+            "the host keeps only a bounded display prefix, got {} chars",
+            outcome.text.chars().count()
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn watch_github_pr_runs_with_a_fake_gh_in_the_sandbox() {
+        // A fake gh on PATH proves the built-in runbook's executable and
+        // output path end to end inside the strict sandbox without touching a
+        // real account. Real gh credentials remain available only when the
+        // operator allows the declared gh CLI.
         let root = std::env::temp_dir().join(format!("skill-watch-{}", crate::next_request_id()));
         let workspace = root.join("workspace");
         let bin = root.join("bin");
@@ -1052,7 +1175,7 @@ mod tests {
         }
         let joined = std::env::join_paths(paths).unwrap();
         unsafe { std::env::set_var("PATH", &joined) };
-        let outcome = run_skill(&store, &skill, &workspace, "7", &[], false);
+        let outcome = run_skill(&store, &skill, &workspace, "7", &[]);
         unsafe {
             match &original_path {
                 Some(original) => std::env::set_var("PATH", original),

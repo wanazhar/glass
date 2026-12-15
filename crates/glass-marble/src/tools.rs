@@ -888,7 +888,7 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: SKILL_RUN.into(),
-            description: "Run one saved skill's executable entrypoint and return its bounded output.                  Input is passed as the first argument and MARBLE_SKILL_INPUT. Runs share the                  host like the owner's terminal unless the owner turns confinement on, which                  jails them in the strict sandbox."
+            description: "Run one saved skill's executable entrypoint and return its bounded output.                  Input is passed as the first argument and MARBLE_SKILL_INPUT. Saved skills                  always run in a fresh strict sandbox; only operator-allowed CLIs they                  declare keep their own credential files and variables."
                 .into(),
             input_schema: json!({
                 "type": "object",

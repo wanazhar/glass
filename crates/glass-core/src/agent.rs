@@ -2713,13 +2713,6 @@ Allowing runs this one operation; denial grants nothing.",
             .collect();
         let mut plan = concurrency::plan_bash(&cmds, self.workspace);
 
-        // Chips open up front for the fanned-out commands: they are all
-        // issued before any of them can finish, and the results are
-        // reported in call order below.
-        for call in calls.iter().filter(|c| c.name == "bash") {
-            self.emit_tool_start(call);
-        }
-
         // An extension can declare that its own tool must not overlap, which is
         // the only way it can protect shared state without knowing about the
         // built-in tools. Everything else keeps the class we inferred.
@@ -2742,6 +2735,37 @@ Allowing runs this one operation; denial grants nothing.",
             return;
         }
 
+        // The action gate is a main-thread decision path: it records the
+        // exact operation, asks the connected human, and mutates the session
+        // approval ledger. Fanout must therefore preflight every risky shell
+        // call before any worker starts. A refusal is carried into the batch
+        // as that call's result; it is never a reason to skip the gate.
+        let mut preflight_refusals: std::collections::HashMap<usize, String> =
+            std::collections::HashMap::new();
+        for &index in &bash_indices {
+            if self.steer.is_some() {
+                break;
+            }
+            if let Some(call) = calls.get(index)
+                && let Some(reason) = self.action_risk_refusal(call)
+            {
+                preflight_refusals.insert(index, reason);
+            }
+        }
+        if self.steer.is_some() {
+            return;
+        }
+
+        // Chips open up front for the fanned-out commands: they are all
+        // issued before any of them can finish, and the results are
+        // reported in call order below. A call refused at preflight has no
+        // start chip because it never starts, matching the sequential path.
+        for (index, call) in calls.iter().enumerate() {
+            if call.name == "bash" && !preflight_refusals.contains_key(&index) {
+                self.emit_tool_start(call);
+            }
+        }
+
         let workspace = self.workspace.to_path_buf();
         let by_index: std::collections::HashMap<usize, ToolCall> = calls
             .iter()
@@ -2760,6 +2784,9 @@ Allowing runs this one operation; denial grants nothing.",
             .collect();
         std::thread::spawn(move || {
             let results = concurrency::execute(&plan, concurrency::MAX_PARALLEL, |i| {
+                if let Some(reason) = preflight_refusals.get(&i) {
+                    return (tools::Outcome::err(reason.clone()), None);
+                }
                 let (inner, approval) = match parallel_bash_call(i, &by_index, &approvals) {
                     Ok(call) => call,
                     Err(error) => return (tools::Outcome::err(error), None),
@@ -6924,6 +6951,192 @@ for line in sys.stdin:
     // request shape references but this test constructs indirectly.
     #[allow(dead_code)]
     fn _message_type_is_used(_: Option<Message>) {}
+}
+
+/// Parallel native-shell batches must pass through exactly the same action
+/// approval gate as sequential calls.
+#[cfg(test)]
+mod parallel_action_gate_tests {
+    use super::*;
+    use crate::ext::Registry;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    fn no_pump(_: &mut Option<String>) {}
+
+    struct ImmediateProvider;
+
+    impl Provider for ImmediateProvider {
+        fn id(&self) -> &str {
+            "parallel-action-gate-provider"
+        }
+
+        fn stream(
+            &self,
+            _: &Request<'_>,
+        ) -> Result<Box<dyn Iterator<Item = Event> + '_>, provider::Error> {
+            Ok(Box::new(vec![Event::Done].into_iter()))
+        }
+
+        fn context_window(&self) -> u32 {
+            200_000
+        }
+    }
+
+    fn workspace(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "gc-parallel-action-gate-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn bash(id: &str, command: String) -> ToolCall {
+        ToolCall {
+            id: id.into(),
+            name: "bash".into(),
+            arguments: serde_json::json!({"command": command}).to_string(),
+        }
+    }
+
+    fn state_call() -> ToolCall {
+        ToolCall {
+            id: "state-between".into(),
+            name: "state".into(),
+            arguments: serde_json::json!({"items":["batch marker"]}).to_string(),
+        }
+    }
+
+    #[test]
+    fn a_parallel_risky_shell_call_waits_for_exact_approval() {
+        for allow in [false, true] {
+            let dir = workspace(if allow { "approved" } else { "denied" });
+            let risky_probe = dir.join("risky-probe");
+            let safe_probe = dir.join("safe-probe");
+            let risky_command = format!("true pay invoice && touch {}", risky_probe.display());
+            let safe_command = format!("touch {}", safe_probe.display());
+            let mut session = Session::create(&dir).unwrap();
+            let mut state = State::new();
+            let mods: Vec<Box<dyn Mod_>> = Vec::new();
+            let mut extensions = Registry::empty();
+            let prompts = Rc::new(RefCell::new(Vec::new()));
+            let observed_prompts = Rc::clone(&prompts);
+            let risky_at_prompt = risky_probe.clone();
+            {
+                let mut agent = Agent::new(
+                    &ImmediateProvider,
+                    &mut session,
+                    &mut state,
+                    &mods,
+                    &mut extensions,
+                    &dir,
+                )
+                .with_human(move |request| {
+                    assert_eq!(request["kind"], "approval");
+                    assert_eq!(request["category"], "payment");
+                    assert!(
+                        !risky_at_prompt.exists(),
+                        "the risky command ran before its approval was answered"
+                    );
+                    observed_prompts.borrow_mut().push(request.clone());
+                    Ok(serde_json::json!({"allow": allow}))
+                });
+                let calls = [
+                    bash("risky-parallel", risky_command),
+                    state_call(),
+                    bash("safe-parallel", safe_command),
+                ];
+                agent.run_tool_batch(&calls, &mut no_pump);
+            }
+
+            assert_eq!(prompts.borrow().len(), 1, "exactly one risky command asks");
+            assert_eq!(
+                risky_probe.exists(),
+                allow,
+                "the risky command runs only after approval"
+            );
+            assert!(
+                safe_probe.exists(),
+                "an ordinary call in the same batch still runs"
+            );
+            drop(session);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_parallel_protected_store_command_is_refused_before_fanout() {
+        let dir = workspace("protected");
+        let protected = dir.join("marble-vault");
+        std::fs::create_dir_all(&protected).unwrap();
+        let key = protected.join("vault.key");
+        std::fs::write(&key, b"0123456789abcdef0123456789abcdef").unwrap();
+        let old_protected = std::env::var("GLASS_PROTECTED_PATHS").ok();
+        unsafe {
+            std::env::set_var("GLASS_PROTECTED_PATHS", &protected);
+        }
+        let protected_command = format!("cat {}", key.display());
+        let safe_probe = dir.join("safe-probe");
+        let safe_command = format!("touch {}", safe_probe.display());
+        let mut session = Session::create(&dir).unwrap();
+        let mut state = State::new();
+        let mods: Vec<Box<dyn Mod_>> = Vec::new();
+        let mut extensions = Registry::empty();
+        let prompts = Rc::new(RefCell::new(Vec::new()));
+        let observed_prompts = Rc::clone(&prompts);
+        let outputs = Rc::new(RefCell::new(Vec::new()));
+        let observed_outputs = Rc::clone(&outputs);
+        {
+            let mut agent = Agent::new(
+                &ImmediateProvider,
+                &mut session,
+                &mut state,
+                &mods,
+                &mut extensions,
+                &dir,
+            )
+            .with_human(move |request| {
+                observed_prompts.borrow_mut().push(request.clone());
+                Ok(serde_json::json!({"allow": true}))
+            })
+            .with_progress(move |event| {
+                if let Progress::ToolEnd { output, .. } = event {
+                    observed_outputs.borrow_mut().push(output.to_owned());
+                }
+            });
+            let calls = [
+                bash("protected-parallel", protected_command),
+                state_call(),
+                bash("safe-parallel", safe_command),
+            ];
+            agent.run_tool_batch(&calls, &mut no_pump);
+        }
+        match old_protected {
+            Some(value) => unsafe { std::env::set_var("GLASS_PROTECTED_PATHS", value) },
+            None => unsafe { std::env::remove_var("GLASS_PROTECTED_PATHS") },
+        }
+
+        assert!(
+            prompts.borrow().is_empty(),
+            "a protected-store access is a refusal, never an approval question"
+        );
+        assert!(
+            outputs
+                .borrow()
+                .iter()
+                .any(|output| output.contains("protected credential store")),
+            "the refusal must be the parallel call's result: {:?}",
+            outputs.borrow()
+        );
+        assert!(
+            safe_probe.exists(),
+            "the refusal must not block ordinary work in the same batch"
+        );
+        drop(session);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 /// Context-overflow recovery: refuse once, truncate, retry once.

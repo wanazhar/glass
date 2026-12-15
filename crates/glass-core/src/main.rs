@@ -23,6 +23,7 @@ mod checkpoint;
 mod checkpoint_tools;
 mod cli;
 mod command_menus;
+mod command_risk;
 mod compact;
 mod completions;
 mod components;

@@ -433,6 +433,30 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
             .map_err(glass_marble::MarbleError::Protocol)?,
     );
     store.install_connector_broker(broker);
+    // Marble's own credential stores are never a legitimate agent target, in
+    // either posture: engines inherit this process environment (and the
+    // scrubbed confined environment keeps non-sensitive names), so Core's
+    // action gate refuses bash/read/edit/write against them outright. The
+    // exact-value redaction registry is the backstop behind the refusal.
+    {
+        let mut protected = vec![
+            data_dir.join("vault"),
+            data_dir.join("connectors"),
+            data_dir.join("diagnostics"),
+            data_dir.join("product-state.json"),
+        ];
+        if let Some(token_file) = token_file.as_deref() {
+            protected.push(token_file.to_path_buf());
+        }
+        let joined = protected
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(":");
+        // Single-threaded startup, before any engine lane exists: child
+        // engines inherit exactly this value.
+        unsafe { std::env::set_var("GLASS_PROTECTED_PATHS", &joined) };
+    }
     glass_marble::connectors::ensure_bridge(&store).map_err(glass_marble::MarbleError::Protocol)?;
     // An unreadable document is refused here, not replaced: load() restores the
     // newest backup when it can, and otherwise leaves the file for the operator.

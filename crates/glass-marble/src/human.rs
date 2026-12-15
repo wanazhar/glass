@@ -16,6 +16,8 @@ pub enum Answer {
     DeclinedSecret(String),
     /// One `{"answers": [...]}` per question, in order.
     Answers(Value),
+    /// The owner allowed the exact reviewed operation once.
+    Approved,
     Cancelled,
 }
 
@@ -147,6 +149,13 @@ fn open_inner(
     if params["kind"] == "question" {
         prompt["questions"] = normalized_questions(&params["questions"]);
     }
+    if params["kind"] == "approval" {
+        // The owner decides from the exact operation and its review text,
+        // never a summary: both travel in the prompt verbatim.
+        prompt["reason"] = json!(text("reason"));
+        prompt["category"] = json!(text("category"));
+        prompt["review"] = json!(text("review"));
+    }
     if let Some(thread_id) = params.get("threadId").and_then(Value::as_str) {
         prompt["threadId"] = json!(thread_id);
     }
@@ -211,6 +220,81 @@ pub fn answer(ticket: &str, secret: Option<String>) -> Result<(), &'static str> 
             Answer::DeclinedSecret(pending.turn_id.clone())
         }
         None => Answer::Cancelled,
+    });
+    Ok(())
+}
+
+/// Exact operations the owner approved with remember, newest last. Bounded:
+/// memory of "yes, this exact command" must never grow into a blanket. The
+/// mandatory-review categories — payment and sign-in — are never rememberable,
+/// so nothing here can pre-authorize spending money or authenticating.
+static REMEMBERED_APPROVALS: LazyLock<Mutex<Vec<(String, String)>>> =
+    LazyLock::new(Default::default);
+
+const REMEMBERED_APPROVAL_LIMIT: usize = 256;
+
+/// Categories whose approvals may be remembered at all.
+fn rememberable_category(category: &str) -> bool {
+    !matches!(category, "payment" | "sign_in")
+}
+
+fn approval_key(operation: &str, category: &str) -> (String, String) {
+    (operation.to_owned(), category.to_owned())
+}
+
+/// Whether this exact operation in this category was approved with remember
+/// before. Exact match only: a remembered `git push` on one branch never
+/// pre-authorizes a different command.
+pub fn approval_remembered(operation: &str, category: &str) -> bool {
+    if !rememberable_category(category) {
+        return false;
+    }
+    let key = approval_key(operation, category);
+    REMEMBERED_APPROVALS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .contains(&key)
+}
+
+/// Record the person's decision on one exact-operation approval. Approval
+/// answers carry no credential material, so they are plain booleans. When the
+/// person asked to remember, the exact operation auto-answers next time —
+/// except in the mandatory-review categories, which no memory can settle.
+pub fn answer_approval(ticket: &str, allow: bool, remember: bool) -> Result<(), &'static str> {
+    let mut map = pending_map();
+    let Some(pending) = map.get_mut(ticket) else {
+        return Err("unknown_request");
+    };
+    if pending.answer.is_some() {
+        return Err("already_answered");
+    }
+    if pending.prompt["kind"] != "approval" {
+        return Err("not_an_approval");
+    }
+    if allow && remember {
+        let operation = pending.prompt["operation"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| pending.prompt["operation"].to_string());
+        let category = pending.prompt["category"].as_str().unwrap_or_default();
+        if !operation.is_empty() && rememberable_category(category) {
+            let key = approval_key(&operation, category);
+            let mut remembered = REMEMBERED_APPROVALS
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if !remembered.contains(&key) {
+                remembered.push(key);
+                if remembered.len() > REMEMBERED_APPROVAL_LIMIT {
+                    let excess = remembered.len() - REMEMBERED_APPROVAL_LIMIT;
+                    remembered.drain(..excess);
+                }
+            }
+        }
+    }
+    pending.answer = Some(if allow {
+        Answer::Approved
+    } else {
+        Answer::Cancelled
     });
     Ok(())
 }
@@ -332,6 +416,10 @@ pub fn reply(request_id: Value, answer: Answer) -> (Value, &'static str) {
         ),
         Answer::Answers(answers) => (
             json!({"jsonrpc":"2.0","id":request_id,"result":{"status":"answered","answers":answers}}),
+            "answered",
+        ),
+        Answer::Approved => (
+            json!({"jsonrpc":"2.0","id":request_id,"result":{"status":"answered","allow":true}}),
             "answered",
         ),
         Answer::Cancelled => (

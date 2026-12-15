@@ -642,11 +642,14 @@ fn unicode_keysym(character: char) -> c_ulong {
     (0x0100_0000 as c_ulong) + (character as u32 as c_ulong)
 }
 
-/// Type one Unicode scalar through a temporary direct Unicode keysym. Unlike
-/// Ctrl+Shift+U compose, this does not depend on GTK, IBus, or the focused
-/// application's input-method support. The synthetic key completes and syncs
-/// before the chosen keycode is restored; GTK/XIM compose remains the fallback
-/// for a display whose keymap cannot be inspected.
+/// Type one Unicode scalar through a persistent direct Unicode keysym
+/// allocation. Unlike Ctrl+Shift+U compose, this does not depend on GTK,
+/// IBus, or the focused application's input-method support. X11 clients
+/// translate the keycode when they read the event, so restoring a temporary
+/// keymap immediately after `XSync` can erase the character before the focused
+/// application processes it. The managed display is private to the desktop
+/// session, so spare keycodes stay allocated for that server's lifetime;
+/// GTK/XIM compose remains the fallback when the keymap cannot supply one.
 fn send_unicode_character(
     api: &XTest,
     display: *mut c_void,
@@ -704,18 +707,22 @@ fn send_unicode_keysym(
         let existing = (0..count).find(|index| {
             keymap[index * per_keycode..(index + 1) * per_keycode].contains(&target_keysym)
         });
-        // Xvfb/evdev normally has spare high keycodes. A keysym can also exist
-        // only on one shift level, so even an existing direct mapping is filled
-        // across every level for the synthetic tap and restored below. Prefer
-        // that existing keycode: keysym lookup otherwise sees the duplicate it
-        // already carried instead of the temporary spare mapping. This desktop
-        // is not shared with a physical keyboard.
-        let keycode_index = existing.or(empty).unwrap_or(count - 1);
+        // Xvfb/evdev normally has spare high keycodes. A keysym can also
+        // exist only on one shift level, in which case that existing keycode
+        // is normalized across every level. Prefer an existing direct mapping:
+        // keysym lookup otherwise sees the duplicate it already carried
+        // instead of a newly allocated spare keycode. Never overwrite a real
+        // key; without a spare mapping the caller falls back to compose.
+        let Some(keycode_index) = existing.or(empty) else {
+            return Err(InputError::Display(
+                "Managed display keymap has no spare keycode for Unicode input".into(),
+            ));
+        };
         let offset = keycode_index * per_keycode;
         let original = keymap[offset..offset + per_keycode].to_vec();
         // Fill every shift/group level with the same direct Unicode keysym.
         // A modifier already down in the focused application then cannot turn
-        // the temporary key into an empty second-level keysym.
+        // the allocated key into an empty second-level keysym.
         let mut replacement = vec![target_keysym; per_keycode];
         let keycode = min_keycode + keycode_index as i32;
         if !(0..=255).contains(&keycode) {
@@ -723,27 +730,32 @@ fn send_unicode_keysym(
                 "Managed display keymap is invalid".into(),
             ));
         }
+        let changed = original.iter().any(|keysym| *keysym != target_keysym);
         unsafe {
-            (api.change_keyboard_mapping)(
-                display,
-                keycode,
-                keysyms_per_keycode,
-                replacement.as_mut_ptr(),
-                1,
-            );
-            (api.flush)(display);
-            (api.sync)(display, 0);
-            if (api.keysym_to_keycode)(display, target_keysym) as i32 != keycode {
-                let mut restore = original;
+            if changed {
                 (api.change_keyboard_mapping)(
                     display,
                     keycode,
                     keysyms_per_keycode,
-                    restore.as_mut_ptr(),
+                    replacement.as_mut_ptr(),
                     1,
                 );
-                (api.flush)(display);
-                (api.sync)(display, 0);
+            }
+            (api.flush)(display);
+            (api.sync)(display, 0);
+            if (api.keysym_to_keycode)(display, target_keysym) as i32 != keycode {
+                if changed {
+                    let mut restore = original;
+                    (api.change_keyboard_mapping)(
+                        display,
+                        keycode,
+                        keysyms_per_keycode,
+                        restore.as_mut_ptr(),
+                        1,
+                    );
+                    (api.flush)(display);
+                    (api.sync)(display, 0);
+                }
                 return Err(InputError::Display(
                     "Could not register a Unicode keysym in the managed display keymap".into(),
                 ));
@@ -752,15 +764,6 @@ fn send_unicode_keysym(
             (api.key)(display, keycode as c_uint, 0, 0);
             (api.flush)(display);
             (api.sync)(display, 0);
-            let mut restore = original;
-            (api.change_keyboard_mapping)(
-                display,
-                keycode,
-                keysyms_per_keycode,
-                restore.as_mut_ptr(),
-                1,
-            );
-            (api.flush)(display);
         }
         Ok(())
     })();
@@ -1223,15 +1226,16 @@ mod tests {
     }
 
     #[test]
-    fn unicode_keysym_remapping_fills_levels_types_and_restores_the_keymap() {
+    fn unicode_keysym_allocation_fills_levels_types_and_keeps_the_keymap() {
         let mut server = FakeKeymapServer::new();
         let display = (&mut server as *mut FakeKeymapServer).cast::<c_void>();
         let api = fake_keymap_api();
         send_unicode_keysym(&api, display, '🐢').unwrap();
+        send_unicode_keysym(&api, display, '🐢').unwrap();
 
         let target = unicode_keysym('🐢');
-        assert_eq!(server.key_events, [(12, 1), (12, 0)]);
-        assert_eq!(server.mapping_writes.len(), 2);
+        assert_eq!(server.key_events, [(12, 1), (12, 0), (12, 1), (12, 0)]);
+        assert_eq!(server.mapping_writes.len(), 1);
         assert_eq!(server.mapping_writes[0].0, 12);
         assert!(
             server.mapping_writes[0]
@@ -1239,8 +1243,12 @@ mod tests {
                 .iter()
                 .all(|keysym| *keysym == target)
         );
-        assert!(server.keycode_slice(12).iter().all(|keysym| *keysym == 0));
-        assert!(!server.keymap.contains(&target));
+        assert!(
+            server
+                .keycode_slice(12)
+                .iter()
+                .all(|keysym| *keysym == target)
+        );
     }
 
     #[test]
@@ -1252,13 +1260,12 @@ mod tests {
             server.keymap[keycode * per_keycode] = 1;
         }
         server.keymap[3 * per_keycode] = target;
-        let original = server.keymap.clone();
         let display = (&mut server as *mut FakeKeymapServer).cast::<c_void>();
         let api = fake_keymap_api();
         send_unicode_keysym(&api, display, 'é').unwrap();
 
         assert_eq!(server.key_events, [(11, 1), (11, 0)]);
-        assert_eq!(server.mapping_writes.len(), 2);
+        assert_eq!(server.mapping_writes.len(), 1);
         assert_eq!(server.mapping_writes[0].0, 11);
         assert!(
             server.mapping_writes[0]
@@ -1266,7 +1273,12 @@ mod tests {
                 .iter()
                 .all(|keysym| *keysym == target)
         );
-        assert_eq!(server.keymap, original);
+        assert!(
+            server
+                .keycode_slice(11)
+                .iter()
+                .all(|keysym| *keysym == target)
+        );
     }
 
     #[test]
@@ -1276,14 +1288,32 @@ mod tests {
         let per_keycode = server.keysyms_per_keycode as usize;
         server.keymap[per_keycode] = target;
         server.keymap[3 * per_keycode] = target;
-        let original = server.keymap.clone();
         let display = (&mut server as *mut FakeKeymapServer).cast::<c_void>();
         let api = fake_keymap_api();
         send_unicode_keysym(&api, display, 'é').unwrap();
 
         assert_eq!(server.key_events, [(9, 1), (9, 0)]);
+        assert_eq!(server.mapping_writes.len(), 1);
         assert_eq!(server.mapping_writes[0].0, 9);
-        assert_eq!(server.keymap, original);
+        assert!(
+            server
+                .keycode_slice(9)
+                .iter()
+                .all(|keysym| *keysym == target)
+        );
+    }
+
+    #[test]
+    fn unicode_keysym_never_overwrites_a_real_key_when_no_spare_exists() {
+        let mut server = FakeKeymapServer::new();
+        server.keymap.fill(1);
+        let display = (&mut server as *mut FakeKeymapServer).cast::<c_void>();
+        let api = fake_keymap_api();
+        assert!(send_unicode_keysym(&api, display, '東').is_err());
+
+        assert!(server.key_events.is_empty());
+        assert!(server.mapping_writes.is_empty());
+        assert!(server.keymap.iter().all(|keysym| *keysym == 1));
     }
 
     #[test]

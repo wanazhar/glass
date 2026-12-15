@@ -20,10 +20,30 @@ pub(super) struct Frame {
     jpeg: OnceLock<Result<Vec<u8>, String>>,
 }
 
+#[cfg(test)]
+pub(super) fn frame_for_test(seq: u64, content: u64, fill: u8) -> Arc<Frame> {
+    Arc::new(Frame {
+        seq,
+        since_start_ms: seq.saturating_mul(33),
+        captured_at: Instant::now(),
+        rgb: vec![fill; (super::WIDTH * super::HEIGHT * 3) as usize],
+        content,
+        jpeg: OnceLock::new(),
+    })
+}
+
 #[derive(Default)]
 pub(super) struct Frames {
     pub(super) current: Option<Arc<Frame>>,
     pub(super) error: Option<String>,
+    /// One continuous capture timeline for the managed session. Restarting
+    /// the ffmpeg child must not move RTP timestamps or frame watermarks
+    /// backwards for viewers that survived the restart.
+    pub(super) time_origin: Option<Instant>,
+    /// Incremented before each replacement capture reader starts. A reader
+    /// draining the previous child's pipe must neither publish frames nor
+    /// report its EOF into the replacement generation.
+    pub(super) epoch: u64,
 }
 
 impl Frame {
@@ -211,24 +231,46 @@ pub(super) fn labelled(
     }))
 }
 
-pub(super) fn read_frames(mut input: impl Read, frames: Arc<Mutex<Frames>>, started: Instant) {
+pub(super) fn read_frames(
+    mut input: impl Read,
+    frames: Arc<Mutex<Frames>>,
+    started: Instant,
+    epoch: u64,
+) {
     // Always drain capture into one current raw frame. JPEG is lazy and cached
     // per frame; neither encoding nor a slow viewer can block this reader.
-    let mut seq = 0u64;
-    let mut previous: Option<Arc<Frame>> = None;
+    // Sequence and damage numbers continue across an ffmpeg restart: a viewer
+    // watermark or RTP timestamp must never jump backwards when the capture
+    // child is replaced underneath the same managed desktop.
+    let (mut seq, mut previous) = {
+        let state = frames.lock().unwrap();
+        if state.epoch != epoch {
+            return;
+        }
+        let current = state.current.clone();
+        (current.as_ref().map_or(0, |frame| frame.seq), current)
+    };
     loop {
         let mut rgb = vec![0; (super::WIDTH * super::HEIGHT * 3) as usize];
         if input.read_exact(&mut rgb).is_err() {
-            frames.lock().unwrap().error = Some("Desktop frame source exited".into());
+            let mut state = frames.lock().unwrap();
+            if state.epoch == epoch {
+                state.error = Some("Desktop frame source exited".into());
+            }
+            return;
+        }
+        let same_content = previous.as_ref().is_some_and(|last| last.rgb == rgb);
+        let captured_at = Instant::now();
+        let mut state = frames.lock().unwrap();
+        if state.epoch != epoch {
             return;
         }
         seq = seq.saturating_add(1);
         let content = match &previous {
-            Some(last) if last.rgb == rgb => last.content,
+            Some(last) if same_content => last.content,
             Some(last) => last.content.saturating_add(1),
             None => 1,
         };
-        let captured_at = Instant::now();
         let frame = Arc::new(Frame {
             seq,
             since_start_ms: captured_at
@@ -236,31 +278,37 @@ pub(super) fn read_frames(mut input: impl Read, frames: Arc<Mutex<Frames>>, star
                 .as_millis()
                 .min(u64::MAX as u128) as u64,
             captured_at,
-            rgb,
             content,
+            rgb,
             jpeg: OnceLock::new(),
         });
         previous = Some(frame.clone());
-        let mut state = frames.lock().unwrap();
         state.current = Some(frame);
         state.error = None;
     }
 }
 
-pub(super) fn wait_for_first_frame(frames: &Arc<Mutex<Frames>>, capture: &mut Child) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let mut checked_seq = 0;
+pub(super) fn wait_for_first_frame(
+    frames: &Arc<Mutex<Frames>>,
+    capture: &mut Child,
+    baseline_seq: u64,
+) -> bool {
+    let wait_started = Instant::now();
+    let deadline = wait_started + Duration::from_secs(15);
+    let startup_seq = baseline_seq.saturating_add(MIN_STARTUP_FRAME_SEQUENCE);
+    let mut checked_seq = baseline_seq;
     while Instant::now() < deadline {
         let current = frames.lock().unwrap().current.as_ref().and_then(|frame| {
-            (frame.seq > checked_seq && frame.seq >= MIN_STARTUP_FRAME_SEQUENCE)
-                .then(|| frame.clone())
+            (frame.seq > checked_seq && frame.seq >= startup_seq).then(|| frame.clone())
         });
         if let Some(frame) = current {
             checked_seq = frame.seq;
             // FFmpeg can capture a fresh but empty Xvfb framebuffer before
             // XFCE paints. Wait for desktop-sized pixel coverage so Connect
             // does not report a black startup buffer as a usable live view.
-            if frame.since_start_ms >= 500 || frame.jpeg().is_ok_and(has_visible_desktop_pixels) {
+            if wait_started.elapsed() >= Duration::from_millis(500)
+                || frame.jpeg().is_ok_and(has_visible_desktop_pixels)
+            {
                 return true;
             }
         }
@@ -327,6 +375,22 @@ fn process_group_exists(pid: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_capture_generation_cannot_publish_frames_or_errors() {
+        let frame_size = (super::super::WIDTH * super::super::HEIGHT * 3) as usize;
+        let frames = Arc::new(Mutex::new(Frames::default()));
+        frames.lock().unwrap().epoch = 1;
+        read_frames(
+            std::io::Cursor::new(vec![17; frame_size]),
+            frames.clone(),
+            Instant::now(),
+            0,
+        );
+        let state = frames.lock().unwrap();
+        assert!(state.current.is_none());
+        assert!(state.error.is_none());
+    }
 
     #[test]
     fn zoom_crops_the_region_at_full_resolution_and_rejects_bad_regions() {
@@ -410,13 +474,46 @@ mod tests {
         input.extend(vec![91; frame_size]);
         input.extend([1, 2, 3]); // Partial third frame must not replace the second.
         let frames = Arc::new(Mutex::new(Frames::default()));
-        read_frames(std::io::Cursor::new(input), frames.clone(), Instant::now());
+        read_frames(
+            std::io::Cursor::new(input),
+            frames.clone(),
+            Instant::now(),
+            0,
+        );
         let frame = frames.lock().unwrap().current.clone().unwrap();
         assert_eq!(frame.seq, 2);
         assert!(frame.rgb.iter().all(|pixel| *pixel == 91));
         assert!(frame.jpeg.get().is_none());
         assert!(!frame.jpeg().unwrap().is_empty());
         assert!(frame.jpeg.get().is_some());
+    }
+
+    #[test]
+    fn raw_reader_continues_sequence_and_damage_after_a_capture_restart() {
+        let frame_size = (super::super::WIDTH * super::super::HEIGHT * 3) as usize;
+        let frames = Arc::new(Mutex::new(Frames::default()));
+        let started = Instant::now();
+        read_frames(
+            std::io::Cursor::new(vec![17; frame_size]),
+            frames.clone(),
+            started,
+            0,
+        );
+        read_frames(
+            std::io::Cursor::new(vec![17; frame_size]),
+            frames.clone(),
+            started,
+            0,
+        );
+        read_frames(
+            std::io::Cursor::new(vec![91; frame_size]),
+            frames.clone(),
+            started,
+            0,
+        );
+        let frame = frames.lock().unwrap().current.clone().unwrap();
+        assert_eq!(frame.seq, 3);
+        assert_eq!(frame.content, 2);
     }
 
     #[test]

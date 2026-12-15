@@ -9,6 +9,7 @@ use crate::control::{ControlProfile, QueuedTurn};
 use crate::conversation::{ApprovalInbox, SteerRequest};
 use crate::crates::CrateMap;
 use crate::desktop::DesktopProxy;
+use crate::desktop_webrtc::DesktopWebRtcHub;
 use crate::events::{EventBus, TurnEvent};
 use crate::memory::{self, MemoryCommand};
 use crate::notify::{self, ApnsSettings, Notification};
@@ -521,6 +522,8 @@ pub struct MarbleServer {
     /// The Prism roster and its engines, when the host serves one.
     prism: Option<Arc<PrismPool>>,
     desktop: Option<Arc<DesktopProxy>>,
+    desktop_webrtc: DesktopWebRtcHub,
+    desktop_control_published: Mutex<Option<Value>>,
     /// The workspace crate map, when the host was started inside one.
     crates: Option<CrateMap>,
     /// The Core binary, for requests that need no open conversation.
@@ -775,6 +778,8 @@ impl MarbleServer {
             login: LoginThrottle::default(),
             prism: None,
             desktop: None,
+            desktop_webrtc: DesktopWebRtcHub::new(),
+            desktop_control_published: Mutex::new(None),
             crates: None,
             core_binary: None,
             tls: None,
@@ -1077,6 +1082,7 @@ impl MarbleServer {
                 if let Some(reason) = reason {
                     object.insert("reason".into(), reason);
                 }
+                object.insert("webrtc".into(), crate::desktop_webrtc::capability());
                 object.insert("holder".into(), control["holder"].clone());
                 object.insert("queue".into(), control["queue"].clone());
                 if let Some(needs_user) = control.get("needsUser") {
@@ -1122,10 +1128,32 @@ impl MarbleServer {
                 }
                 _ => return Response::error(400, "invalid_desktop_control_action"),
             };
-            let control = self.desktop_control_data(desktop);
-            self.events
-                .publish("", "", "desktop.control", control.clone());
+            let control = self.publish_desktop_control_if_changed(desktop);
             return Response::json(200, json!({"ok":true,"action":action,"control":control}));
+        }
+        if head.method == "POST"
+            && matches!(
+                path,
+                "/api/desktop/webrtc/offer"
+                    | "/api/desktop/webrtc/candidate"
+                    | "/api/desktop/webrtc/close"
+            )
+        {
+            let Some(desktop) = &self.desktop else {
+                return Response::json(
+                    404,
+                    json!({"available":false,"reason":"No desktop on this host"}),
+                );
+            };
+            let result = match path {
+                "/api/desktop/webrtc/offer" => self.desktop_webrtc.offer(desktop, body),
+                "/api/desktop/webrtc/candidate" => self.desktop_webrtc.candidate(body),
+                _ => self.desktop_webrtc.close(body),
+            };
+            return match result {
+                Ok(value) => Response::json(200, value),
+                Err(error) => Response::json(error.status, error.response()),
+            };
         }
         if head.method == "GET" && matches!(path, "/api/desktop/frame" | "/api/desktop/stream") {
             let Some(desktop) = &self.desktop else {
@@ -1184,7 +1212,7 @@ impl MarbleServer {
             let input = desktop_input_for_session(value, session_id);
             let result = desktop
                 .arbiter
-                .while_user_holds_control(|| desktop.request("input", input));
+                .while_user_holds_control(|| desktop.request("owner-input", input));
             return match result {
                 None => Response::error(409, "user_does_not_hold_desktop_control"),
                 Some(Ok(result)) => Response::json(200, result),
@@ -6655,9 +6683,39 @@ impl MarbleServer {
         self.cached_state().control.document()
     }
 
-    fn desktop_control_data(&self, desktop: &DesktopProxy) -> Value {
-        let (user_holds_control, owner, queue, needs_user) = desktop.arbiter.snapshot();
+    fn publish_desktop_control_if_changed(&self, desktop: &DesktopProxy) -> Value {
         let state = self.cached_state();
+        self.publish_desktop_control_state_if_changed(&state, desktop)
+    }
+
+    /// Serialize the arbiter snapshot with the SSE publication. Computing the
+    /// snapshot before this mutex would let an older watcher overwrite a newer
+    /// control transition with stale state.
+    fn publish_desktop_control_state_if_changed(
+        &self,
+        state: &ProductState,
+        desktop: &DesktopProxy,
+    ) -> Value {
+        let mut published = self
+            .desktop_control_published
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let control = Self::desktop_control_data_for_state(state, desktop);
+        if published.as_ref() != Some(&control) {
+            self.events
+                .publish("", "", "desktop.control", control.clone());
+            *published = Some(control.clone());
+        }
+        control
+    }
+
+    fn desktop_control_data(&self, desktop: &DesktopProxy) -> Value {
+        let state = self.cached_state();
+        Self::desktop_control_data_for_state(&state, desktop)
+    }
+
+    fn desktop_control_data_for_state(state: &ProductState, desktop: &DesktopProxy) -> Value {
+        let (user_holds_control, owner, queue, needs_user) = desktop.arbiter.snapshot();
         let marble_name = |id: &str| {
             if id == "marble" {
                 state.prism.default_marble().name
@@ -8710,6 +8768,27 @@ This turn retries stopped work. Use every captured teammate result below instead
                     std::thread::sleep(Duration::from_millis(100));
                 }
             });
+        if server.desktop.is_some() {
+            let control_weak = Arc::downgrade(&server);
+            let _ = std::thread::Builder::new()
+                .name("glass-marble-desktop-control".into())
+                .spawn(move || {
+                    loop {
+                        std::thread::park_timeout(Duration::from_millis(200));
+                        let Some(server) = control_weak.upgrade() else {
+                            return;
+                        };
+                        let Some(desktop) = server.desktop.clone() else {
+                            return;
+                        };
+                        let snapshot = server
+                            .state_cache
+                            .read()
+                            .unwrap_or_else(|error| error.into_inner());
+                        server.publish_desktop_control_state_if_changed(&snapshot.1, &desktop);
+                    }
+                });
+        }
         let stopped_weak = Arc::downgrade(&server);
         let _ = std::thread::Builder::new()
             .name("glass-marble-stopped-resume".into())
@@ -9136,210 +9215,11 @@ fn valid_conversation_id(id: &str) -> bool {
 }
 
 fn validate_desktop_input(value: &Value) -> Result<(), String> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| "input must be an object".to_string())?;
-    let action = value["action"]
-        .as_str()
-        .ok_or_else(|| "action must be a string".to_string())?;
-    let allowed_fields: &[&str] = match action {
-        "pointer-move" => &["action", "x", "y"],
-        "pointer-click" => &["action", "x", "y", "button"],
-        "pointer-button" => &["action", "x", "y", "button", "pressed"],
-        "scroll" => &["action", "x", "y", "deltaX", "deltaY"],
-        "key" => &["action", "key", "pressed"],
-        "key-tap" => &["action", "key"],
-        "key-chord" => &["action", "keys"],
-        "text" => &["action", "text"],
-        _ => return Err("unsupported desktop input action".into()),
-    };
-    if object
-        .keys()
-        .any(|field| !allowed_fields.contains(&field.as_str()))
-    {
-        return Err("input contains a field not used by its action".into());
-    }
-    let coordinate = |key: &str, optional: bool| -> Result<(), String> {
-        match value.get(key).and_then(Value::as_f64) {
-            Some(number) if number.is_finite() && (0.0..=1.0).contains(&number) => Ok(()),
-            None if optional => Ok(()),
-            _ => Err(format!("{key} must be between 0 and 1")),
-        }
-    };
-    let button = || -> Result<(), String> {
-        if matches!(value["button"].as_str(), Some("left" | "middle" | "right")) {
-            Ok(())
-        } else {
-            Err("button must be left, middle or right".into())
-        }
-    };
-    let key_valid = |key: &str| {
-        matches!(
-            key,
-            "Enter"
-                | "Escape"
-                | "Tab"
-                | "BackSpace"
-                | "Delete"
-                | "Home"
-                | "End"
-                | "PageUp"
-                | "PageDown"
-                | "ArrowUp"
-                | "ArrowDown"
-                | "ArrowLeft"
-                | "ArrowRight"
-                | "Shift"
-                | "Control"
-                | "Alt"
-                | "Meta"
-                | "Space"
-                | "F1"
-                | "F2"
-                | "F3"
-                | "F4"
-                | "F5"
-                | "F6"
-                | "F7"
-                | "F8"
-                | "F9"
-                | "F10"
-                | "F11"
-                | "F12"
-        ) || (key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric())
-    };
-    match action {
-        "pointer-move" => {
-            coordinate("x", false)?;
-            coordinate("y", false)?;
-        }
-        "pointer-click" => {
-            coordinate("x", false)?;
-            coordinate("y", false)?;
-            button()?;
-        }
-        "pointer-button" => {
-            coordinate("x", true)?;
-            coordinate("y", true)?;
-            if value.get("x").is_some() != value.get("y").is_some() {
-                return Err("x and y must be supplied together".into());
-            }
-            button()?;
-            if value["pressed"].as_bool().is_none() {
-                return Err("pressed must be a boolean".into());
-            }
-        }
-        "scroll" => {
-            coordinate("x", false)?;
-            coordinate("y", false)?;
-            for key in ["deltaX", "deltaY"] {
-                if value
-                    .get(key)
-                    .and_then(Value::as_f64)
-                    .is_none_or(|delta| !delta.is_finite() || !(-800.0..=800.0).contains(&delta))
-                {
-                    return Err(format!("{key} must be between -800 and 800"));
-                }
-            }
-        }
-        "key" => {
-            if value["key"].as_str().is_none_or(|key| !key_valid(key))
-                || value["pressed"].as_bool().is_none()
-            {
-                return Err("key and pressed are required".into());
-            }
-        }
-        "key-tap" => {
-            if value["key"].as_str().is_none_or(|key| !key_valid(key)) {
-                return Err("key is invalid".into());
-            }
-        }
-        "key-chord" => {
-            let Some(keys) = value["keys"].as_array() else {
-                return Err("keys must contain two to four valid keys".into());
-            };
-            if !(2..=4).contains(&keys.len()) {
-                return Err("keys must contain two to four valid keys".into());
-            }
-            let mut seen = Vec::with_capacity(keys.len());
-            for (index, value) in keys.iter().enumerate() {
-                let Some(key) = value.as_str().filter(|key| key_valid(key)) else {
-                    return Err("keys must contain two to four valid keys".into());
-                };
-                let modifier = matches!(key, "Control" | "Alt" | "Shift" | "Meta");
-                if modifier != (index + 1 < keys.len()) {
-                    return Err("key chord must list modifiers first and one key last".into());
-                }
-                if seen.contains(&key) {
-                    return Err("key chord cannot repeat a key".into());
-                }
-                seen.push(key);
-            }
-        }
-        "text" => {
-            if value["text"].as_str().is_none_or(|text| {
-                text.len() > 512
-                    || text.chars().any(|character| {
-                        character.is_control() && !matches!(character, '\n' | '\t')
-                    })
-            }) {
-                return Err("text must be at most 512 bytes with no control characters".into());
-            }
-        }
-        _ => return Err("unsupported desktop input action".into()),
-    }
-    Ok(())
+    crate::desktop::validate_desktop_input(value)
 }
 
-fn desktop_input_for_session(mut input: Value, session_id: &str) -> Value {
-    if let Some(object) = input.as_object_mut() {
-        object.insert("sessionId".into(), json!(session_id));
-    }
-    input
-}
-
-#[cfg(test)]
-mod desktop_input_tests {
-    use super::{desktop_input_for_session, validate_desktop_input};
-    use serde_json::json;
-
-    #[test]
-    fn desktop_input_matches_the_shared_client_shape() {
-        for value in [
-            json!({"action":"pointer-move","x":0.1,"y":0.9}),
-            json!({"action":"pointer-click","x":0.5,"y":0.5,"button":"left"}),
-            json!({"action":"pointer-button","button":"right","pressed":true}),
-            json!({"action":"scroll","x":0.5,"y":0.5,"deltaX":0,"deltaY":-40}),
-            json!({"action":"key","key":"Enter","pressed":true}),
-            json!({"action":"key-tap","key":"F4"}),
-            json!({"action":"key-chord","keys":["Control","L"]}),
-            json!({"action":"text","text":"hello\nworld"}),
-        ] {
-            assert!(validate_desktop_input(&value).is_ok(), "{value}");
-        }
-        for value in [
-            json!({"action":"pointer-click","x":2,"y":0.5,"button":"left"}),
-            json!({"action":"pointer-button","x":0.5,"button":"middle","pressed":true}),
-            json!({"action":"scroll","x":0.5,"y":0.5,"deltaX":0,"deltaY":900}),
-            json!({"action":"key-chord","keys":["Ctrl","L"]}),
-            json!({"action":"key-chord","keys":["L","A"]}),
-            json!({"action":"key-chord","keys":["Control","Control","L"]}),
-            json!({"action":"text","text":"x".repeat(513)}),
-            json!({"action":"text","text":"secret","path":"outside"}),
-            json!({"action":"pointer-click","x":0.5,"y":0.5,"button":"left","pressed":true}),
-        ] {
-            assert!(validate_desktop_input(&value).is_err(), "{value}");
-        }
-    }
-
-    #[test]
-    fn host_adds_the_current_session_to_the_shared_input_shape() {
-        let input = json!({"action":"key-tap","key":"Enter"});
-        assert_eq!(
-            desktop_input_for_session(input, "session-7"),
-            json!({"action":"key-tap","key":"Enter","sessionId":"session-7"})
-        );
-    }
+fn desktop_input_for_session(input: Value, session_id: &str) -> Value {
+    crate::desktop::desktop_input_for_session(input, session_id)
 }
 
 fn write_event(stream: &mut impl Write, event: &TurnEvent) -> std::io::Result<()> {
@@ -10139,20 +10019,19 @@ mod tests {
         use std::io::{BufRead, BufReader, Write};
         use std::os::unix::net::UnixListener;
 
-        let root =
-            std::env::temp_dir().join(format!("marble-desktop-route-{}", crate::next_request_id()));
+        let root = std::env::temp_dir().join(format!("mdr-{}", crate::next_request_id()));
         std::fs::create_dir_all(&root).unwrap();
-        let socket = root.join("desktop-agent.sock");
+        let socket = root.join("s");
         let listener = UnixListener::bind(&socket).unwrap();
         let agent = std::thread::spawn(move || {
-            for index in 0..3 {
+            for index in 0..2 {
                 let (stream, _) = listener.accept().unwrap();
                 let mut line = String::new();
                 BufReader::new(stream.try_clone().unwrap())
                     .read_line(&mut line)
                     .unwrap();
                 let request: Value = serde_json::from_str(&line).unwrap();
-                if index < 2 {
+                if index == 0 {
                     assert_eq!(request["action"], "status");
                     stream
                         .try_clone()
@@ -10160,9 +10039,13 @@ mod tests {
                         .write_all(b"{\"available\":true,\"sessionId\":\"session-7\"}\n")
                         .unwrap();
                 } else {
-                    assert_eq!(request["action"], "input");
+                    assert_eq!(request["action"], "owner-input");
                     assert_eq!(request["value"]["sessionId"], "session-7");
                     assert_eq!(request["value"]["key"], "Enter");
+                    assert!(
+                        request["value"].get("verifyFocus").is_none(),
+                        "HTTP fallback input keeps Core's normal focus verification"
+                    );
                     stream
                         .try_clone()
                         .unwrap()
@@ -10172,7 +10055,7 @@ mod tests {
             }
         });
         let desktop = Arc::new(crate::desktop::DesktopProxy::new(socket));
-        let server = test_server(Some(desktop));
+        let server = test_server(Some(desktop.clone()));
         let first_viewer = server.events.subscribe();
         let second_viewer = server.events.subscribe();
         let body = r#"{"action":"key-tap","key":"Enter"}"#;
@@ -10219,6 +10102,9 @@ mod tests {
         assert_eq!(events[0].data["holder"]["kind"], "user");
         assert_eq!(events[1].kind, "desktop.control");
         assert_eq!(events[1].data, give_back_first.data);
+        let sequence = server.events.sequence();
+        server.publish_desktop_control_if_changed(&desktop);
+        assert_eq!(server.events.sequence(), sequence);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -10231,6 +10117,44 @@ mod tests {
         assert_eq!(document["available"], false);
         assert_eq!(document["reason"], "No desktop on this host");
         assert!(document["holder"].is_null());
+    }
+
+    #[test]
+    fn webrtc_signaling_requires_owner_authorization() {
+        let socket = std::env::temp_dir().join(format!(
+            "marble-webrtc-auth-{}.sock",
+            crate::next_request_id()
+        ));
+        let desktop = Arc::new(crate::desktop::DesktopProxy::new(socket));
+        let mut server = test_server(Some(desktop));
+        server.policy = AccessPolicy::new(Some("owner-token".into()));
+        for path in [
+            "/api/desktop/webrtc/offer",
+            "/api/desktop/webrtc/candidate",
+            "/api/desktop/webrtc/close",
+        ] {
+            assert_eq!(server.handle("POST", path, "{}").0, 401, "{path}");
+        }
+    }
+
+    #[test]
+    fn desktop_status_advertises_webrtc_signaling_and_input() {
+        let socket = std::env::temp_dir().join(format!(
+            "marble-webrtc-status-{}.sock",
+            crate::next_request_id()
+        ));
+        let desktop = Arc::new(crate::desktop::DesktopProxy::new(socket));
+        let server = test_server(Some(desktop));
+        let (status, body) = server.handle("GET", "/api/desktop/status", "");
+        assert_eq!(status, 200);
+        let document: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(document["webrtc"]["supported"], true);
+        assert_eq!(document["webrtc"]["codec"], "h264");
+        assert_eq!(document["webrtc"]["inputChannel"], "input");
+        assert_eq!(
+            document["webrtc"]["signaling"]["offer"],
+            "/api/desktop/webrtc/offer"
+        );
     }
 
     #[test]

@@ -33,10 +33,12 @@ ring = "0.17"
 qrcode = { version = "0.14", default-features = false }
 url = "2"
 fs2 = "0.4"
-atspi = { version = "=0.30.0", default-features = false, features = ["proxies", "tokio", "zbus"] }
+atspi = { version = "=0.30.0", default-features = false, features = ["connection", "proxies", "tokio", "zbus"] }
 tokio = { version = "1", features = ["macros", "net", "rt", "time"] }
+futures-lite = "2.6"
 
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+openh264 = "=0.9.3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Pipes"] }

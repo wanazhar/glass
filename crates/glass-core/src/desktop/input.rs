@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     ffi::{CString, c_char, c_int, c_uint, c_ulong, c_void},
+    slice,
     sync::Mutex,
     thread,
     time::Duration,
@@ -636,9 +637,141 @@ fn send_key(
     Ok(())
 }
 
-/// GTK/XIM's Unicode compose entry lets XTest type codepoints without adding
-/// a clipboard helper or changing the managed display's keymap.
+fn unicode_keysym(character: char) -> c_ulong {
+    // X11 reserves 0x01000000..0x0110ffff for direct Unicode keysyms.
+    (0x0100_0000 as c_ulong) + (character as u32 as c_ulong)
+}
+
+/// Type one Unicode scalar through a temporary direct Unicode keysym. Unlike
+/// Ctrl+Shift+U compose, this does not depend on GTK, IBus, or the focused
+/// application's input-method support. The synthetic key completes and syncs
+/// before the chosen keycode is restored; GTK/XIM compose remains the fallback
+/// for a display whose keymap cannot be inspected.
 fn send_unicode_character(
+    api: &XTest,
+    display: *mut c_void,
+    character: char,
+) -> Result<(), InputError> {
+    if send_unicode_keysym(api, display, character).is_ok() {
+        return Ok(());
+    }
+    send_unicode_character_compose(api, display, character)
+}
+
+fn send_unicode_keysym(
+    api: &XTest,
+    display: *mut c_void,
+    character: char,
+) -> Result<(), InputError> {
+    let mut min_keycode = 0;
+    let mut max_keycode = 0;
+    if unsafe { (api.display_keycodes)(display, &mut min_keycode, &mut max_keycode) } == 0
+        || min_keycode < 0
+        || max_keycode < min_keycode
+    {
+        return Err(InputError::Display(
+            "Could not inspect managed display keycodes".into(),
+        ));
+    }
+    let count = max_keycode - min_keycode + 1;
+    let mut keysyms_per_keycode = 0;
+    let mapping = unsafe {
+        (api.get_keyboard_mapping)(
+            display,
+            min_keycode as c_uint,
+            count,
+            &mut keysyms_per_keycode,
+        )
+    };
+    if mapping.is_null() || keysyms_per_keycode <= 0 {
+        return Err(InputError::Display(
+            "Could not inspect the managed display keymap".into(),
+        ));
+    }
+    let result = (|| {
+        let count = count as usize;
+        let per_keycode = keysyms_per_keycode as usize;
+        let total = count.checked_mul(per_keycode).ok_or(InputError::Display(
+            "Managed display keymap is invalid".into(),
+        ))?;
+        let keymap = unsafe { slice::from_raw_parts(mapping, total) };
+        let empty = (0..count).rev().find(|index| {
+            keymap[index * per_keycode..(index + 1) * per_keycode]
+                .iter()
+                .all(|keysym| *keysym == 0)
+        });
+        let target_keysym = unicode_keysym(character);
+        let existing = (0..count).rev().find(|index| {
+            keymap[index * per_keycode..(index + 1) * per_keycode].contains(&target_keysym)
+        });
+        // Xvfb/evdev normally has spare high keycodes. A keysym can also exist
+        // only on one shift level, so even an existing direct mapping is filled
+        // across every level for the synthetic tap and restored below. Prefer a
+        // spare keycode, then the key already carrying the keysym, and finally
+        // the highest keycode; this desktop is not shared with a physical keyboard.
+        let keycode_index = empty.or(existing).unwrap_or(count - 1);
+        let offset = keycode_index * per_keycode;
+        let original = keymap[offset..offset + per_keycode].to_vec();
+        // Fill every shift/group level with the same direct Unicode keysym.
+        // A modifier already down in the focused application then cannot turn
+        // the temporary key into an empty second-level keysym.
+        let mut replacement = vec![target_keysym; per_keycode];
+        let keycode = min_keycode + keycode_index as i32;
+        if !(0..=255).contains(&keycode) {
+            return Err(InputError::Display(
+                "Managed display keymap is invalid".into(),
+            ));
+        }
+        unsafe {
+            (api.change_keyboard_mapping)(
+                display,
+                keycode,
+                keysyms_per_keycode,
+                replacement.as_mut_ptr(),
+                1,
+            );
+            (api.flush)(display);
+            (api.sync)(display, 0);
+            if (api.keysym_to_keycode)(display, target_keysym) as i32 != keycode {
+                let mut restore = original;
+                (api.change_keyboard_mapping)(
+                    display,
+                    keycode,
+                    keysyms_per_keycode,
+                    restore.as_mut_ptr(),
+                    1,
+                );
+                (api.flush)(display);
+                (api.sync)(display, 0);
+                return Err(InputError::Display(
+                    "Could not register a Unicode keysym in the managed display keymap".into(),
+                ));
+            }
+            (api.key)(display, keycode as c_uint, 1, 0);
+            (api.key)(display, keycode as c_uint, 0, 0);
+            (api.flush)(display);
+            (api.sync)(display, 0);
+            let mut restore = original;
+            (api.change_keyboard_mapping)(
+                display,
+                keycode,
+                keysyms_per_keycode,
+                restore.as_mut_ptr(),
+                1,
+            );
+            (api.flush)(display);
+        }
+        Ok(())
+    })();
+    unsafe {
+        (api.free)(mapping.cast());
+    }
+    result
+}
+
+/// GTK/XIM Unicode compose fallback for displays whose keymap cannot be
+/// inspected. This path depends on input-method support in the focused app.
+fn send_unicode_character_compose(
     api: &XTest,
     display: *mut c_void,
     character: char,
@@ -686,6 +819,7 @@ struct XTest {
     open_display: unsafe extern "C" fn(*const c_char) -> *mut c_void,
     close_display: unsafe extern "C" fn(*mut c_void) -> c_int,
     flush: unsafe extern "C" fn(*mut c_void) -> c_int,
+    sync: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
     keysym_to_keycode: unsafe extern "C" fn(*mut c_void, c_ulong) -> u8,
     string_to_keysym: unsafe extern "C" fn(*const c_char) -> c_ulong,
     set_authorization: unsafe extern "C" fn(*const c_char, c_int, *const c_char, c_int),
@@ -693,6 +827,12 @@ struct XTest {
     button: unsafe extern "C" fn(*mut c_void, c_uint, c_int, c_ulong) -> c_int,
     key: unsafe extern "C" fn(*mut c_void, c_uint, c_int, c_ulong) -> c_int,
     query_keymap: unsafe extern "C" fn(*mut c_void, *mut c_char) -> c_int,
+    display_keycodes: unsafe extern "C" fn(*mut c_void, *mut c_int, *mut c_int) -> c_int,
+    get_keyboard_mapping:
+        unsafe extern "C" fn(*mut c_void, c_uint, c_int, *mut c_int) -> *mut c_ulong,
+    change_keyboard_mapping:
+        unsafe extern "C" fn(*mut c_void, c_int, c_int, *mut c_ulong, c_int) -> c_int,
+    free: unsafe extern "C" fn(*mut c_void) -> c_int,
     default_root_window: unsafe extern "C" fn(*mut c_void) -> c_ulong,
     query_pointer: unsafe extern "C" fn(
         *mut c_void,
@@ -723,6 +863,7 @@ impl XTest {
                 open_display: load_symbol(x11, c"XOpenDisplay")?,
                 close_display: load_symbol(x11, c"XCloseDisplay")?,
                 flush: load_symbol(x11, c"XFlush")?,
+                sync: load_symbol(x11, c"XSync")?,
                 keysym_to_keycode: load_symbol(x11, c"XKeysymToKeycode")?,
                 string_to_keysym: load_symbol(x11, c"XStringToKeysym")?,
                 set_authorization: load_symbol(x11, c"XSetAuthorization")?,
@@ -730,6 +871,10 @@ impl XTest {
                 button: load_symbol(xtst, c"XTestFakeButtonEvent")?,
                 key: load_symbol(xtst, c"XTestFakeKeyEvent")?,
                 query_keymap: load_symbol(x11, c"XQueryKeymap")?,
+                display_keycodes: load_symbol(x11, c"XDisplayKeycodes")?,
+                get_keyboard_mapping: load_symbol(x11, c"XGetKeyboardMapping")?,
+                change_keyboard_mapping: load_symbol(x11, c"XChangeKeyboardMapping")?,
+                free: load_symbol(x11, c"XFree")?,
                 default_root_window: load_symbol(x11, c"XDefaultRootWindow")?,
                 query_pointer: load_symbol(x11, c"XQueryPointer")?,
             })
@@ -851,6 +996,289 @@ mod tests {
     fn unicode_compose_uses_unpadded_lowercase_hex_codepoints() {
         assert_eq!(unicode_hex('é'), "e9");
         assert_eq!(unicode_hex('🐢'), "1f422");
+    }
+
+    #[test]
+    fn direct_unicode_keysyms_cover_bmp_and_astral_scalars() {
+        assert_eq!(unicode_keysym('é'), 0x0100_00e9);
+        assert_eq!(unicode_keysym('🐢'), 0x0101_f422);
+    }
+
+    struct FakeKeymapServer {
+        min_keycode: c_int,
+        keysyms_per_keycode: c_int,
+        keymap: Vec<c_ulong>,
+        key_events: Vec<(c_uint, c_int)>,
+        mapping_writes: Vec<(c_int, Vec<c_ulong>)>,
+        fail_keysym_lookup: bool,
+    }
+
+    impl FakeKeymapServer {
+        fn new() -> Self {
+            let min_keycode = 8;
+            let keysyms_per_keycode = 2;
+            let mut keymap = vec![0; 5 * keysyms_per_keycode as usize];
+            keymap[0] = 0x61;
+            keymap[2] = 0x62;
+            keymap[4] = 0x63;
+            Self {
+                min_keycode,
+                keysyms_per_keycode: keysyms_per_keycode as c_int,
+                keymap,
+                key_events: Vec::new(),
+                mapping_writes: Vec::new(),
+                fail_keysym_lookup: false,
+            }
+        }
+
+        fn keycode_slice(&self, keycode: c_int) -> &[c_ulong] {
+            let per_keycode = self.keysyms_per_keycode as usize;
+            let index = (keycode - self.min_keycode) as usize;
+            &self.keymap[index * per_keycode..(index + 1) * per_keycode]
+        }
+    }
+
+    unsafe extern "C" fn fake_display_keycodes(
+        display: *mut c_void,
+        min_keycode: *mut c_int,
+        max_keycode: *mut c_int,
+    ) -> c_int {
+        let state = unsafe { &*(display as *const FakeKeymapServer) };
+        let count = state.keymap.len() / state.keysyms_per_keycode as usize;
+        unsafe {
+            *min_keycode = state.min_keycode;
+            *max_keycode = state.min_keycode + count as c_int - 1;
+        }
+        1
+    }
+
+    unsafe extern "C" fn fake_get_keyboard_mapping(
+        display: *mut c_void,
+        first_keycode: c_uint,
+        count: c_int,
+        keysyms_per_keycode: *mut c_int,
+    ) -> *mut c_ulong {
+        let state = unsafe { &*(display as *const FakeKeymapServer) };
+        let per_keycode = state.keysyms_per_keycode as usize;
+        let first = first_keycode as c_int - state.min_keycode;
+        if first < 0 || count <= 0 || first + count > 5 {
+            return std::ptr::null_mut();
+        }
+        let offset = first as usize * per_keycode;
+        let len = count as usize * per_keycode;
+        unsafe {
+            *keysyms_per_keycode = state.keysyms_per_keycode;
+            let mapping = libc::malloc(len * std::mem::size_of::<c_ulong>()) as *mut c_ulong;
+            if mapping.is_null() {
+                return std::ptr::null_mut();
+            }
+            std::ptr::copy_nonoverlapping(
+                state.keymap[offset..offset + len].as_ptr(),
+                mapping,
+                len,
+            );
+            mapping
+        }
+    }
+
+    unsafe extern "C" fn fake_change_keyboard_mapping(
+        display: *mut c_void,
+        first_keycode: c_int,
+        keysyms_per_keycode: c_int,
+        keysyms: *mut c_ulong,
+        count: c_int,
+    ) -> c_int {
+        let state = unsafe { &mut *(display as *mut FakeKeymapServer) };
+        if count != 1 || keysyms_per_keycode != state.keysyms_per_keycode {
+            return 0;
+        }
+        let per_keycode = state.keysyms_per_keycode as usize;
+        let index = (first_keycode - state.min_keycode) as usize;
+        let replacement = unsafe { slice::from_raw_parts(keysyms, per_keycode) }.to_vec();
+        state
+            .mapping_writes
+            .push((first_keycode, replacement.clone()));
+        state.keymap[index * per_keycode..(index + 1) * per_keycode].copy_from_slice(&replacement);
+        1
+    }
+
+    unsafe extern "C" fn fake_keysym_to_keycode(display: *mut c_void, keysym: c_ulong) -> u8 {
+        let state = unsafe { &*(display as *const FakeKeymapServer) };
+        if state.fail_keysym_lookup {
+            return 0;
+        }
+        let per_keycode = state.keysyms_per_keycode as usize;
+        for (index, chunk) in state.keymap.chunks(per_keycode).enumerate() {
+            if chunk.contains(&keysym) {
+                return (state.min_keycode + index as c_int) as u8;
+            }
+        }
+        0
+    }
+
+    unsafe extern "C" fn fake_key(
+        display: *mut c_void,
+        keycode: c_uint,
+        pressed: c_int,
+        _delay: c_ulong,
+    ) -> c_int {
+        let state = unsafe { &mut *(display as *mut FakeKeymapServer) };
+        state.key_events.push((keycode, pressed));
+        1
+    }
+
+    unsafe extern "C" fn fake_free(memory: *mut c_void) -> c_int {
+        unsafe { libc::free(memory) };
+        1
+    }
+
+    unsafe extern "C" fn fake_success_int(_display: *mut c_void) -> c_int {
+        1
+    }
+
+    unsafe extern "C" fn fake_sync(_display: *mut c_void, _discard: c_int) -> c_int {
+        1
+    }
+
+    unsafe extern "C" fn fake_open_display(_name: *const c_char) -> *mut c_void {
+        std::ptr::null_mut()
+    }
+
+    unsafe extern "C" fn fake_string_to_keysym(_name: *const c_char) -> c_ulong {
+        0
+    }
+
+    unsafe extern "C" fn fake_set_authorization(
+        _name: *const c_char,
+        _name_length: c_int,
+        _data: *const c_char,
+        _data_length: c_int,
+    ) {
+    }
+
+    unsafe extern "C" fn fake_motion(
+        _display: *mut c_void,
+        _screen: c_int,
+        _x: c_int,
+        _y: c_int,
+        _delay: c_ulong,
+    ) -> c_int {
+        1
+    }
+
+    unsafe extern "C" fn fake_button(
+        _display: *mut c_void,
+        _button: c_uint,
+        _pressed: c_int,
+        _delay: c_ulong,
+    ) -> c_int {
+        1
+    }
+
+    unsafe extern "C" fn fake_query_keymap(_display: *mut c_void, _keys: *mut c_char) -> c_int {
+        1
+    }
+
+    unsafe extern "C" fn fake_default_root_window(_display: *mut c_void) -> c_ulong {
+        0
+    }
+
+    unsafe extern "C" fn fake_query_pointer(
+        _display: *mut c_void,
+        _window: c_ulong,
+        _root: *mut c_ulong,
+        _child: *mut c_ulong,
+        _root_x: *mut c_int,
+        _root_y: *mut c_int,
+        _win_x: *mut c_int,
+        _win_y: *mut c_int,
+        _mask: *mut c_uint,
+    ) -> c_int {
+        1
+    }
+
+    fn fake_keymap_api() -> std::mem::ManuallyDrop<XTest> {
+        std::mem::ManuallyDrop::new(XTest {
+            _x11: std::ptr::null_mut(),
+            _xtst: std::ptr::null_mut(),
+            open_display: fake_open_display,
+            close_display: fake_success_int,
+            flush: fake_success_int,
+            sync: fake_sync,
+            keysym_to_keycode: fake_keysym_to_keycode,
+            string_to_keysym: fake_string_to_keysym,
+            set_authorization: fake_set_authorization,
+            motion: fake_motion,
+            button: fake_button,
+            key: fake_key,
+            query_keymap: fake_query_keymap,
+            display_keycodes: fake_display_keycodes,
+            get_keyboard_mapping: fake_get_keyboard_mapping,
+            change_keyboard_mapping: fake_change_keyboard_mapping,
+            free: fake_free,
+            default_root_window: fake_default_root_window,
+            query_pointer: fake_query_pointer,
+        })
+    }
+
+    #[test]
+    fn unicode_keysym_remapping_fills_levels_types_and_restores_the_keymap() {
+        let mut server = FakeKeymapServer::new();
+        let display = (&mut server as *mut FakeKeymapServer).cast::<c_void>();
+        let api = fake_keymap_api();
+        send_unicode_keysym(&api, display, '🐢').unwrap();
+
+        let target = unicode_keysym('🐢');
+        assert_eq!(server.key_events, [(12, 1), (12, 0)]);
+        assert_eq!(server.mapping_writes.len(), 2);
+        assert_eq!(server.mapping_writes[0].0, 12);
+        assert!(
+            server.mapping_writes[0]
+                .1
+                .iter()
+                .all(|keysym| *keysym == target)
+        );
+        assert!(server.keycode_slice(12).iter().all(|keysym| *keysym == 0));
+        assert!(!server.keymap.contains(&target));
+    }
+
+    #[test]
+    fn unicode_keysym_normalizes_an_existing_direct_mapping_across_shift_levels() {
+        let mut server = FakeKeymapServer::new();
+        let target = unicode_keysym('é');
+        let per_keycode = server.keysyms_per_keycode as usize;
+        for keycode in 0..5 {
+            server.keymap[keycode * per_keycode] = 1;
+        }
+        server.keymap[3 * per_keycode] = target;
+        let original = server.keymap.clone();
+        let display = (&mut server as *mut FakeKeymapServer).cast::<c_void>();
+        let api = fake_keymap_api();
+        send_unicode_keysym(&api, display, 'é').unwrap();
+
+        assert_eq!(server.key_events, [(11, 1), (11, 0)]);
+        assert_eq!(server.mapping_writes.len(), 2);
+        assert_eq!(server.mapping_writes[0].0, 11);
+        assert!(
+            server.mapping_writes[0]
+                .1
+                .iter()
+                .all(|keysym| *keysym == target)
+        );
+        assert_eq!(server.keymap, original);
+    }
+
+    #[test]
+    fn unicode_keysym_verification_failure_restores_before_compose_fallback() {
+        let mut server = FakeKeymapServer::new();
+        server.fail_keysym_lookup = true;
+        let display = (&mut server as *mut FakeKeymapServer).cast::<c_void>();
+        let api = fake_keymap_api();
+        assert!(send_unicode_keysym(&api, display, '東').is_err());
+
+        assert!(server.key_events.is_empty());
+        assert_eq!(server.mapping_writes.len(), 2);
+        assert!(server.keycode_slice(12).iter().all(|keysym| *keysym == 0));
     }
 
     #[test]

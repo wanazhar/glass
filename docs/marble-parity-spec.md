@@ -428,8 +428,10 @@ scope, for example `connector-…:write`. Unattended mode does not bypass
 
 The host opens the provider sign-in in the governed browser. The iPhone renders
 the browser/desktop frame inline in chat and can forward input through the
-existing desktop routes. The marble pauses with a `connectorOAuth` human action
-until the owner completes or cancels the flow.
+desktop routes. Interactive desktop control prefers the authenticated WebRTC
+transport advertised by `/api/desktop/status`; the MJPEG frame path remains the
+inline/fallback transport. The marble pauses with a `connectorOAuth` human
+action until the owner completes or cancels the flow.
 
 `POST /api/connectors/{id}/oauth/complete` with `{oauthId,code?,state?,error?}` is
 used when the provider cannot redirect to loopback and the owner pastes a code.
@@ -505,10 +507,12 @@ Routes:
 
 `glass.browser.sign_in_handoff` accepts `{origin,prompt}` and returns the
 handoff object after pausing the lane. The owner sees the live desktop/browser
-frame inline on iPhone; existing `/api/desktop/status`, `/api/desktop/frame`,
-`/api/desktop/stream`, `/api/desktop/control`, and `/api/desktop/input` remain
-the transport. Passwords and one-time codes are typed only by the owner or by a
-secret-fill approval, never by the model.
+frame inline on iPhone. Interactive viewing and owner input use the
+authenticated WebRTC signaling, media, and data-channel transport advertised by
+`/api/desktop/status`; `/api/desktop/frame`, `/api/desktop/stream`,
+`/api/desktop/control`, and `/api/desktop/input` remain the fallback transport.
+Passwords and one-time codes are typed only by the owner or by a secret-fill
+approval, never by the model.
 
 ## Memory, recall, and transcript search
 

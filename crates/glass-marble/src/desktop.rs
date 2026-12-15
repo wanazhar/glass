@@ -39,6 +39,8 @@ pub type DesktopSnapshot = (
 const OWNER_IDLE: Duration = Duration::from_secs(60);
 const MAX_DESKTOP_STREAM_VIEWERS: usize = 4;
 const DESKTOP_STREAM_FRAME_INTERVAL: Duration = Duration::from_millis(500);
+const MAX_OWNER_PASTE_BYTES: usize = 64 * 1024;
+const OWNER_INPUT_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Owner {
@@ -52,6 +54,11 @@ struct ArbiterState {
     owner: Option<Owner>,
     queue: VecDeque<(String, String)>,
     user_holds_control: bool,
+    /// Which owner-control transport took control, when one did. Explicit
+    /// HTTP control has no transport token; realtime sessions use theirs so a
+    /// disconnected viewer cannot pause agent control forever.
+    user_control_owner: Option<String>,
+    user_operations: usize,
     needs_user: Option<(String, String, String)>,
 }
 
@@ -60,11 +67,29 @@ pub struct DesktopArbiter {
     state: Mutex<ArbiterState>,
 }
 
+struct UserOperationGuard<'a> {
+    arbiter: &'a DesktopArbiter,
+}
+
+impl Drop for UserOperationGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .arbiter
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        state.user_operations = state.user_operations.saturating_sub(1);
+        if state.user_operations == 0 && !state.user_holds_control {
+            advance_queue(&mut state);
+        }
+    }
+}
+
 impl DesktopArbiter {
     pub fn request(&self, marble: &str, task: &str) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         expire_owner(&mut state);
-        if state.user_holds_control {
+        if state.user_holds_control || state.user_operations > 0 {
             enqueue(&mut state.queue, marble, task);
             return false;
         }
@@ -115,8 +140,17 @@ impl DesktopArbiter {
     }
 
     pub fn take_control(&self) {
+        self.take_control_inner(None);
+    }
+
+    pub fn take_control_for(&self, control_owner: &str) {
+        self.take_control_inner(Some(control_owner));
+    }
+
+    fn take_control_inner(&self, control_owner: Option<&str>) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         state.user_holds_control = true;
+        state.user_control_owner = control_owner.map(str::to_owned);
         state.owner = None;
         state.needs_user = None;
     }
@@ -124,8 +158,21 @@ impl DesktopArbiter {
     pub fn give_back(&self) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         state.user_holds_control = false;
+        state.user_control_owner = None;
         state.needs_user = None;
         advance_queue(&mut state);
+    }
+
+    pub fn give_back_for(&self, control_owner: &str) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if state.user_control_owner.as_deref() != Some(control_owner) {
+            return false;
+        }
+        state.user_holds_control = false;
+        state.user_control_owner = None;
+        state.needs_user = None;
+        advance_queue(&mut state);
+        true
     }
 
     pub fn owner(&self) -> Option<(String, String)> {
@@ -145,8 +192,15 @@ impl DesktopArbiter {
     }
 
     pub fn while_user_holds_control<T>(&self, operation: impl FnOnce() -> T) -> Option<T> {
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        state.user_holds_control.then(operation)
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if !state.user_holds_control {
+                return None;
+            }
+            state.user_operations = state.user_operations.saturating_add(1);
+        }
+        let _operation = UserOperationGuard { arbiter: self };
+        Some(operation())
     }
 
     pub fn set_needs_user(&self, marble: &str, task: &str, reason: &str) {
@@ -219,7 +273,7 @@ fn enqueue(queue: &mut VecDeque<(String, String)>, marble: &str, task: &str) {
 }
 
 fn advance_queue(state: &mut ArbiterState) {
-    if !state.user_holds_control && state.owner.is_none() {
+    if !state.user_holds_control && state.user_operations == 0 && state.owner.is_none() {
         state.owner = state
             .queue
             .pop_front()
@@ -273,6 +327,7 @@ pub struct DesktopProxy {
     ensure_lock: Mutex<()>,
     ensure_in_progress: AtomicBool,
     status_cache: Mutex<Option<Value>>,
+    realtime_input_session: Mutex<Option<String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -449,6 +504,276 @@ fn choose_launch_entry(entries: &[(String, String)], query: &str) -> Option<Stri
     best.map(|(_, _, id)| id)
 }
 
+fn compact_owner_key(key: &str) -> String {
+    key.chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn canonical_owner_key(key: &str) -> Option<String> {
+    let compact = compact_owner_key(key);
+    if key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric() {
+        return Some(compact);
+    }
+    Some(
+        match compact.as_str() {
+            "enter" | "return" => "return",
+            "escape" | "esc" => "escape",
+            "tab" => "tab",
+            "backspace" => "backspace",
+            "delete" | "del" => "delete",
+            "home" => "home",
+            "end" => "end",
+            "pageup" => "pageup",
+            "pagedown" => "pagedown",
+            "arrowup" | "up" => "up",
+            "arrowdown" | "down" => "down",
+            "arrowleft" | "left" => "left",
+            "arrowright" | "right" => "right",
+            "shift" | "shiftl" => "shiftl",
+            "shiftr" => "shiftr",
+            "control" | "ctrl" | "controll" => "controll",
+            "controlr" | "ctrlr" => "controlr",
+            "alt" | "option" | "altl" => "altl",
+            "altr" | "optionr" => "altr",
+            "meta" | "super" | "cmd" | "command" | "superl" => "superl",
+            "metar" | "superr" | "cmdr" | "commandr" => "superr",
+            "space" | "spacebar" => "space",
+            "f1" => "f1",
+            "f2" => "f2",
+            "f3" => "f3",
+            "f4" => "f4",
+            "f5" => "f5",
+            "f6" => "f6",
+            "f7" => "f7",
+            "f8" => "f8",
+            "f9" => "f9",
+            "f10" => "f10",
+            "f11" => "f11",
+            "f12" => "f12",
+            _ => return None,
+        }
+        .to_owned(),
+    )
+}
+
+fn owner_key_valid(key: &str) -> bool {
+    canonical_owner_key(key).is_some()
+}
+
+/// Validate the narrow owner-input shape accepted outside the model approval
+/// path. This deliberately admits only input the Core XTest layer implements;
+/// no shell, clipboard-read, file, or free-form desktop operation can be
+/// smuggled through the owner channel.
+pub(crate) fn validate_desktop_input(value: &Value) -> Result<(), String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| "input must be an object".to_string())?;
+    let action = value["action"]
+        .as_str()
+        .ok_or_else(|| "action must be a string".to_string())?;
+    let allowed_fields: &[&str] = match action {
+        "pointer-move" => &["action", "x", "y"],
+        "pointer-click" | "pointer-double-click" | "pointer-triple-click" => {
+            &["action", "x", "y", "button"]
+        }
+        "pointer-button" => &["action", "x", "y", "button", "pressed"],
+        "pointer-drag" => &["action", "x", "y", "toX", "toY"],
+        "scroll" => &["action", "x", "y", "deltaX", "deltaY"],
+        "key" => &["action", "key", "pressed"],
+        "key-tap" => &["action", "key"],
+        "key-chord" => &["action", "keys"],
+        "text" => &["action", "text"],
+        _ => return Err("unsupported desktop input action".into()),
+    };
+    if object
+        .keys()
+        .any(|field| !allowed_fields.contains(&field.as_str()))
+    {
+        return Err("input contains a field not used by its action".into());
+    }
+    let coordinate = |key: &str, optional: bool| -> Result<(), String> {
+        match value.get(key).and_then(Value::as_f64) {
+            Some(number) if number.is_finite() && (0.0..=1.0).contains(&number) => Ok(()),
+            None if optional => Ok(()),
+            _ => Err(format!("{key} must be between 0 and 1")),
+        }
+    };
+    let button = |required: bool| -> Result<(), String> {
+        if matches!(value["button"].as_str(), Some("left" | "middle" | "right"))
+            || (!required && value.get("button").is_none())
+        {
+            Ok(())
+        } else {
+            Err("button must be left, middle or right".into())
+        }
+    };
+    match action {
+        "pointer-move" => {
+            coordinate("x", false)?;
+            coordinate("y", false)?;
+        }
+        "pointer-click" | "pointer-double-click" | "pointer-triple-click" => {
+            coordinate("x", false)?;
+            coordinate("y", false)?;
+            button(false)?;
+        }
+        "pointer-button" => {
+            coordinate("x", true)?;
+            coordinate("y", true)?;
+            if value.get("x").is_some() != value.get("y").is_some() {
+                return Err("x and y must be supplied together".into());
+            }
+            button(true)?;
+            if value["pressed"].as_bool().is_none() {
+                return Err("pressed must be a boolean".into());
+            }
+        }
+        "pointer-drag" => {
+            coordinate("x", false)?;
+            coordinate("y", false)?;
+            coordinate("toX", false)?;
+            coordinate("toY", false)?;
+        }
+        "scroll" => {
+            coordinate("x", false)?;
+            coordinate("y", false)?;
+            let mut has_delta = false;
+            for key in ["deltaX", "deltaY"] {
+                if let Some(raw) = value.get(key) {
+                    let valid = raw.as_f64().is_some_and(|delta| {
+                        delta.is_finite() && (-800.0..=800.0).contains(&delta)
+                    });
+                    if !valid {
+                        return Err(format!("{key} must be between -800 and 800"));
+                    }
+                    has_delta = true;
+                }
+            }
+            if !has_delta {
+                return Err("scroll needs deltaX or deltaY".into());
+            }
+        }
+        "key" => {
+            if value["key"]
+                .as_str()
+                .is_none_or(|key| !owner_key_valid(key))
+                || value["pressed"].as_bool().is_none()
+            {
+                return Err("key and pressed are required".into());
+            }
+        }
+        "key-tap" => {
+            if value["key"]
+                .as_str()
+                .is_none_or(|key| !owner_key_valid(key))
+            {
+                return Err("key is invalid".into());
+            }
+        }
+        "key-chord" => {
+            let Some(keys) = value["keys"].as_array() else {
+                return Err("keys must contain two to four valid keys".into());
+            };
+            if !(2..=4).contains(&keys.len()) {
+                return Err("keys must contain two to four valid keys".into());
+            }
+            let mut seen = Vec::with_capacity(keys.len());
+            for (index, value) in keys.iter().enumerate() {
+                let Some(key) = value.as_str().filter(|key| owner_key_valid(key)) else {
+                    return Err("keys must contain two to four valid keys".into());
+                };
+                let canonical = canonical_owner_key(key)
+                    .ok_or_else(|| "keys must contain two to four valid keys".to_string())?;
+                let modifier = matches!(
+                    canonical.as_str(),
+                    "controll"
+                        | "controlr"
+                        | "altl"
+                        | "altr"
+                        | "shiftl"
+                        | "shiftr"
+                        | "superl"
+                        | "superr"
+                );
+                if modifier != (index + 1 < keys.len()) {
+                    return Err("key chord must list modifiers first and one key last".into());
+                }
+                if seen.contains(&canonical) {
+                    return Err("key chord cannot repeat a key".into());
+                }
+                seen.push(canonical);
+            }
+        }
+        "text" => {
+            if value["text"].as_str().is_none_or(|text| {
+                text.len() > 512
+                    || text.chars().any(|character| {
+                        character.is_control() && !matches!(character, '\n' | '\t')
+                    })
+            }) {
+                return Err("text must be at most 512 bytes with no control characters".into());
+            }
+        }
+        _ => return Err("unsupported desktop input action".into()),
+    }
+    Ok(())
+}
+
+pub(crate) fn normalize_owner_paste(text: &str) -> Result<String, String> {
+    // Web and cross-platform clipboards commonly carry CRLF. X11 text
+    // selections use LF, so normalize line endings while preserving every
+    // other printable Unicode character exactly as copied.
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    if normalized.is_empty() {
+        return Err("paste needs non-empty text".into());
+    }
+    if normalized.len() > MAX_OWNER_PASTE_BYTES {
+        return Err(format!(
+            "text is limited to {MAX_OWNER_PASTE_BYTES} UTF-8 bytes"
+        ));
+    }
+    if normalized
+        .chars()
+        .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
+    {
+        return Err("text may contain newline and tab but no other control characters".into());
+    }
+    Ok(normalized)
+}
+
+pub(crate) fn desktop_input_for_session(mut input: Value, session_id: &str) -> Value {
+    if let Some(object) = input.as_object_mut() {
+        object.insert("sessionId".into(), json!(session_id));
+    }
+    input
+}
+
+pub(crate) fn desktop_input_for_realtime_session(input: Value, session_id: &str) -> Value {
+    let mut input = desktop_input_for_session(input, session_id);
+    if let Some(object) = input.as_object_mut() {
+        // A human watching the realtime stream does not need the agent input
+        // path's subprocess-heavy focus audit for every key. XTest already
+        // delivers owner input to the desktop's actual focused window.
+        object.insert("verifyFocus".into(), json!(false));
+    }
+    input
+}
+
+/// Errors Core can only produce before owner input reaches XTest. Retrying
+/// those once after a desktop replacement is safe; transport timeouts and
+/// display/injection errors are deliberately excluded because repeating them
+/// could duplicate a click or key that was already delivered.
+fn owner_input_error_is_before_injection(error: &str) -> bool {
+    matches!(
+        error,
+        "The managed desktop session changed; call desktop_status and observe again"
+            | "No managed desktop session is running"
+            | "Desktop state unavailable"
+    ) || error.starts_with("Desktop agent unavailable:")
+}
+
 fn normalize_input_action(value: &mut Value) -> Result<(), String> {
     let Some(object) = value.as_object_mut() else {
         return Err("input action must be an object".into());
@@ -490,6 +815,7 @@ fn normalize_input_action(value: &mut Value) -> Result<(), String> {
         "scroll" => "scroll",
         _ => return Err(format!("unsupported input action {action:?}")),
     };
+    object.remove("verifyFocus");
     object.insert("action".into(), json!(canonical));
     Ok(())
 }
@@ -510,6 +836,10 @@ impl DesktopProxy {
     }
 
     pub fn ensure_ready(&self) -> Result<(), String> {
+        self.ensure_ready_session().map(drop)
+    }
+
+    fn ensure_ready_session(&self) -> Result<String, String> {
         #[cfg(not(target_os = "linux"))]
         {
             Err("No desktop on this host".into())
@@ -519,12 +849,22 @@ impl DesktopProxy {
             let Some(manager) = self.manager.clone() else {
                 return Err("Desktop automation is not configured on this host".into());
             };
+            let ready_session = |status: &Value| {
+                status["sessionId"]
+                    .as_str()
+                    .filter(|session_id| !session_id.is_empty())
+                    .map(str::to_owned)
+            };
             let _ensure = self
                 .ensure_lock
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             match self.call("status", json!({})) {
-                Ok(status) if self.agent_is_current(&status, &manager) => {}
+                Ok(status) if self.agent_is_current(&status, &manager) => {
+                    if let Some(session_id) = ready_session(&status) {
+                        return Ok(session_id);
+                    }
+                }
                 Ok(_) | Err(_) => self.replace_agent(&manager)?,
             }
             let deadline = Instant::now() + Duration::from_secs(90);
@@ -533,18 +873,19 @@ impl DesktopProxy {
             while Instant::now() < deadline {
                 match self.call("status", json!({})) {
                     Ok(status) => {
-                        if status["sessionId"]
-                            .as_str()
-                            .is_some_and(|id| !id.is_empty())
-                        {
-                            return Ok(());
+                        if let Some(session_id) = ready_session(&status) {
+                            return Ok(session_id);
                         }
                         if status["starting"].as_bool() != Some(true) && !launch_requested {
                             match self.call(
                                 "start_selected",
                                 json!({"environment":"gnome","lifecycle":"reusable"}),
                             ) {
-                                Ok(_) => return Ok(()),
+                                Ok(started) => {
+                                    if let Some(session_id) = ready_session(&started) {
+                                        return Ok(session_id);
+                                    }
+                                }
                                 Err(error) => {
                                     let still_starting = error.contains("already running")
                                         || error.contains("still starting")
@@ -708,6 +1049,71 @@ impl DesktopProxy {
             .filter(|label| !label.is_empty())
     }
 
+    /// Inject one already schema-checked owner input outside the model and
+    /// approval pipeline. Taking control is deliberate: the first owner touch
+    /// pauses queued agent input until the owner explicitly hands control back.
+    pub(crate) fn owner_input(&self, input: Value, control_owner: &str) -> Result<Value, String> {
+        validate_desktop_input(&input)?;
+        self.arbiter.take_control_for(control_owner);
+        let mut retry_pre_injection_error = true;
+        loop {
+            let Some(session_id) = self.realtime_session_id_timed(Duration::from_millis(500))
+            else {
+                self.arbiter.give_back_for(control_owner);
+                return Err("desktop session is unavailable".into());
+            };
+            let input = desktop_input_for_realtime_session(input.clone(), &session_id);
+            let result = self
+                .arbiter
+                .while_user_holds_control(|| {
+                    self.request_timed("owner-input", input, OWNER_INPUT_TIMEOUT)
+                })
+                .ok_or_else(|| {
+                    String::from("Owner control was handed back before input reached the desktop")
+                })?;
+            match result {
+                Ok(value) => return Ok(value),
+                Err(error) => {
+                    self.invalidate_realtime_input_session(&session_id);
+                    if retry_pre_injection_error && owner_input_error_is_before_injection(&error) {
+                        retry_pre_injection_error = false;
+                        continue;
+                    }
+                    return Err(error);
+                }
+            }
+        }
+    }
+
+    /// Paste owner clipboard text through the desktop clipboard and the paste
+    /// shortcut appropriate for the focused application. The text itself is
+    /// never written to diagnostics; only Core's bounded clipboard validation
+    /// sees it before X11 ownership transfer.
+    pub(crate) fn owner_paste(&self, text: &str, control_owner: &str) -> Result<Value, String> {
+        let text = normalize_owner_paste(text)?;
+        self.arbiter.take_control_for(control_owner);
+        let Some(session_id) = self.current_session_id_timed(Duration::from_millis(500)) else {
+            self.arbiter.give_back_for(control_owner);
+            return Err("desktop session is unavailable".into());
+        };
+        *self
+            .realtime_input_session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(session_id.clone());
+        let result = self
+            .arbiter
+            .while_user_holds_control(|| {
+                self.paste_text(&session_id, &text, None, None, false, true)
+            })
+            .ok_or_else(|| {
+                String::from("Owner control was handed back before paste reached the desktop")
+            })?;
+        if result.is_err() {
+            self.invalidate_realtime_input_session(&session_id);
+        }
+        result
+    }
+
     pub(crate) fn focused_app(&self) -> Option<String> {
         let status = self.call("status", json!({})).ok()?;
         if let Some(app) = focused_app_from_status(&status) {
@@ -716,6 +1122,22 @@ impl DesktopProxy {
         let session_id = status["sessionId"].as_str()?;
         let windows = self
             .call("windows", json!({"action":"list","sessionId":session_id}))
+            .ok()?;
+        focused_app_from_status(&windows)
+    }
+
+    fn focused_app_timed(&self, timeout: Duration) -> Option<String> {
+        let status = self.request_timed("status", json!({}), timeout).ok()?;
+        if let Some(app) = focused_app_from_status(&status) {
+            return Some(app);
+        }
+        let session_id = status["sessionId"].as_str()?;
+        let windows = self
+            .request_timed(
+                "windows",
+                json!({"action":"list","sessionId":session_id}),
+                timeout,
+            )
             .ok()?;
         focused_app_from_status(&windows)
     }
@@ -839,6 +1261,7 @@ impl DesktopProxy {
             ensure_lock: Mutex::new(()),
             ensure_in_progress: AtomicBool::new(false),
             status_cache: Mutex::new(None),
+            realtime_input_session: Mutex::new(None),
         }
     }
 
@@ -1199,7 +1622,13 @@ impl DesktopProxy {
             let mut step_results = Vec::new();
             let mut last = Value::Null;
             let mut stopped_at = None;
+            let mut owner_interrupted = false;
             for (index, step) in steps.iter().enumerate() {
+                if self.arbiter.user_holds_control() {
+                    owner_interrupted = true;
+                    stopped_at = Some(index);
+                    break;
+                }
                 if !step.is_object() {
                     return Err(format!("steps[{index}] must be an object"));
                 }
@@ -1244,7 +1673,9 @@ impl DesktopProxy {
             });
             if let Some(index) = stopped_at {
                 batch["stoppedAtStep"] = json!(index);
-                if let Some(reason) = last.get("reason") {
+                if owner_interrupted {
+                    batch["reason"] = json!("owner took control of the desktop");
+                } else if let Some(reason) = last.get("reason") {
                     batch["reason"] = reason.clone();
                 }
             }
@@ -1296,18 +1727,50 @@ impl DesktopProxy {
             let Some(text) = forwarded["text"].as_str().filter(|text| !text.is_empty()) else {
                 return Err("paste needs non-empty text".into());
             };
-            let app_identity = forwarded["app"]
-                .as_str()
-                .map(str::to_owned)
-                .or_else(|| self.focused_app())
-                .unwrap_or_default();
-            let terminal = {
-                let compact = app_identity
-                    .chars()
-                    .filter(|character| character.is_ascii_alphanumeric())
-                    .flat_map(char::to_lowercase)
-                    .collect::<String>();
-                [
+            self.paste_text(
+                forwarded["sessionId"].as_str().unwrap_or_default(),
+                text,
+                forwarded["app"].as_str(),
+                Some(workspace),
+                true,
+                false,
+            )
+        } else {
+            self.call("input", forwarded.clone())
+        }
+    }
+
+    fn paste_text(
+        &self,
+        session_id: &str,
+        text: &str,
+        app: Option<&str>,
+        workspace: Option<&Path>,
+        verify_focus: bool,
+        owner: bool,
+    ) -> Result<Value, String> {
+        let app_identity = app
+            .map(str::to_owned)
+            .or_else(|| {
+                if owner {
+                    self.focused_app_timed(Duration::from_millis(500))
+                } else {
+                    self.focused_app()
+                }
+            })
+            .unwrap_or_default();
+        let terminal = {
+            let compact = app_identity
+                .chars()
+                .filter(|character| character.is_ascii_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect::<String>();
+            let exact_terminal = matches!(
+                compact.as_str(),
+                "foot" | "contour" | "st" | "rio" | "kgx" | "ptyxis" | "cosmicterm"
+            );
+            exact_terminal
+                || [
                     "terminal",
                     "ghostty",
                     "xterm",
@@ -1319,29 +1782,57 @@ impl DesktopProxy {
                 ]
                 .iter()
                 .any(|needle| compact.contains(needle))
+        };
+        let keys = if terminal {
+            vec!["Control", "Shift", "v"]
+        } else {
+            vec!["Control", "v"]
+        };
+        let mut chord = json!({
+            "action":"key-chord",
+            "sessionId":session_id,
+            "keys":keys,
+        });
+        if let Some(app) = app {
+            chord["app"] = json!(app);
+        }
+        if !verify_focus {
+            chord["verifyFocus"] = json!(false);
+        }
+        let write_clipboard = if owner {
+            self.call_in_workspace_timed(
+                "owner-clipboard",
+                json!({"sessionId":session_id,"text":text}),
+                None,
+                Some(OWNER_INPUT_TIMEOUT),
+            )
+        } else {
+            let workspace_storage;
+            let workspace = match workspace {
+                Some(workspace) => workspace,
+                None => {
+                    let status = self.call("status", json!({}))?;
+                    let root = status["workspaceRoot"]
+                        .as_str()
+                        .filter(|root| !root.is_empty())
+                        .ok_or_else(|| "desktop status did not include workspaceRoot".to_owned())?;
+                    workspace_storage = PathBuf::from(root);
+                    workspace_storage.as_path()
+                }
             };
-            let keys = if terminal {
-                vec!["Control", "Shift", "v"]
-            } else {
-                vec!["Control", "v"]
-            };
-            let mut chord = json!({
-                "action":"key-chord",
-                "sessionId":forwarded["sessionId"],
-                "keys":keys,
-            });
-            if let Some(app) = forwarded["app"].as_str() {
-                chord["app"] = json!(app);
-            }
             self.call_in_workspace(
                 "clipboard",
-                json!({"action":"write","sessionId":forwarded["sessionId"],"text":text}),
+                json!({"action":"write","sessionId":session_id,"text":text}),
                 Some(workspace),
             )
-            .and_then(|_| self.call("input", chord))
-        } else {
-            self.call("input", forwarded.clone())
-        }
+        };
+        write_clipboard.and_then(|_| {
+            if owner {
+                self.call_in_workspace_timed("owner-input", chord, None, Some(OWNER_INPUT_TIMEOUT))
+            } else {
+                self.call("input", chord)
+            }
+        })
     }
 
     fn call(&self, action: &str, value: Value) -> Result<Value, String> {
@@ -1442,6 +1933,116 @@ impl DesktopProxy {
             .ok_or_else(|| "desktop session is unavailable".into())
     }
 
+    /// Read Core's AT-SPI-backed focused-editable state for the realtime
+    /// keyboard. This is polled by the WebRTC session worker and is bounded
+    /// independently so accessibility trouble cannot stall media or input.
+    pub(crate) fn input_focus_for_session(&self, session_id: &str) -> Option<Value> {
+        self.request_timed(
+            "input-focus",
+            json!({"sessionId":session_id}),
+            Duration::from_millis(500),
+        )
+        .ok()
+    }
+
+    /// Reuse the realtime desktop session while Core continues to accept it.
+    /// A fresh status lookup for every pointer-move would double the Unix-socket
+    /// round trips in the lowest-latency input path and can wait behind Core's
+    /// control mutex. The expected session id is still enforced by Core on every
+    /// input, so a stale cache entry cannot inject into a replacement desktop.
+    fn realtime_session_id_timed(&self, timeout: Duration) -> Option<String> {
+        if let Some(session_id) = self
+            .realtime_input_session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+        {
+            return Some(session_id);
+        }
+        let session_id = self.current_session_id_timed(timeout)?;
+        *self
+            .realtime_input_session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(session_id.clone());
+        Some(session_id)
+    }
+
+    fn invalidate_realtime_input_session(&self, session_id: &str) {
+        let mut stored = self
+            .realtime_input_session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if stored.as_deref() == Some(session_id) {
+            stored.take();
+        }
+    }
+
+    pub(crate) fn current_session_id_timed(&self, timeout: Duration) -> Option<String> {
+        // Core answers with a busy status while another atomic input or
+        // lifecycle operation holds its control lock. Poll within the caller's
+        // bounded budget so a short in-flight action does not look like a
+        // missing desktop to realtime owner input or video recovery.
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            if let Ok(status) = self.request_timed("status", json!({}), remaining)
+                && let Some(session_id) = status["sessionId"]
+                    .as_str()
+                    .filter(|session_id| !session_id.is_empty())
+            {
+                return Some(session_id.to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(25).min(remaining));
+        }
+    }
+
+    /// Best-effort safety stop for realtime input state whose release event
+    /// could have been lost when the owner transport disconnected. The id is
+    /// the desktop session that actually received realtime input, not merely
+    /// the desktop current at cleanup time; a replacement session must not
+    /// have its in-flight keys or buttons released by the old transport.
+    pub(crate) fn release_transient_input(&self) {
+        let session_id = self
+            .realtime_input_session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        let Some(session_id) = session_id else {
+            return;
+        };
+        let mut last_error = None;
+        for attempt in 0..2 {
+            match self.request_timed(
+                "release-input",
+                json!({"sessionId":session_id}),
+                Duration::from_millis(800),
+            ) {
+                Ok(_) => {
+                    let mut stored = self
+                        .realtime_input_session
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    if stored.as_deref() == Some(session_id.as_str()) {
+                        stored.take();
+                    }
+                    return;
+                }
+                Err(error) => {
+                    last_error = Some(error);
+                    if attempt == 0 {
+                        std::thread::sleep(Duration::from_millis(150));
+                    }
+                }
+            }
+        }
+        if let Some(error) = last_error {
+            tracing::debug!(error = %error, "Realtime desktop input release failed");
+        }
+    }
+
     pub(crate) fn managed_virtual_agent_desktop(&self) -> bool {
         let status = self.api_status();
         self.manager.is_some()
@@ -1506,6 +2107,15 @@ impl DesktopProxy {
 
     pub fn request(&self, action: &str, value: Value) -> Result<Value, String> {
         self.call(action, value)
+    }
+
+    pub(crate) fn request_timed(
+        &self,
+        action: &str,
+        value: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        self.call_in_workspace_timed(action, value, None, Some(timeout))
     }
 
     pub fn release_task(&self, task: &str) {
@@ -1876,6 +2486,93 @@ mod tests {
     use super::*;
 
     #[test]
+    fn owner_input_matches_the_direct_desktop_shape() {
+        for value in [
+            json!({"action":"pointer-move","x":0.1,"y":0.9}),
+            json!({"action":"pointer-click","x":0.5,"y":0.5,"button":"left"}),
+            json!({"action":"pointer-click","x":0.5,"y":0.5,"button":"right"}),
+            json!({"action":"pointer-double-click","x":0.5,"y":0.5}),
+            json!({"action":"pointer-triple-click","x":0.5,"y":0.5,"button":"left"}),
+            json!({"action":"pointer-drag","x":0.2,"y":0.2,"toX":0.8,"toY":0.7}),
+            json!({"action":"pointer-button","button":"right","pressed":true}),
+            json!({"action":"scroll","x":0.5,"y":0.5,"deltaX":0,"deltaY":-40}),
+            json!({"action":"scroll","x":0.5,"y":0.5,"deltaY":-40}),
+            json!({"action":"key","key":"Enter","pressed":true}),
+            json!({"action":"key-tap","key":"ArrowLeft"}),
+            json!({"action":"key-tap","key":"Esc"}),
+            json!({"action":"key-chord","keys":["Control","L"]}),
+            json!({"action":"key-chord","keys":["Ctrl","A"]}),
+            json!({"action":"key-chord","keys":["Control","Shift","V"]}),
+            json!({"action":"text","text":"hello\nworld 🌍 東京"}),
+        ] {
+            assert!(validate_desktop_input(&value).is_ok(), "{value}");
+        }
+        for value in [
+            json!({"action":"pointer-click","x":2,"y":0.5,"button":"left"}),
+            json!({"action":"pointer-double-click","x":0.5,"y":0.5,"button":"middle","pressed":true}),
+            json!({"action":"pointer-drag","x":0.2,"y":0.2,"toX":1.2,"toY":0.7}),
+            json!({"action":"pointer-button","x":0.5,"button":"middle","pressed":true}),
+            json!({"action":"scroll","x":0.5,"y":0.5,"deltaX":0,"deltaY":900}),
+            json!({"action":"scroll","x":0.5,"y":0.5,"deltaY":"40"}),
+            json!({"action":"scroll","x":0.5,"y":0.5,"deltaX":null}),
+            json!({"action":"scroll","x":0.5,"y":0.5}),
+            json!({"action":"key-chord","keys":["L","A"]}),
+            json!({"action":"key-chord","keys":["Control","Control","L"]}),
+            json!({"action":"key-chord","keys":["Ctrl","Control","A"]}),
+            json!({"action":"text","text":"x".repeat(513)}),
+            json!({"action":"text","text":"secret","path":"outside"}),
+            json!({"action":"text","text":"bad\u{7}"}),
+            json!({"action":"pointer-click","x":0.5,"y":0.5,"button":"left","pressed":true}),
+        ] {
+            assert!(validate_desktop_input(&value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn owner_paste_normalizes_clipboard_newlines_and_rejects_control_bytes() {
+        assert_eq!(
+            normalize_owner_paste("first\r\nsecond\rthird\n🌍").unwrap(),
+            "first\nsecond\nthird\n🌍"
+        );
+        assert!(normalize_owner_paste("bad\u{7}").is_err());
+        assert!(normalize_owner_paste("").is_err());
+        assert!(normalize_owner_paste(&"x".repeat(4097)).is_ok());
+        assert!(normalize_owner_paste(&"x".repeat(MAX_OWNER_PASTE_BYTES + 1)).is_err());
+    }
+
+    #[test]
+    fn host_adds_the_current_session_to_owner_input() {
+        let input = json!({"action":"key-tap","key":"Enter"});
+        assert_eq!(
+            desktop_input_for_session(input.clone(), "session-7"),
+            json!({"action":"key-tap","key":"Enter","sessionId":"session-7"})
+        );
+        assert_eq!(
+            desktop_input_for_realtime_session(input, "session-7"),
+            json!({"action":"key-tap","key":"Enter","sessionId":"session-7","verifyFocus":false})
+        );
+    }
+
+    #[test]
+    fn only_pre_injection_owner_input_errors_are_retryable() {
+        for error in [
+            "The managed desktop session changed; call desktop_status and observe again",
+            "No managed desktop session is running",
+            "Desktop state unavailable",
+            "Desktop agent unavailable: connection refused",
+        ] {
+            assert!(owner_input_error_is_before_injection(error), "{error}");
+        }
+        for error in [
+            "Resource temporarily unavailable",
+            "Could not open the managed display",
+            "Desktop input lease is read-only; observation remains available",
+        ] {
+            assert!(!owner_input_error_is_before_injection(error), "{error}");
+        }
+    }
+
+    #[test]
     fn arbiter_queues_releases_and_transfers_user_control() {
         let arbiter = DesktopArbiter::default();
         assert!(arbiter.request("lead", "turn-1"));
@@ -1888,6 +2585,32 @@ mod tests {
         arbiter.give_back();
         assert!(!arbiter.user_holds_control());
         assert_eq!(arbiter.owner(), Some(("lead".into(), "turn-3".into())));
+    }
+
+    #[test]
+    fn realtime_control_is_released_only_by_its_owning_session() {
+        let arbiter = DesktopArbiter::default();
+        arbiter.take_control_for("rtc-old");
+        assert!(!arbiter.give_back_for("rtc-new"));
+        assert!(arbiter.user_holds_control());
+        assert!(arbiter.give_back_for("rtc-old"));
+        assert!(!arbiter.user_holds_control());
+    }
+
+    #[test]
+    fn in_flight_owner_input_finishes_before_the_agent_resumes() {
+        let arbiter = DesktopArbiter::default();
+        arbiter.take_control_for("rtc-current");
+        let completed = arbiter.while_user_holds_control(|| {
+            assert!(arbiter.give_back_for("rtc-current"));
+            assert!(!arbiter.request("marble", "queued-task"));
+            "input-complete"
+        });
+        assert_eq!(completed, Some("input-complete"));
+        assert_eq!(
+            arbiter.owner(),
+            Some(("marble".to_owned(), "queued-task".to_owned()))
+        );
     }
 
     #[test]
@@ -1911,19 +2634,18 @@ mod tests {
         assert_eq!(snapshot.3, Some(("engineer".into(), "sign_in".into())));
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn desktop_stream_fans_one_frame_out_to_two_simultaneous_viewers() {
         use std::io::{BufRead, BufReader, Write};
         use std::os::unix::net::UnixListener;
         use std::sync::Barrier;
 
-        let root = std::env::temp_dir().join(format!(
-            "marble-desktop-stream-{}",
-            crate::next_request_id()
-        ));
+        // Unix socket paths are short on some Unixes (notably macOS), so this
+        // test keeps both the temporary directory and socket filename compact.
+        let root = std::env::temp_dir().join(format!("mds-{}", crate::next_request_id()));
         std::fs::create_dir_all(&root).unwrap();
-        let socket = root.join("desktop-agent.sock");
+        let socket = root.join("s");
         let listener = UnixListener::bind(&socket).unwrap();
         let server = std::thread::spawn(move || {
             for _ in 0..2 {
@@ -1976,6 +2698,162 @@ mod tests {
             proxy.release_stream();
         }
         server.join().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn owner_input_reaches_the_desktop_outside_model_metadata() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let root =
+            std::env::temp_dir().join(format!("marble-owner-input-{}", crate::next_request_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let socket = root.join("desktop-agent.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let status = format!(
+                "{{\"agentProtocol\":2,\"agentPid\":{},\"sessionId\":\"owner-session\"}}\n",
+                std::process::id()
+            );
+            let mut status_requests = 0usize;
+            let mut inputs = Vec::new();
+            while inputs.len() < 2 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                match request["action"].as_str().unwrap_or_default() {
+                    "status" => {
+                        status_requests += 1;
+                        stream
+                            .try_clone()
+                            .unwrap()
+                            .write_all(status.as_bytes())
+                            .unwrap();
+                    }
+                    "owner-input" => {
+                        stream
+                            .try_clone()
+                            .unwrap()
+                            .write_all(b"{\"sent\":true}\n")
+                            .unwrap();
+                        inputs.push(request);
+                    }
+                    other => panic!("unexpected owner-input desktop action {other}"),
+                }
+            }
+            (status_requests, inputs)
+        });
+        let proxy =
+            DesktopProxy::new(socket).with_manager(std::env::current_exe().unwrap(), root.clone());
+        for _ in 0..2 {
+            let result = proxy
+                .owner_input(
+                    json!({"action":"pointer-double-click","x":0.25,"y":0.75,"button":"left"}),
+                    "webrtc-test-session",
+                )
+                .unwrap();
+            assert_eq!(result["sent"], true);
+        }
+        assert!(proxy.arbiter.user_holds_control());
+        let (status_requests, inputs) = server.join().unwrap();
+        assert_eq!(
+            status_requests, 1,
+            "the realtime session id must be reused instead of adding a status round trip per input"
+        );
+        assert_eq!(inputs.len(), 2);
+        let request = &inputs[0];
+        assert_eq!(request["action"], "owner-input");
+        assert_eq!(request["value"]["sessionId"], "owner-session");
+        assert_eq!(request["value"]["action"], "pointer-double-click");
+        assert_eq!(request["value"]["verifyFocus"], false);
+        assert!(request["value"].get("app").is_none());
+        assert!(request["value"].get("task").is_none());
+        assert!(request["value"].get("marble").is_none());
+        assert_eq!(inputs[1], inputs[0]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn owner_input_retries_once_after_a_pre_injection_session_replacement() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let root =
+            std::env::temp_dir().join(format!("marble-owner-retry-{}", crate::next_request_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let socket = root.join("s");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut status_requests = 0usize;
+            let mut inputs = Vec::new();
+            while inputs.len() < 2 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                match request["action"].as_str().unwrap_or_default() {
+                    "status" => {
+                        status_requests += 1;
+                        let session = if status_requests == 1 {
+                            "session-old"
+                        } else {
+                            "session-new"
+                        };
+                        let status = format!(
+                            "{{\"agentProtocol\":2,\"agentPid\":{},\"sessionId\":\"{session}\"}}\n",
+                            std::process::id()
+                        );
+                        stream
+                            .try_clone()
+                            .unwrap()
+                            .write_all(status.as_bytes())
+                            .unwrap();
+                    }
+                    "owner-input" => {
+                        if inputs.is_empty() {
+                            stream
+                                .try_clone()
+                                .unwrap()
+                                .write_all(b"{\"error\":\"The managed desktop session changed; call desktop_status and observe again\"}\n")
+                                .unwrap();
+                        } else {
+                            stream
+                                .try_clone()
+                                .unwrap()
+                                .write_all(b"{\"sent\":true}\n")
+                                .unwrap();
+                        }
+                        inputs.push(request);
+                    }
+                    other => panic!("unexpected owner-input retry action {other}"),
+                }
+            }
+            (status_requests, inputs)
+        });
+        let proxy =
+            DesktopProxy::new(socket).with_manager(std::env::current_exe().unwrap(), root.clone());
+        let result = proxy
+            .owner_input(
+                json!({"action":"key-tap","key":"Enter"}),
+                "webrtc-test-session",
+            )
+            .unwrap();
+        assert_eq!(result["sent"], true);
+        let (status_requests, inputs) = server.join().unwrap();
+        assert_eq!(status_requests, 2);
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(inputs[0]["value"]["sessionId"], "session-old");
+        assert_eq!(inputs[1]["value"]["sessionId"], "session-new");
+        assert_eq!(inputs[0]["value"]["key"], "Enter");
+        assert_eq!(inputs[1]["value"]["key"], "Enter");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2541,9 +3419,10 @@ mod tests {
             normalize_input_action(&mut step).unwrap();
             assert_eq!(step["action"], expected);
         }
-        let mut chord = json!({"keys":["Control","t"]});
+        let mut chord = json!({"keys":["Control","t"],"verifyFocus":false});
         normalize_input_action(&mut chord).unwrap();
         assert_eq!(chord["action"], "key-chord");
+        assert!(chord.get("verifyFocus").is_none());
     }
 
     #[cfg(target_os = "linux")]

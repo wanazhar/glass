@@ -688,19 +688,19 @@ schedule instead of starting late work. `POST /api/routines/{id}/catch-up` with
 A skill is a saved bundle of instructions plus the files it needs (scripts,
 templates, data), owned by one Marble and versioned in place. The model saves
 skills with `glass.skill.save` and runs a skill's entry point with
-`glass.skill.run`, which executes with the same machine access as any shell
-tool: in the default posture the entrypoint runs directly as the host user
-with the real HOME and environment — so `gh` and the other CLIs work inside
-skills exactly as in the owner's terminal — and in the confined posture it
-runs inside the strict sandbox with only the operator-allowed CLIs reachable.
-Both surfaces browse and edit skills over the knowledge routes: saving
+`glass.skill.run`, which always executes in a fresh strict Core sandbox.
+Saved skills are reusable agent-authored code, so they never inherit Marble's
+ambient host authority or reach Marble's credential stores, even when ordinary
+chat engines are unconfined. Only operator-allowed CLIs the skill declares
+keep their own conventional credential files and variables. Both surfaces
+browse and edit skills over the knowledge routes: saving
 validates every file before anything is written, so a rejected save leaves the
 existing skill byte for byte intact; deleting keeps the files for a restore
 window, and restoring brings the files back with it. Because a skill run
-executes code, running or saving one answers to the posture and approval
-policy like any other write — and one approval can cover repeated runs of the
-same skill: the grant is scoped to the skill's id, so a routine that runs the
-skill every hour does not ask again.
+executes code, running or saving one answers to the owner's approval policy
+like any other write — and one approval can cover repeated runs of the same
+skill: the grant is scoped to the skill's id, so a routine that runs the skill
+every hour does not ask again.
 
 ## Connectors and credentials
 
@@ -1164,9 +1164,11 @@ records the allowance in the control document. An allowed CLI keeps exactly
 its own credential — its config directories (`~/.config/<name>` and
 `~/.<name>`) stay readable and its token variables survive the scrub — while
 every other secret stays scrubbed and every unrelated directory stays jailed.
-Names are lowercase tool names, at most 16 entries. The cli-tools allowance
-only means anything with confinement on; unconfined shells already share the
-machine. Which CLIs actually work confined follows from their layouts: `gh`
+Names are lowercase tool names, at most 16 entries. For chat shells the
+cli-tools allowance only means anything with confinement on; unconfined
+shells already share the machine. Saved skills always run in the strict
+sandbox, so their declared CLIs need this allowance in every posture. Which
+CLIs actually work confined follows from their layouts: `gh`
 and `claude` keep everything under `~/.config` and work; `codex` authenticates
 from `~/.codex/auth.json`, which the pin covers, but writes session state back
 into the same read-only directory, so it cannot open or resume sessions

@@ -869,12 +869,12 @@ impl PrismPool {
         let Some(store) = self.store.as_deref() else {
             return ToolOutcome::error("skill file storage is unavailable");
         };
-        let (allowance, confined) = {
+        let allowance = {
             let state = self.lock_state();
-            (state.control.cli_tools.clone(), state.control.confinement)
+            state.control.cli_tools.clone()
         };
         let cli = crate::skills::effective_skill_cli(&allowance, &skill.cli);
-        crate::skills::run_skill(store, &skill, root, input, &cli, confined)
+        crate::skills::run_skill(store, &skill, root, input, &cli)
     }
 
     fn save_tip(&self, marble: &PrismMarble, arguments: &Value) -> ToolOutcome {

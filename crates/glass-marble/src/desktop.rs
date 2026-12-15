@@ -880,6 +880,12 @@ impl DesktopProxy {
             while Instant::now() < deadline {
                 match self.call("status", json!({})) {
                     Ok(status) => {
+                        if !self.agent_is_current(&status, &manager) {
+                            return Err(
+                                "The managed desktop agent is incompatible with realtime desktop control"
+                                    .into(),
+                            );
+                        }
                         if let Some(session_id) = ready_session(&status) {
                             return Ok(session_id);
                         }
@@ -888,11 +894,7 @@ impl DesktopProxy {
                                 "start_selected",
                                 json!({"environment":"gnome","lifecycle":"reusable"}),
                             ) {
-                                Ok(started) => {
-                                    if let Some(session_id) = ready_session(&started) {
-                                        return Ok(session_id);
-                                    }
-                                }
+                                Ok(_) => {}
                                 Err(error) => {
                                     let still_starting = error.contains("already running")
                                         || error.contains("still starting")
@@ -1013,7 +1015,10 @@ impl DesktopProxy {
                     desktop_agent_log_tail(&log_path)
                 ));
             }
-            if self.call("status", json!({})).is_ok() {
+            if self
+                .call("status", json!({}))
+                .is_ok_and(|status| self.agent_is_current(&status, manager))
+            {
                 std::thread::spawn(move || {
                     let _ = child.wait();
                 });
@@ -2571,6 +2576,55 @@ mod tests {
         assert!(!desktop_agent_protocol_is_current(
             &json!({"sessionId":"session-current"})
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn startup_rejects_a_ready_session_from_an_incompatible_agent() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let root =
+            std::env::temp_dir().join(format!("marble-agent-version-{}", crate::next_request_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let socket = root.join("desktop-agent.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            for request_index in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let response = if request_index == 0 {
+                    format!(
+                        "{{\"agentProtocol\":3,\"agentPid\":{}}}\n",
+                        std::process::id()
+                    )
+                } else {
+                    format!(
+                        "{{\"agentProtocol\":2,\"agentPid\":{},\"sessionId\":\"old-session\"}}\n",
+                        std::process::id()
+                    )
+                };
+                stream
+                    .try_clone()
+                    .unwrap()
+                    .write_all(response.as_bytes())
+                    .unwrap();
+            }
+        });
+        let proxy = DesktopProxy::new(socket).with_manager(
+            PathBuf::from("/tmp/glass-agent-version-core"),
+            root.join("workspace"),
+        );
+
+        let error = proxy
+            .ensure_ready()
+            .expect_err("protocol 2 must not be adopted");
+        assert!(error.contains("incompatible"), "{error}");
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

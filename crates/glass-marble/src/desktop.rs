@@ -41,8 +41,10 @@ const MAX_DESKTOP_STREAM_VIEWERS: usize = 4;
 const DESKTOP_STREAM_FRAME_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_OWNER_PASTE_BYTES: usize = 64 * 1024;
 const OWNER_INPUT_TIMEOUT: Duration = Duration::from_secs(4);
+#[cfg(any(target_os = "linux", test))]
 const MINIMUM_DESKTOP_AGENT_PROTOCOL: u64 = 3;
 
+#[cfg(any(target_os = "linux", test))]
 fn desktop_agent_protocol_is_current(status: &Value) -> bool {
     status["agentProtocol"].as_u64().unwrap_or(0) >= MINIMUM_DESKTOP_AGENT_PROTOCOL
 }

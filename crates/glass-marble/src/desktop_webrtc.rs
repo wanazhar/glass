@@ -640,7 +640,7 @@ impl PreparedSession {
         let stop = self.stop.clone();
         let shared = self.shared.clone();
         let join = std::thread::Builder::new()
-            .name(format!("desktop-webrtc-{id}"))
+            .name("desktop-webrtc".into())
             .spawn(move || run_session(self))
             .map_err(|error| {
                 WebRtcFailure::internal(format!(
@@ -861,7 +861,6 @@ fn run_session(prepared: PreparedSession) {
     }
     if readers.len() < sockets.len() {
         debug!(
-            session = %id,
             readers = readers.len(),
             sockets = sockets.len(),
             "Some WebRTC UDP readers did not start"
@@ -896,7 +895,6 @@ fn run_session(prepared: PreparedSession) {
         };
         if last_network_input.elapsed() > network_timeout {
             debug!(
-                session = %id,
                 connected = shared.transport_connected_once(),
                 "WebRTC network input timed out"
             );
@@ -1161,7 +1159,7 @@ fn run_session(prepared: PreparedSession) {
         OWNER_CONTROL_DISCONNECT_GRACE
     };
     release_owner_control_after_delay(&desktop, &id, control_release_delay);
-    debug!(session = %id, "Desktop WebRTC session closed");
+    debug!("Desktop WebRTC session closed");
 }
 
 fn abort_session_start(
@@ -1171,7 +1169,7 @@ fn abort_session_start(
     stop: &AtomicBool,
     error: String,
 ) {
-    debug!(session = %session_id, error = %error, "WebRTC session worker startup failed");
+    debug!(error = %error, "WebRTC session worker startup failed");
     stop.store(true, Ordering::Release);
     desktop.release_transient_input();
     shared.set_phase(PHASE_CLOSED);
@@ -1536,6 +1534,7 @@ fn spawn_input_worker(
     let join = std::thread::Builder::new()
         .name("desktop-webrtc-input".into())
         .spawn(move || {
+            let mut held_pointer_buttons = 0u8;
             while !stop.load(Ordering::Acquire) {
                 let Ok(mut work) = receiver.recv() else {
                     break;
@@ -1544,30 +1543,52 @@ fn spawn_input_worker(
                     if stop.load(Ordering::Acquire) {
                         return;
                     }
-                    if matches!(work, OwnerInputWork::Input(ref input) if input["action"] == "pointer-move") {
+                    if pointer_move_can_coalesce(&work, held_pointer_buttons) {
                         match receiver.try_recv() {
-                            Ok(next)
-                                if matches!(&next, OwnerInputWork::Input(input) if input["action"] == "pointer-move") =>
-                            {
+                            Ok(next) if pointer_move_can_coalesce(&next, held_pointer_buttons) => {
                                 work = next;
                                 continue;
                             }
                             Ok(next) => {
-                                execute_owner_input(&desktop, work, &control_owner, &error_sender);
+                                execute_tracked_owner_input(
+                                    &desktop,
+                                    work,
+                                    &control_owner,
+                                    &error_sender,
+                                    &mut held_pointer_buttons,
+                                );
                                 work = next;
                                 continue;
                             }
                             Err(mpsc::TryRecvError::Empty) => {
-                                execute_owner_input(&desktop, work, &control_owner, &error_sender);
+                                execute_tracked_owner_input(
+                                    &desktop,
+                                    work,
+                                    &control_owner,
+                                    &error_sender,
+                                    &mut held_pointer_buttons,
+                                );
                                 break;
                             }
                             Err(mpsc::TryRecvError::Disconnected) => {
-                                execute_owner_input(&desktop, work, &control_owner, &error_sender);
+                                execute_tracked_owner_input(
+                                    &desktop,
+                                    work,
+                                    &control_owner,
+                                    &error_sender,
+                                    &mut held_pointer_buttons,
+                                );
                                 return;
                             }
                         }
                     }
-                    execute_owner_input(&desktop, work, &control_owner, &error_sender);
+                    execute_tracked_owner_input(
+                        &desktop,
+                        work,
+                        &control_owner,
+                        &error_sender,
+                        &mut held_pointer_buttons,
+                    );
                     break;
                 }
             }
@@ -1576,12 +1597,56 @@ fn spawn_input_worker(
     Ok((sender, join))
 }
 
+fn pointer_move_can_coalesce(work: &OwnerInputWork, held_pointer_buttons: u8) -> bool {
+    held_pointer_buttons == 0
+        && matches!(work, OwnerInputWork::Input(input) if input["action"] == "pointer-move")
+}
+
+fn pointer_button_transition(work: &OwnerInputWork) -> Option<(u8, bool)> {
+    let OwnerInputWork::Input(input) = work else {
+        return None;
+    };
+    if input["action"] != "pointer-button" {
+        return None;
+    }
+    let bit = match input["button"].as_str() {
+        Some("left") => 1,
+        Some("middle") => 2,
+        Some("right") => 4,
+        _ => return None,
+    };
+    input["pressed"].as_bool().map(|pressed| (bit, pressed))
+}
+
+fn execute_tracked_owner_input(
+    desktop: &DesktopProxy,
+    work: OwnerInputWork,
+    control_owner: &str,
+    error_sender: &mpsc::SyncSender<SessionWork>,
+    held_pointer_buttons: &mut u8,
+) {
+    let transition = pointer_button_transition(&work);
+    if execute_owner_input(desktop, work, control_owner, error_sender)
+        && let Some(transition) = transition
+    {
+        apply_pointer_button_transition(held_pointer_buttons, transition);
+    }
+}
+
+fn apply_pointer_button_transition(held: &mut u8, (bit, pressed): (u8, bool)) {
+    if pressed {
+        *held |= bit;
+    } else {
+        *held &= !bit;
+    }
+}
+
 fn execute_owner_input(
     desktop: &DesktopProxy,
     work: OwnerInputWork,
     control_owner: &str,
     error_sender: &mpsc::SyncSender<SessionWork>,
-) {
+) -> bool {
     let result = match work {
         OwnerInputWork::Input(input) => desktop.owner_input(input, control_owner).map(drop),
         OwnerInputWork::Paste(text) => desktop.owner_paste(&text, control_owner).map(drop),
@@ -1602,7 +1667,9 @@ fn execute_owner_input(
     if let Err(error) = result {
         debug!(error_len = error.len(), "WebRTC owner input failed");
         let _ = error_sender.try_send(SessionWork::InputError(bounded_input_error(&error)));
+        return false;
     }
+    true
 }
 
 fn bounded_input_error(error: &str) -> String {
@@ -2021,12 +2088,12 @@ mod tests {
             "/tmp/glass-webrtc-input-error-test.sock",
         ));
         let (sender, receiver) = mpsc::sync_channel(1);
-        execute_owner_input(
+        assert!(!execute_owner_input(
             &desktop,
             OwnerInputWork::Input(json!({"action":"text","text":"bad\u{7}"})),
             "webrtc-test-session",
             &sender,
-        );
+        ));
         let work = receiver
             .recv_timeout(Duration::from_secs(1))
             .expect("input error work");
@@ -2035,6 +2102,32 @@ mod tests {
             SessionWork::InputError(ref error)
                 if error.len() <= 240 && error.contains("control characters")
         ));
+    }
+
+    #[test]
+    fn pointer_moves_do_not_coalesce_while_a_button_is_held() {
+        let movement = OwnerInputWork::Input(json!({"action":"pointer-move","x":0.5,"y":0.5}));
+        assert!(pointer_move_can_coalesce(&movement, 0));
+        assert!(!pointer_move_can_coalesce(&movement, 1));
+        let press = OwnerInputWork::Input(
+            json!({"action":"pointer-button","button":"left","pressed":true}),
+        );
+        let release = OwnerInputWork::Input(
+            json!({"action":"pointer-button","button":"left","pressed":false}),
+        );
+        let right_release = OwnerInputWork::Input(
+            json!({"action":"pointer-button","button":"right","pressed":false}),
+        );
+        assert_eq!(pointer_button_transition(&press), Some((1, true)));
+        assert_eq!(pointer_button_transition(&release), Some((1, false)));
+        assert_eq!(pointer_button_transition(&right_release), Some((4, false)));
+        assert_eq!(pointer_button_transition(&movement), None);
+        let mut held = 0;
+        apply_pointer_button_transition(&mut held, (1, true));
+        apply_pointer_button_transition(&mut held, (4, true));
+        apply_pointer_button_transition(&mut held, (1, false));
+        assert_eq!(held, 4);
+        assert!(!pointer_move_can_coalesce(&movement, held));
     }
 
     #[test]

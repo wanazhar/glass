@@ -236,7 +236,7 @@ impl Desktop {
         let focus = self.input_focus.clone();
         let watcher_state = self.input_focus_watcher.clone();
         let spawn = std::thread::Builder::new()
-            .name(format!("desktop-input-focus-{session_id}"))
+            .name("desktop-input-focus".into())
             .spawn(move || {
                 if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                     .enable_io()

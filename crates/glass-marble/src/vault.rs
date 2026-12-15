@@ -2,11 +2,16 @@
 //!
 //! The vault is host-only storage: keys and sealed records live under Marble's
 //! data directory with owner-only permissions, outside every conversation
-//! workspace and outside Core's sandbox read allowlist. MCP bridges never see
-//! vault keys; they present a scoped, expiring ticket to the broker and receive
-//! exactly the credential bytes their connector configuration was authorized
-//! to use. Tickets and secret values are never written to the transcript,
-//! tool output, or logs.
+//! workspace. MCP bridges never see vault keys; they present a scoped,
+//! expiring ticket to the broker and receive exactly the credential bytes
+//! their connector configuration was authorized to use. Tickets and secret
+//! values are never written to the transcript, tool output, or logs. In the
+//! confined posture Core's sandbox read allowlist keeps them out of reach of
+//! a hijacked shell; in the default shared-host posture the same guarantee
+//! comes from the action-level command gate, which refuses reads of this
+//! directory, and from exact-value redaction: every key, credential and
+//! ticket the vault handles is registered with glass-redaction on use, so
+//! even output that captures bytes cannot carry them into any surface.
 
 use base64::Engine;
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey};
@@ -44,6 +49,24 @@ fn random_token() -> Result<String, String> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect())
+}
+
+/// Register secret bytes with the process-wide exact redaction in every form
+/// a shell could print them: the raw bytes as lossy text (a plain `cat`), the
+/// hex encoding (`xxd`, `od`), and base64 (`base64`). Redaction is a backstop
+/// behind the command gate — a value that never prints plainly still never
+/// reaches a log or transcript in any of those shapes.
+fn register_secret_material(bytes: &[u8]) {
+    glass_redaction::register_exact_secret(&String::from_utf8_lossy(bytes));
+    glass_redaction::register_exact_secret(
+        &bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>(),
+    );
+    glass_redaction::register_exact_secret(
+        &base64::engine::general_purpose::STANDARD.encode(bytes),
+    );
 }
 
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -123,6 +146,7 @@ impl Vault {
         };
         let key = UnboundKey::new(&ring::aead::AES_256_GCM, &key_bytes)
             .map_err(|_| "the credential vault key is invalid".to_string())?;
+        register_secret_material(&key_bytes);
         Ok(Self {
             root: root.to_path_buf(),
             key: LessSafeKey::new(key),
@@ -145,6 +169,7 @@ impl Vault {
         if secret.is_empty() || secret.len() > 64 * 1024 {
             return Err("a credential is nonempty and at most 64 KiB".into());
         }
+        register_secret_material(secret);
         let nonce = random_bytes(12)?;
         let mut sealed = secret.to_vec();
         self.key
@@ -191,6 +216,7 @@ impl Vault {
                 &mut ciphertext,
             )
             .map_err(|_| "credential authentication failed".to_string())?;
+        register_secret_material(opened);
         Ok(opened.to_vec())
     }
 
@@ -290,6 +316,7 @@ impl VaultBroker {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         tickets.retain(|_, ticket| ticket.expires_at == 0 || ticket.expires_at > now_millis());
+        glass_redaction::register_exact_secret(&token);
         tickets.insert(
             token.clone(),
             Ticket {

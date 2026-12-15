@@ -258,6 +258,11 @@ impl EventBus {
         kind: &str,
         data: Value,
     ) -> TurnEvent {
+        // The bus is the fan-out point for the live stream, the replay buffer
+        // and every REST read of events, so redaction happens here exactly
+        // once: exact-registered secrets and credential shapes never enter
+        // any of those surfaces regardless of which producer published them.
+        let data = glass_redaction::redact_value(&data);
         state.sequence += 1;
         let event = TurnEvent {
             sequence: state.sequence,

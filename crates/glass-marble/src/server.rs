@@ -3890,6 +3890,12 @@ impl MarbleServer {
                 ),
             );
         }
+        // The state document is a surface like any other: whatever write-time
+        // scrubbing missed — an old document, a value a connector description
+        // smuggled in — cannot cross here. String values are scrubbed deep in
+        // the document; structure and keys stay byte-exact so clients keep
+        // the registrations and settings they legitimately read.
+        let value = glass_redaction::redact_strings(&value);
         Response::json(200, value)
             .with_header("ETag", etag)
             .with_header("Cache-Control", "no-cache")
@@ -9915,6 +9921,104 @@ mod tests {
             event.data["rememberable"]
         );
         drop(receiver);
+    }
+
+    /// Item-2(iv): with the default posture, a chat command that prints the
+    /// owner token, the vault key, a vault credential and credential-shaped
+    /// environment values produces none of those values in the event stream,
+    /// the transcript, /api/state, push copy, or the host diagnostics log.
+    #[test]
+    fn secret_values_never_reach_events_transcript_state_push_or_logs() {
+        let suffix = format!("{}", std::process::id());
+        let token = format!("surface-owner-token-{suffix}");
+        let vault_key = format!("surface-vault-key-{suffix}");
+        let credential = format!("surface-vault-credential-{suffix}");
+        let aws = format!("AKIASURFACE{suffix}EXAMPLE");
+        let db_password = format!("surface-db-password-{suffix}");
+        glass_redaction::register_exact_secrets([
+            token.as_str(),
+            vault_key.as_str(),
+            credential.as_str(),
+            aws.as_str(),
+            db_password.as_str(),
+        ]);
+        let secrets = [&token, &vault_key, &credential, &aws, &db_password];
+        let leaked = format!(
+            "cat output: {token} then {vault_key} then {credential} AWS_ACCESS_KEY_ID={aws} DATABASE_URL=postgres://user:{db_password}@db.example/app"
+        );
+        let assert_clean = |surface: &str, text: &str| {
+            for secret in secrets {
+                assert!(
+                    !text.contains(secret.as_str()),
+                    "{surface} carries a secret value: {secret}"
+                );
+            }
+        };
+
+        let server = test_server(None);
+
+        // 1. The event bus — live stream, replay buffer and REST reads all
+        //    draw from here.
+        let event = server.events.publish(
+            "chat-redaction",
+            "task-redaction",
+            "tool_end",
+            json!({"tool":"bash","callId":"call-redaction","text":leaked}),
+        );
+        assert_clean("event", &serde_json::to_string(&event.data).unwrap());
+        for replayed in server.events.since(0) {
+            assert_clean(
+                "replayed event",
+                &serde_json::to_string(&replayed.data).unwrap(),
+            );
+        }
+
+        // 2. The transcript — a row carrying the same text is scrubbed at
+        //    write.
+        {
+            let mut state = server.lock_state();
+            state.push_transcript(crate::state::TranscriptEntry {
+                conversation_id: "chat-redaction".into(),
+                task_id: "task-redaction".into(),
+                kind: "assistant".into(),
+                text: leaked.clone(),
+                ..Default::default()
+            });
+            let entry = state
+                .transcript
+                .iter()
+                .find(|entry| entry.task_id == "task-redaction")
+                .expect("the transcript row exists");
+            assert_clean("transcript", &entry.text);
+        }
+
+        // 3. /api/state — the encoded document carries none of them either.
+        let (status, body) = server.handle("GET", "/api/state", "");
+        assert_eq!(status, 200);
+        assert_clean("/api/state", &body);
+
+        // 4. Push copy — constructed straight from the leaked text.
+        let notification = crate::notify::Notification::new(
+            "settled",
+            leaked.clone(),
+            leaked.clone(),
+            "chat-redaction",
+            "task-redaction",
+        );
+        assert_clean("push title", &notification.title);
+        assert_clean("push body", &notification.body);
+
+        // 5. The host diagnostics log — write an event whose fields carry the
+        //    secrets, then read the file back.
+        let dir = std::env::temp_dir().join(format!("marble-redaction-diagnostics-{suffix}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::diagnostics::configure(&dir);
+        crate::diagnostics::log("test_leak", json!({"output": leaked}));
+        let written = std::fs::read_to_string(dir.join("diagnostics").join("host.jsonl"))
+            .expect("the host diagnostic row exists");
+        assert_clean("host diagnostics", &written);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

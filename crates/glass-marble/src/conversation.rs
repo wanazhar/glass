@@ -48,19 +48,29 @@ fn redact_tool_event(event: &mut RuntimeEvent) {
         .as_str()
         .or_else(|| event.data["name"].as_str())
         .unwrap_or_default();
-    let redaction = if tool.starts_with("glass.browser.") {
-        "Browser result omitted from the event stream."
+    let omission = if tool.starts_with("glass.browser.") {
+        Some("Browser result omitted from the event stream.")
     } else if crate::desktop::DESKTOP_TOOLS.contains(&tool) {
-        "Desktop contents omitted from the event stream."
+        Some("Desktop contents omitted from the event stream.")
     } else {
-        return;
+        None
     };
     if let Some(object) = event.data.as_object_mut() {
-        if object.contains_key("text") {
-            object.insert("text".into(), value!(redaction));
+        if let Some(omission) = omission {
+            if object.contains_key("text") {
+                object.insert("text".into(), value!(omission));
+            }
+            object.remove("content");
+            object.remove("result");
+        } else {
+            // Every other tool — bash included, in either posture — keeps its
+            // output visible but never its secrets: exact-registered values
+            // and credential shapes are scrubbed before the event reaches the
+            // stream, the transcript, the state document, or a push.
+            for value in object.values_mut() {
+                *value = glass_redaction::redact_value(value);
+            }
         }
-        object.remove("content");
-        object.remove("result");
     }
 }
 
@@ -263,14 +273,16 @@ impl ToolRows {
                 (
                     Instant::now(),
                     crate::state::ToolDetails {
-                        command,
+                        command: glass_redaction::redact_text(&command),
                         ..Default::default()
                     },
                 )
             });
         } else if let Some((start, detail)) = self.details.get_mut(id) {
             detail.elapsed_ms = Some(start.elapsed().as_millis() as u64);
-            detail.output = display_output(data["text"].as_str().unwrap_or_default());
+            detail.output = display_output(&glass_redaction::redact_text(
+                data["text"].as_str().unwrap_or_default(),
+            ));
         }
         let existing = self.rows.iter().position(|row| row.0 == id);
         let status = if event.kind == "tool_start" {
@@ -4869,6 +4881,9 @@ fn tool_progress_data(tool: &str, data: &Value) -> Option<Value> {
     }
     let call_id = data["callId"].as_str()?;
     let delta = data["text"].as_str().or_else(|| data["delta"].as_str())?;
+    // Streaming output is no exception: a secret printed piecewise reassembles
+    // in the event stream exactly as it does in the final result.
+    let delta = glass_redaction::redact_text(delta);
     (!delta.is_empty()).then(|| value!({"callId": call_id, "delta": delta}))
 }
 

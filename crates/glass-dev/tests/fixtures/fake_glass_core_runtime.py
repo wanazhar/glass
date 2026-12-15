@@ -385,6 +385,64 @@ def run_turn(identifier, params: dict) -> None:
         event("settled", {"reason": "completed"}, turn)
         reply(identifier, {"sessionId": SESSION_ID, "settled": True})
         return
+    if MODE in ("approval-input", "approval-input-expiring"):
+        request_id = "human-approval-fixture"
+        operation = {
+            "command": "git push origin fixture-branch",
+            "cwd": ".",
+            "permission": "use_default",
+        }
+        review = (
+            "**Paused" + "\n\n"
+            + "This command writes outside the checkout." + "\n\n"
+            + "## Exact bash operation" + "\n```json\n"
+            + json.dumps(operation, indent=2)
+            + "\n```" + "\n\nAllowing runs this one operation; denial grants nothing."
+        )
+        send({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": "human/input/request",
+            "params": {
+                "sessionId": SESSION_ID,
+                "turnId": turn,
+                "kind": "approval",
+                "tool": "bash",
+                "operation": operation,
+                "reason": "This command writes outside the checkout.",
+                "category": "send_as_user",
+                "review": review,
+                "expiresAtMs": int(time.time() * 1000) + (100 if MODE == "approval-input-expiring" else 60_000),
+            },
+        })
+        line = sys.stdin.readline()
+        if not line:
+            raise SystemExit(0)
+        answer = json.loads(line)
+        if answer.get("id") != request_id or "method" in answer:
+            raise ValueError("approval response did not match its live request")
+        result = answer.get("result", {})
+        status = result.get("status")
+        if status not in ("answered", "cancelled"):
+            raise ValueError("approval response did not answer or cancel the request")
+        if status == "answered" and not isinstance(result.get("allow"), bool):
+            raise ValueError("approval answer must carry a boolean allow decision")
+        if STORAGE_DIR is not None:
+            with open(
+                os.path.join(STORAGE_DIR, "fixture-approval-results.jsonl"),
+                "a",
+                encoding="utf-8",
+            ) as log:
+                log.write(json.dumps({
+                    "requestId": request_id,
+                    "status": status,
+                    "allow": result.get("allow"),
+                    "turnId": turn,
+                }, separators=(",", ":")) + "\n")
+        event("text", {"text": "approval request completed"}, turn)
+        event("settled", {"reason": "completed"}, turn)
+        reply(identifier, {"sessionId": SESSION_ID, "settled": True})
+        return
     if MODE == "browser-flow":
         run_browser_flow(identifier, params, turn)
         return
@@ -583,7 +641,7 @@ def main() -> None:
                 os.makedirs(STORAGE_DIR, exist_ok=True)
                 with open(os.path.join(STORAGE_DIR, "fixture-runtime-pid"), "w", encoding="utf-8") as marker:
                     marker.write(str(os.getpid()))
-                if mode.startswith("secret-input") or mode == "missing-masked-secret-input":
+                if mode.startswith("secret-input") or mode.startswith("approval-input") or mode in ("missing-masked-secret-input", "missing-action-approval"):
                     with open(
                         os.path.join(STORAGE_DIR, "fixture-secret-capabilities.json"),
                         "w",
@@ -592,6 +650,7 @@ def main() -> None:
                         record.write(json.dumps({
                             "requiredCapabilities": params.get("requiredCapabilities", []),
                             "maskedSecretInputAdvertised": mode != "missing-masked-secret-input",
+                            "actionApprovalAdvertised": mode != "missing-action-approval",
                         }, separators=(",", ":")))
             if mode == "legacy-v1":
                 send({
@@ -614,7 +673,7 @@ def main() -> None:
                 {
                     "protocolVersion": 2,
                     "runtime": {"name": "glass-core", "version": runtime_version},
-                    "capabilities": {"hostTools": True, "localTools": True, "mixedTools": mode != "missing-mixed", "maskedSecretInput": mode != "missing-masked-secret-input", "steering": True, "cancel": True},
+                    "capabilities": {"hostTools": True, "localTools": True, "mixedTools": mode != "missing-mixed", "maskedSecretInput": mode != "missing-masked-secret-input", "actionApproval": mode != "missing-action-approval", "steering": True, "cancel": True},
                     "limits": {"frameBytes": 1024 * 1024, "toolResultBytes": 512 * 1024},
                     "storageDir": params.get("storageDir"),
                 },

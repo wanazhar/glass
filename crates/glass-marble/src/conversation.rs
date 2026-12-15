@@ -909,6 +909,16 @@ fn repeated_secret_decline_response(
     })
 }
 
+fn runtime_initialize_params(storage_dir: &Path) -> Value {
+    value!({
+        "protocolVersion": 2,
+        "requiredCapabilities": ["mixedTools", "maskedSecretInput", "actionApproval"],
+        "secureTransport": crate::human::secure_transport(),
+        "optionalCapabilities": ["textBlockBoundaries"],
+        "storageDir": storage_dir,
+    })
+}
+
 /// Answer an exact-operation approval without a card when the owner's own
 /// settings already settled it: either the autonomy category is one the owner
 /// no longer wants to be asked about, or this exact operation in this category
@@ -1785,7 +1795,7 @@ impl Conversation {
         let scoped_credentials = requires_scoped_credentials(&command);
         let mut client = RuntimeClient::spawn_command(command).map_err(MarbleError::Io)?;
         let init_id = client
-            .request("initialize", value!({"protocolVersion":2,"requiredCapabilities":["mixedTools","maskedSecretInput"],"secureTransport":crate::human::secure_transport(),"optionalCapabilities":["textBlockBoundaries"],"storageDir":storage_dir}))
+            .request("initialize", runtime_initialize_params(storage_dir))
             .map_err(MarbleError::Io)?;
         let init = Self::wait_response(&mut client, &router, &events, &init_id)?;
         Self::require_capabilities(&init)?;
@@ -2421,7 +2431,7 @@ impl Conversation {
         let scoped_credentials = requires_scoped_credentials(&command);
         let mut client = RuntimeClient::spawn_command(command).map_err(MarbleError::Io)?;
         let init_id = client
-            .request("initialize", value!({"protocolVersion":2,"requiredCapabilities":["mixedTools","maskedSecretInput"],"secureTransport":crate::human::secure_transport(),"optionalCapabilities":["textBlockBoundaries"],"storageDir":self.storage_dir}))
+            .request("initialize", runtime_initialize_params(&self.storage_dir))
             .map_err(MarbleError::Io)?;
         let init = Self::wait_response(&mut client, &self.router, &self.events, &init_id)?;
         Self::require_capabilities(&init)?;
@@ -6931,6 +6941,15 @@ for line in sys.stdin:
         drop(conversation);
         drop(browser);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn initialize_negotiates_secret_input_and_action_approval_independently() {
+        let params = runtime_initialize_params(Path::new("/tmp/glass-marble-test"));
+        assert_eq!(
+            params["requiredCapabilities"],
+            serde_json::json!(["mixedTools", "maskedSecretInput", "actionApproval"])
+        );
     }
 
     #[test]

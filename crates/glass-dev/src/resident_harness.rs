@@ -25,6 +25,39 @@ pub struct ResidentSecretInputRequest {
     pub max_bytes: usize,
 }
 
+/// Bounded, non-secret metadata for one Core action-approval request.
+///
+/// `operation` is the exact tool argument object Core asked the owner to
+/// review. It is metadata for the decision UI only: approval never causes
+/// Glass Dev to execute it itself; the boolean answer returns to Core, which
+/// either runs or refuses that one operation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ResidentApprovalInputRequest {
+    pub request_id: String,
+    pub session_id: String,
+    pub turn_id: String,
+    pub tool: String,
+    pub operation: Value,
+    pub reason: String,
+    pub category: Option<String>,
+    pub review: String,
+    pub expires_at_ms: u128,
+}
+
+/// One decision for a pending Core action-approval request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResidentApprovalInputAnswer {
+    Approved,
+    Denied,
+}
+
+impl ResidentApprovalInputAnswer {
+    pub const fn allow(self) -> bool {
+        matches!(self, Self::Approved)
+    }
+}
+
 /// One direct response to a pending Core human-input request.
 pub enum ResidentSecretInputAnswer {
     Provided(Zeroizing<String>),
@@ -310,9 +343,19 @@ impl ResidentHarness {
         }
     }
 
-    pub(crate) fn cancel_pending_secret_inputs(&mut self) -> DevelopmentResult<()> {
+    pub(crate) fn answer_approval_input(
+        &mut self,
+        request: &ResidentApprovalInputRequest,
+        answer: ResidentApprovalInputAnswer,
+    ) -> DevelopmentResult<()> {
         match self {
-            Self::GlassCore(runtime) => runtime.cancel_pending_secret_inputs(),
+            Self::GlassCore(runtime) => runtime.answer_approval_input(request, answer),
+        }
+    }
+
+    pub(crate) fn cancel_pending_human_inputs(&mut self) -> DevelopmentResult<()> {
+        match self {
+            Self::GlassCore(runtime) => runtime.cancel_pending_human_inputs(),
         }
     }
 

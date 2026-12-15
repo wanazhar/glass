@@ -597,6 +597,30 @@ pub(crate) fn run_with_browser_policy_and_resume(
                             }
                             _ => {}
                         }
+                    } else if active_overlay == Some(overlay::ActiveOverlay::ApprovalPrompt) {
+                        match key.code {
+                            KeyCode::Enter => state.approval_prompt_approve(),
+                            KeyCode::Char('y' | 'Y' | 'a' | 'A')
+                                if !key.modifiers.intersects(
+                                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                                ) =>
+                            {
+                                state.approval_prompt_approve()
+                            }
+                            KeyCode::Esc => state.approval_prompt_deny(),
+                            KeyCode::Char('n' | 'N' | 'd' | 'D')
+                                if !key.modifiers.intersects(
+                                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                                ) =>
+                            {
+                                state.approval_prompt_deny()
+                            }
+                            KeyCode::PageUp => state.approval_prompt_scroll(-4),
+                            KeyCode::PageDown => state.approval_prompt_scroll(4),
+                            KeyCode::Up => state.approval_prompt_scroll(-1),
+                            KeyCode::Down => state.approval_prompt_scroll(1),
+                            _ => {}
+                        }
                     } else if active_overlay == Some(overlay::ActiveOverlay::ToolOutputInspector) {
                         if state.tool_output_find_input {
                             match key.code {

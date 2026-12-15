@@ -45,7 +45,10 @@ The response must report protocol version `2` and capability `mixedTools`.
 A host that also requires `maskedSecretInput` and serves its own secret prompt
 over HTTPS may add `"secureTransport":true`; Core then offers its secret tools
 without a Glass Connect HTTPS endpoint of its own. The host is then responsible
-for accepting secret answers only over that HTTPS connection.
+for accepting secret answers only over that HTTPS connection. A host that
+implements Core's native action-approval cards must require `actionApproval`
+as well. `maskedSecretInput` and `actionApproval` are independent: negotiating
+one never enables the other kind of human-input request.
 Package version is informational; compatibility follows the negotiated
 protocol and capability. There is no automatic downgrade. A v2 session uses `toolMode: "mixed"` and
 may register only host names in the `glass.*` namespace. Core adds and executes
@@ -133,8 +136,9 @@ Optional session settings:
 
 Local mode uses `"toolMode":"local"` and omits `tools`. It uses GC built-ins
 under the configured execution policy. Runtime local mode does not load
-configured extensions or offer interactive permission prompts. Use host mode
-when the application needs approvals or questions.
+configured extensions or offer interactive permission prompts. Use host mode,
+or mixed mode with the negotiated human-input capabilities, when the
+application needs approvals or questions.
 
 Mixed mode uses `"toolMode":"mixed"` with only namespaced integration tools.
 It is accepted only after protocol v2 initialization with `mixedTools`.
@@ -233,6 +237,39 @@ Settlement reasons are completed, cancelled, or failed. A failed turn also
 returns a JSON-RPC error. Completed means the model finished its turn, not that
 the host's acceptance tests passed. Hosts should render a single final error
 surface even when both an error event and failed settlement are received.
+
+## Human input requests
+
+When a negotiated secret, question, or native action decision is needed, Core
+sends a JSON-RPC request in the opposite direction:
+
+```json
+{"jsonrpc":"2.0","id":"human-1","method":"human/input/request","params":{"sessionId":"SESSION","turnId":"turn-1","kind":"approval","tool":"bash","operation":{"command":"git push origin feature"},"category":"send_as_user","reason":"This command writes outside the checkout.","review":"Exact operation and review text","expiresAtMs":1893456000000}}
+```
+
+The request id, session id, and turn id are part of the binding. Answers must
+echo the live request id; stale, duplicate, or differently scoped responses do
+not satisfy a later request. Cancellation uses `{"status":"cancelled"}`.
+Expiry, cancellation, process shutdown, and unsupported or malformed requests
+fail closed.
+
+Approval requests carry the exact native tool argument object in `operation`,
+a plain-language reason, optional risk category, review text, and expiry. The
+host presents that exact operation but never executes it. It answers only with
+the owner's boolean decision:
+
+```json
+{"jsonrpc":"2.0","id":"human-1","result":{"status":"answered","allow":true}}
+```
+
+`allow:false` is a denial. Approval permits Core to run that one presented
+operation once; it is not a category-wide or repeatable grant. Secret and
+structured-question requests use the same live-request binding with their own
+answer fields. Secret values are transient input to Core and must not be
+written to host logs or durable history.
+
+Core may send `human/input/cancel` for a withdrawn request. EOF or shutdown
+cancels any pending human-input wait.
 
 ## Host tool requests
 

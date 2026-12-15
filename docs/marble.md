@@ -187,7 +187,7 @@ code disagree, so this table cannot drift.
 
 | Capability | Core methods Marble calls | Marble host | Marble iOS |
 | --- | --- | --- | --- |
-| Runtime handshake | `initialize` | Negotiates protocol 2 with `mixedTools` and `maskedSecretInput` | — |
+| Runtime handshake | `initialize` | Negotiates protocol 2 with `mixedTools`, `maskedSecretInput`, and `actionApproval` | — |
 | Mixed tools: Core native tools plus `glass.*` host tools | `session/new` | Per-tool `tools.native` list and `tools.allowed` list per agent card; a read-only posture withholds Core write tools; posture, approvals and grants govern `glass.*` tools | Agent Profile shows the tools a Marble holds, by readable name |
 | Host-owned browser | — | `glass.browser.*` is built from the resolved `glass-browser --mcp --tool-profile agent --incognito` catalog; clients are isolated by canonical workspace and origin policy; human-required actions carry approval categories and details | Browser access is a per-agent tool toggle; page output is marked untrusted |
 | Linux desktop proxy | Core desktop agent socket (`status`, `frame`, `observe`, `act`, `input`, `launch_app`, `windows`) | Lead-only by default; same-UID Unix socket, arbiter, approval policy and `/api/desktop/*`; the host does not invoke `xdotool`; no file or clipboard tools | Desktop status, user control, frame, stream and validated input |

@@ -528,6 +528,7 @@ def main():
                         "localTools": True,
                         "mixedTools": True,
                         "maskedSecretInput": True,
+                        "actionApproval": True,
                         "steering": True,
                         "cancel": True,
                         "durable": True,

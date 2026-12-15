@@ -291,6 +291,11 @@ pub struct DisplaySnapshot {
         crate::AgentId,
         crate::resident_harness::ResidentSecretInputRequest,
     )>,
+    /// Transient Core action approvals; never part of AgentSnapshot or storage.
+    pub pending_approval_inputs: Vec<(
+        crate::AgentId,
+        crate::resident_harness::ResidentApprovalInputRequest,
+    )>,
     /// Typed lifecycle state for each resident agent; the TUI uses this to
     /// replace optimistic "thinking" copy when a turn actually settles.
     pub agent_states: Vec<(crate::AgentId, crate::AgentStatus)>,
@@ -2006,6 +2011,10 @@ fn compute_snapshot(
     snapshot.harnesses = crate::harness::summary();
     let agent_snapshots = locked.agents().list();
     snapshot.pending_secret_inputs = locked.agents().pending_secret_inputs().unwrap_or_default();
+    snapshot.pending_approval_inputs = locked
+        .agents()
+        .pending_approval_inputs()
+        .unwrap_or_default();
     let task_snapshots = locked.tasks();
     let picker_tasks = task_snapshots
         .as_ref()

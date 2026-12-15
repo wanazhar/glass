@@ -687,6 +687,10 @@ pub fn render(frame: &mut Frame<'_>, state: &DevTuiState) {
             render_secret_prompt(frame, state, area);
             return;
         }
+        Some(ActiveOverlay::ApprovalPrompt) => {
+            render_approval_prompt(frame, state, area);
+            return;
+        }
         Some(ActiveOverlay::ToolOutputInspector) => {
             render_tool_output_inspector(frame, state, area);
             return;
@@ -948,6 +952,57 @@ fn render_secret_prompt(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) 
             )
             .style(Style::default().fg(colors().text).bg(colors().background))
             .wrap(Wrap { trim: true }),
+        modal,
+    );
+}
+
+fn render_approval_prompt(frame: &mut Frame<'_>, state: &DevTuiState, area: Rect) {
+    let width = area.width.min(96);
+    let height = area.height.min(24);
+    let modal = Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    let Some((agent, request)) = state.pending_approval_prompt_metadata() else {
+        return;
+    };
+    frame.render_widget(Clear, modal);
+    let category = request.category.as_deref().unwrap_or("uncategorized");
+    let operation = serde_json::to_string_pretty(&request.operation)
+        .unwrap_or_else(|_| "<operation could not be rendered>".into());
+    let body = format!(
+        "Agent {} · {}
+Category: {}
+Reason: {}
+
+Exact operation:
+{}
+
+Review:
+{}
+
+Enter/Y/A approve once · Esc/N/D deny · ↑↓/PgUp/PgDn scroll",
+        agent.as_str(),
+        request.tool,
+        category,
+        request.reason,
+        operation,
+        request.review
+    );
+    frame.render_widget(
+        Paragraph::new(body)
+            .block(
+                Block::default()
+                    .title(" Approval required ")
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::default().fg(colors().warning)),
+            )
+            .style(Style::default().fg(colors().text).bg(colors().background))
+            .wrap(Wrap { trim: false })
+            .scroll((state.approval_prompt_scroll_position(), 0)),
         modal,
     );
 }
@@ -11239,6 +11294,44 @@ command: python -u tools/preview.py"
         );
         assert!(state.composer_input.is_empty());
         drop(state);
+    }
+
+    #[test]
+    fn resident_approval_prompt_shows_the_exact_operation_and_cancellation_clears_it() {
+        let mut state = state(TuiLayout::Desktop);
+        let agent_id = crate::AgentId::parse("agent-approval-prompt-test").unwrap();
+        let request = crate::resident_harness::ResidentApprovalInputRequest {
+            request_id: "human-approval-1".into(),
+            session_id: "session-1".into(),
+            turn_id: "turn-1".into(),
+            tool: "bash".into(),
+            operation: serde_json::json!({"command":"git push origin fixture-branch"}),
+            reason: "This command writes outside the checkout.".into(),
+            category: Some("send_as_user".into()),
+            review: "Review the exact bash operation before allowing it.".into(),
+            expires_at_ms: u128::MAX,
+        };
+        state.apply_snapshot(&super::super::snapshot::DisplaySnapshot {
+            pending_approval_inputs: vec![(agent_id, request)],
+            ..Default::default()
+        });
+        assert_eq!(
+            super::super::overlay::active_overlay(&state),
+            Some(ActiveOverlay::ApprovalPrompt)
+        );
+        let screen = rendered(&state, 100, 30);
+        assert!(screen.contains("Approval required"));
+        assert!(screen.contains("send_as_user"));
+        assert!(screen.contains("Exact operation"));
+        assert!(screen.contains("git push origin fixture-branch"));
+        assert!(screen.contains("approve once"));
+        assert!(state.conversation_items.is_empty());
+
+        state.apply_snapshot(&super::super::snapshot::DisplaySnapshot::default());
+        assert!(
+            !state.approval_prompt_active(),
+            "Core cancellation or settlement clears the approval prompt"
+        );
     }
 
     fn overlay_state() -> (DevTuiState, std::path::PathBuf) {

@@ -973,7 +973,6 @@ fn the_native_bridge_never_executes_send_or_delete_and_enforces_expiry() {
         "a live grant keeps working: {output}"
     );
 
-    drop(exchange);
     drop(stdin);
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&harness.root);

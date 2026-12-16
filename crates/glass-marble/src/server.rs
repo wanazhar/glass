@@ -4,6 +4,8 @@
 //! an access token. The surface is intentionally small: state, a turn intake,
 //! cancellation, approvals, and one server-sent event stream.
 
+use base64::Engine as _;
+
 use crate::Approval;
 use crate::control::{ControlProfile, QueuedTurn};
 use crate::conversation::{ApprovalInbox, SteerRequest};
@@ -16,13 +18,17 @@ use crate::notify::{self, ApnsSettings, Notification};
 use crate::prism::{DispatchRefusal, PrismMarble, PrismPool};
 use crate::state::{PendingApproval, ProductState, TaskRecord};
 use crate::store::StateStore;
+use crate::terminal::{
+    TerminalError, TerminalManager, TerminalSpawn, TerminalSubscription, terminal_ws_read_loop,
+    terminal_ws_write_loop, websocket_accept_key, write_websocket_frame,
+};
 use crate::voice;
 use crate::worker::{CancelRegistry, SteerSink, TurnCommand, TurnRequest, TurnSender, now_millis};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::time::Duration;
 
@@ -156,7 +162,9 @@ impl Response {
 
     pub fn reason(&self) -> &'static str {
         match self.status {
+            101 => "Switching Protocols",
             200 => "OK",
+            201 => "Created",
             202 => "Accepted",
             400 => "Bad Request",
             401 => "Unauthorized",
@@ -541,6 +549,7 @@ pub struct MarbleServer {
     desktop: Option<Arc<DesktopProxy>>,
     desktop_webrtc: DesktopWebRtcHub,
     desktop_control_published: Mutex<Option<Value>>,
+    terminals: TerminalManager,
     /// The workspace crate map, when the host was started inside one.
     crates: Option<CrateMap>,
     /// The Core binary, for requests that need no open conversation.
@@ -661,6 +670,27 @@ fn parse_agent_card(parsed: &Value) -> Result<Option<crate::prism::AgentCard>, R
     crate::prism::retire_core_desktop_tools(&mut card);
     card.validate().map_err(invalid)?;
     Ok(Some(card))
+}
+
+fn terminal_error_response(error: TerminalError) -> Response {
+    let status = match error.code() {
+        "terminal_not_found" => 404,
+        "invalid_terminal_command"
+        | "invalid_terminal_size"
+        | "invalid_terminal_kind"
+        | "invalid_terminal_selector"
+        | "invalid_workspace"
+        | "invalid_activity_pin"
+        | "invalid_cli_session"
+        | "terminal_input_too_large" => 400,
+        "terminal_not_running" | "cli_session_conflict" => 409,
+        "terminal_capacity_reached" | "terminal_subscriber_capacity" => 429,
+        _ => 500,
+    };
+    Response::json(
+        status,
+        json!({"error":error.code(),"message":error.message()}),
+    )
 }
 
 fn valid_device_time_zone(zone: &str) -> bool {
@@ -794,7 +824,7 @@ impl MarbleServer {
             state_cache: Arc::new(RwLock::new((initial_revision, initial_snapshot))),
             store: parts.store,
             approvals: parts.approvals,
-            events: parts.events,
+            events: parts.events.clone(),
             turn_tx: parts.turn_tx,
             steer: SteerSink::single(parts.steer_tx),
             policy: parts.policy,
@@ -806,6 +836,10 @@ impl MarbleServer {
             desktop: None,
             desktop_webrtc: DesktopWebRtcHub::new(),
             desktop_control_published: Mutex::new(None),
+            terminals: TerminalManager::new(
+                parts.events.clone(),
+                std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
+            ),
             crates: None,
             core_binary: None,
             tls: None,
@@ -832,6 +866,12 @@ impl MarbleServer {
 
     pub fn with_desktop(mut self, desktop: Option<Arc<DesktopProxy>>) -> Self {
         self.desktop = desktop;
+        self
+    }
+
+    /// Set the workspace owner-created shell terminals start in.
+    pub fn with_terminal_workspace(mut self, workspace: std::path::PathBuf) -> Self {
+        self.terminals = TerminalManager::new(self.events.clone(), workspace);
         self
     }
 
@@ -873,6 +913,82 @@ impl MarbleServer {
                 tracing::warn!(%error, method, "Core session request failed");
                 None
             }
+        }
+    }
+
+    fn activity_live_document(&self) -> Value {
+        let desktop_available = self
+            .desktop
+            .as_ref()
+            .is_some_and(|desktop| desktop.api_status()["available"].as_bool().unwrap_or(false));
+        self.terminals
+            .activity_live(desktop_available, crate::desktop_webrtc::capability())
+    }
+
+    fn spawn_terminal_response(&self, body: &str) -> Response {
+        let value: Value = if body.trim().is_empty() {
+            json!({})
+        } else {
+            match serde_json::from_str(body) {
+                Ok(value) => value,
+                Err(_) => return Response::error(400, "invalid_json"),
+            }
+        };
+        if !value.is_object() {
+            return Response::error(400, "invalid_json");
+        }
+        let invalid_workspace = || {
+            Response::json(
+                400,
+                json!({"error":"invalid_workspace","message":"workspace is empty, too long, or contains control characters"}),
+            )
+        };
+        let mut workspace = self.terminals.workspace().to_path_buf();
+        if let Some(raw) = value["workspace"].as_str().filter(|raw| !raw.is_empty()) {
+            if raw.len() > 4096 || raw.chars().any(char::is_control) {
+                return invalid_workspace();
+            }
+            let path = std::path::PathBuf::from(raw);
+            workspace = if path.is_absolute() {
+                path
+            } else {
+                workspace.join(path)
+            };
+        }
+        let dimension = |key: &str, default: u16| -> Result<u16, Response> {
+            match value.get(key) {
+                None | Some(Value::Null) => Ok(default),
+                Some(value) => value
+                    .as_u64()
+                    .and_then(|number| u16::try_from(number).ok())
+                    .ok_or_else(|| Response::error(400, "invalid_terminal_size")),
+            }
+        };
+        let cols = match dimension("cols", 120) {
+            Ok(cols) => cols,
+            Err(response) => return response,
+        };
+        let rows = match dimension("rows", 32) {
+            Ok(rows) => rows,
+            Err(response) => return response,
+        };
+        let marble_id = value["marbleId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        if marble_id
+            .as_deref()
+            .is_some_and(|id| id.len() > 128 || id.chars().any(char::is_control))
+        {
+            return Response::error(400, "invalid_marble");
+        }
+        let mut spawn = TerminalSpawn::shell(workspace, marble_id).size(cols, rows);
+        if let Some(title) = value["title"].as_str().filter(|title| !title.is_empty()) {
+            spawn = spawn.titled(title);
+        }
+        match self.terminals.spawn(spawn) {
+            Ok(terminal) => Response::json(201, json!({"ok":true,"terminal":terminal})),
+            Err(error) => terminal_error_response(error),
         }
     }
 
@@ -1313,6 +1429,41 @@ impl MarbleServer {
                 }
                 Err(error) => Response::json(502, json!({"error":error})),
             };
+        }
+        if head.method == "GET" && path == "/api/terminals" {
+            let mut terminals = self.terminals.list();
+            if matches!(
+                head.query_param("active").as_deref(),
+                Some("1" | "true" | "yes")
+            ) {
+                terminals.retain(|terminal| terminal.running);
+            }
+            return Response::json(200, json!({"terminals": terminals}));
+        }
+        if head.method == "POST" && path == "/api/terminals" {
+            return self.spawn_terminal_response(body);
+        }
+        if head.method == "GET" && path == "/api/activity/live" {
+            return Response::json(200, json!({"live": self.activity_live_document()}));
+        }
+        if head.method == "POST" && path == "/api/activity/live/pin" {
+            let value: Value = match serde_json::from_str(body) {
+                Ok(value) => value,
+                Err(_) => return Response::error(400, "invalid_json"),
+            };
+            let Some(kind) = value["kind"].as_str() else {
+                return Response::error(400, "invalid_activity_pin");
+            };
+            return match self.terminals.pin(kind, value["terminalId"].as_str()) {
+                Ok(()) => {
+                    Response::json(200, json!({"ok":true,"live":self.activity_live_document()}))
+                }
+                Err(error) => terminal_error_response(error),
+            };
+        }
+        if head.method == "POST" && path == "/api/activity/live/unpin" {
+            self.terminals.unpin();
+            return Response::json(200, json!({"ok":true,"live":self.activity_live_document()}));
         }
         let device_time_zone = head
             .header("x-marble-time-zone")
@@ -9151,7 +9302,7 @@ This turn retries stopped work. Use every captured teammate result below instead
     }
 
     /// One connection, plain or TLS, sharing routing and keep-alive.
-    fn serve_stream<S: Read + Write>(
+    fn serve_stream<S: Read + Write + InteractiveTransport + Send + 'static>(
         &self,
         mut conn: IoBuf<S>,
         peer: &str,
@@ -9202,6 +9353,19 @@ This turn retries stopped work. Use every captured teammate result below instead
                 self.log_request(peer, head_bytes.len(), &head, 200, started, tls);
                 return self.stream_events(&head, &mut conn);
             }
+            if head.method == "GET" && head.path() == "/api/terminal/ws" {
+                match self.terminal_ws_upgrade(&head) {
+                    Ok((subscription, accept_key)) => {
+                        self.log_request(peer, head_bytes.len(), &head, 101, started, tls);
+                        return self.stream_terminal_ws(conn, &accept_key, subscription);
+                    }
+                    Err(response) => {
+                        let status = response.status;
+                        self.log_request(peer, head_bytes.len(), &head, status, started, tls);
+                        return write_response(&mut conn, response, false);
+                    }
+                }
+            }
             let response = if head.method == "GET" && head.path() == "/api/tls-proof" {
                 self.tls_proof(&head, tls)
             } else if !tls && carries_secret(&head, &body) {
@@ -9219,6 +9383,113 @@ This turn retries stopped work. Use every captured teammate result below instead
                 return Ok(());
             }
         }
+    }
+
+    fn terminal_ws_upgrade(
+        &self,
+        head: &RequestHead,
+    ) -> Result<(TerminalSubscription, String), Response> {
+        if !self.policy.authorize(head) {
+            return Err(Response::error(401, "unauthorized"));
+        }
+        if !head.same_origin() {
+            return Err(Response::error(403, "cross_origin_request"));
+        }
+        let connection_upgrade = head
+            .header("connection")
+            .map(|value| {
+                value
+                    .split(',')
+                    .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
+            })
+            .unwrap_or(false);
+        let websocket_upgrade = head
+            .header("upgrade")
+            .map(|value| value.trim().eq_ignore_ascii_case("websocket"))
+            .unwrap_or(false);
+        if !connection_upgrade || !websocket_upgrade {
+            return Err(Response::error(400, "invalid_websocket_upgrade"));
+        }
+        if head.header("sec-websocket-version").map(str::trim) != Some("13") {
+            return Err(Response::error(400, "unsupported_websocket_version")
+                .with_header("Sec-WebSocket-Version", "13"));
+        }
+        let Some(accept_key) = head
+            .header("sec-websocket-key")
+            .and_then(websocket_accept_key)
+        else {
+            return Err(Response::error(400, "invalid_websocket_key"));
+        };
+        let terminal_id = head.query_param("terminalId");
+        let cli_session_id = head.query_param("cliSessionId");
+        if terminal_id.as_deref().is_some_and(str::is_empty)
+            || cli_session_id.as_deref().is_some_and(str::is_empty)
+        {
+            return Err(Response::error(400, "invalid_terminal_selector"));
+        }
+        let subscription = self
+            .terminals
+            .subscribe(terminal_id.as_deref(), cli_session_id.as_deref())
+            .map_err(terminal_error_response)?;
+        Ok((subscription, accept_key))
+    }
+
+    fn stream_terminal_ws<S>(
+        &self,
+        mut conn: IoBuf<S>,
+        accept_key: &str,
+        subscription: TerminalSubscription,
+    ) -> std::io::Result<()>
+    where
+        S: Read + Write + InteractiveTransport + Send + 'static,
+    {
+        conn.inner
+            .set_interactive_timeouts(Duration::from_millis(5), Duration::from_secs(5));
+        let conn = Arc::new(Mutex::new(conn));
+        let mut handshake_stream = SharedIo {
+            inner: Arc::clone(&conn),
+        };
+        handshake_stream.write_all(
+            format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept_key}\r\n\r\n"
+            )
+            .as_bytes(),
+        )?;
+        let mut hello = json!({
+            "type":"hello",
+            "terminal":subscription.terminal,
+        });
+        if !subscription.scrollback.is_empty() {
+            hello["scrollbackBase64"] =
+                json!(base64::engine::general_purpose::STANDARD.encode(&subscription.scrollback));
+        }
+        write_websocket_frame(&mut handshake_stream, 0x1, hello.to_string().as_bytes())?;
+
+        let closed = Arc::new(AtomicBool::new(false));
+        let terminal_id = subscription.terminal.id.clone();
+        let reader_handle = {
+            let reader_stream = SharedIo {
+                inner: Arc::clone(&conn),
+            };
+            let reader_closed = Arc::clone(&closed);
+            let manager = self.terminals.clone();
+            let reader_terminal_id = terminal_id.clone();
+            std::thread::Builder::new()
+                .name(format!("marble-terminal-ws-{terminal_id}"))
+                .spawn(move || {
+                    terminal_ws_read_loop(
+                        reader_stream,
+                        manager,
+                        reader_terminal_id,
+                        reader_closed,
+                    );
+                })?
+        };
+        let mut output_stream = SharedIo { inner: conn };
+        let result = terminal_ws_write_loop(&mut output_stream, subscription, Arc::clone(&closed));
+        closed.store(true, Ordering::SeqCst);
+        let _ = reader_handle.join();
+        result
     }
 
     /// Unauthenticated proof that a client holding the token saw this
@@ -9609,8 +9880,16 @@ impl<S: Read> Read for IoBuf<S> {
 impl<S: Read> BufRead for IoBuf<S> {
     fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
         if self.pos >= self.buf.len() {
+            self.buf.clear();
             self.buf.resize(8192, 0);
-            let read = self.inner.read(&mut self.buf)?;
+            let read = match self.inner.read(&mut self.buf) {
+                Ok(read) => read,
+                Err(error) => {
+                    self.buf.clear();
+                    self.pos = 0;
+                    return Err(error);
+                }
+            };
             self.buf.truncate(read);
             self.pos = 0;
         }
@@ -9629,6 +9908,59 @@ impl<S: Write> Write for IoBuf<S> {
 
     fn flush(&mut self) -> std::io::Result<()> {
         self.inner.flush()
+    }
+}
+
+trait InteractiveTransport {
+    fn set_interactive_timeouts(&mut self, read_timeout: Duration, write_timeout: Duration);
+}
+
+impl InteractiveTransport for TcpStream {
+    fn set_interactive_timeouts(&mut self, read_timeout: Duration, write_timeout: Duration) {
+        let _ = self.set_read_timeout(Some(read_timeout));
+        let _ = self.set_write_timeout(Some(write_timeout));
+    }
+}
+
+impl InteractiveTransport for rustls::StreamOwned<rustls::ServerConnection, TcpStream> {
+    fn set_interactive_timeouts(&mut self, read_timeout: Duration, write_timeout: Duration) {
+        let _ = self.sock.set_read_timeout(Some(read_timeout));
+        let _ = self.sock.set_write_timeout(Some(write_timeout));
+    }
+}
+
+/// A websocket connection shared by one reader and one writer. The mutex is
+/// held only for one socket operation; interactive mode uses a short read
+/// timeout, so terminal output is not stuck behind an idle client read. TLS
+/// state therefore remains correctly serialized while plain TCP uses the same
+/// shape.
+struct SharedIo<S> {
+    inner: Arc<Mutex<IoBuf<S>>>,
+}
+
+impl<S> SharedIo<S> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, IoBuf<S>> {
+        self.inner.lock().unwrap_or_else(|error| error.into_inner())
+    }
+}
+
+impl<S: Read> Read for SharedIo<S> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        self.lock().read(out)
+    }
+}
+
+impl<S: Write> Write for SharedIo<S> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.lock().write(bytes)
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.lock().write_all(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.lock().flush()
     }
 }
 

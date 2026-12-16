@@ -46,6 +46,7 @@ pub mod service;
 pub mod skills;
 pub mod state;
 pub mod store;
+pub mod terminal;
 pub mod threads;
 pub mod tls;
 pub mod toolbook;

@@ -12,8 +12,9 @@ use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
@@ -163,6 +164,55 @@ impl TerminalSpawn {
     }
 }
 
+/// Metadata for one terminal backed by Herdr's writable terminal-session controller.
+#[derive(Debug, Clone)]
+pub struct HerdrTerminalSpawn {
+    pub target: String,
+    pub title: String,
+    pub workspace: PathBuf,
+    pub marble_id: Option<String>,
+    pub kind: String,
+    pub cli_session_id: Option<String>,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+impl HerdrTerminalSpawn {
+    pub fn new(
+        target: impl Into<String>,
+        workspace: impl Into<PathBuf>,
+        marble_id: Option<String>,
+        kind: impl Into<String>,
+    ) -> Self {
+        Self {
+            target: target.into(),
+            title: String::new(),
+            workspace: workspace.into(),
+            marble_id,
+            kind: kind.into(),
+            cli_session_id: None,
+            cols: 120,
+            rows: 32,
+        }
+    }
+
+    pub fn titled(mut self, title: impl Into<String>) -> Self {
+        self.title = title.into();
+        self
+    }
+
+    pub fn cli_session(mut self, id: impl Into<String>) -> Self {
+        self.cli_session_id = Some(id.into());
+        self
+    }
+
+    pub fn size(mut self, cols: u16, rows: u16) -> Self {
+        self.cols = cols;
+        self.rows = rows;
+        self
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TerminalError {
     code: &'static str,
@@ -221,20 +271,34 @@ struct TerminalShared {
     subscribers: Vec<mpsc::SyncSender<TerminalStreamEvent>>,
 }
 
+enum TerminalBackend {
+    Pty {
+        writer: Mutex<Box<dyn Write + Send>>,
+        master: Mutex<Box<dyn MasterPty + Send>>,
+        child: Mutex<Box<dyn Child + Send + Sync>>,
+        pid: Option<u32>,
+    },
+    Herdr {
+        stdin: Mutex<ChildStdin>,
+        child: Mutex<std::process::Child>,
+    },
+}
+
 struct TerminalHandle {
     shared: Mutex<TerminalShared>,
-    writer: Mutex<Box<dyn Write + Send>>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
-    child: Mutex<Box<dyn Child + Send + Sync>>,
-    pid: Option<u32>,
+    backend: TerminalBackend,
     manager: Weak<Mutex<TerminalManagerInner>>,
+}
+
+enum ChildWait {
+    Running,
+    Exited(Option<u32>),
 }
 
 impl std::fmt::Debug for TerminalHandle {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("TerminalHandle")
-            .field("pid", &self.pid)
             .finish_non_exhaustive()
     }
 }
@@ -305,23 +369,40 @@ impl TerminalHandle {
                 "terminal is not running",
             ));
         }
-        let mut writer = self
-            .writer
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        writer.write_all(bytes).map_err(|error| {
-            TerminalError::new(
-                "terminal_input_failed",
-                format!("terminal input failed: {error}"),
-            )
-        })?;
-        writer.flush().map_err(|error| {
-            TerminalError::new(
-                "terminal_input_failed",
-                format!("terminal input failed: {error}"),
-            )
-        })?;
-        drop(writer);
+        match &self.backend {
+            TerminalBackend::Pty { writer, .. } => {
+                let mut writer = writer.lock().unwrap_or_else(|error| error.into_inner());
+                writer.write_all(bytes).map_err(|error| {
+                    TerminalError::new(
+                        "terminal_input_failed",
+                        format!("terminal input failed: {error}"),
+                    )
+                })?;
+                writer.flush().map_err(|error| {
+                    TerminalError::new(
+                        "terminal_input_failed",
+                        format!("terminal input failed: {error}"),
+                    )
+                })?;
+            }
+            TerminalBackend::Herdr { stdin, .. } => {
+                let command = json!({
+                    "type":"terminal.input",
+                    "bytes":base64::engine::general_purpose::STANDARD.encode(bytes),
+                });
+                let mut stdin = stdin.lock().unwrap_or_else(|error| error.into_inner());
+                stdin
+                    .write_all(command.to_string().as_bytes())
+                    .and_then(|_| stdin.write_all(b"\n"))
+                    .and_then(|_| stdin.flush())
+                    .map_err(|error| {
+                        TerminalError::new(
+                            "terminal_input_failed",
+                            format!("terminal input failed: {error}"),
+                        )
+                    })?;
+            }
+        }
         self.lock_shared().info.updated_at = now_millis();
         Ok(())
     }
@@ -333,21 +414,39 @@ impl TerminalHandle {
                 "terminal dimensions must be between 1 and 1000",
             ));
         }
-        self.master
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .resize(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|error| {
-                TerminalError::new(
-                    "terminal_resize_failed",
-                    format!("terminal resize failed: {error}"),
-                )
-            })?;
+        match &self.backend {
+            TerminalBackend::Pty { master, .. } => {
+                master
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .resize(PtySize {
+                        rows,
+                        cols,
+                        pixel_width: 0,
+                        pixel_height: 0,
+                    })
+                    .map_err(|error| {
+                        TerminalError::new(
+                            "terminal_resize_failed",
+                            format!("terminal resize failed: {error}"),
+                        )
+                    })?;
+            }
+            TerminalBackend::Herdr { stdin, .. } => {
+                let command = json!({"type":"terminal.resize","cols":cols,"rows":rows});
+                let mut stdin = stdin.lock().unwrap_or_else(|error| error.into_inner());
+                stdin
+                    .write_all(command.to_string().as_bytes())
+                    .and_then(|_| stdin.write_all(b"\n"))
+                    .and_then(|_| stdin.flush())
+                    .map_err(|error| {
+                        TerminalError::new(
+                            "terminal_resize_failed",
+                            format!("terminal resize failed: {error}"),
+                        )
+                    })?;
+            }
+        }
         let mut shared = self.lock_shared();
         shared.info.cols = cols;
         shared.info.rows = rows;
@@ -393,22 +492,64 @@ impl TerminalHandle {
         self.mark_exit(code);
     }
 
+    fn poll_child_exit(&self) -> std::io::Result<ChildWait> {
+        match &self.backend {
+            TerminalBackend::Pty { child, .. } => {
+                let mut child = child.lock().unwrap_or_else(|error| error.into_inner());
+                match child.try_wait()? {
+                    Some(status) => Ok(ChildWait::Exited(Some(status.exit_code()))),
+                    None => Ok(ChildWait::Running),
+                }
+            }
+            TerminalBackend::Herdr { child, .. } => {
+                let mut child = child.lock().unwrap_or_else(|error| error.into_inner());
+                match child.try_wait()? {
+                    Some(status) => Ok(ChildWait::Exited(
+                        status.code().and_then(|code| u32::try_from(code).ok()),
+                    )),
+                    None => Ok(ChildWait::Running),
+                }
+            }
+        }
+    }
+
+    fn kill_child(&self) -> std::io::Result<()> {
+        match &self.backend {
+            TerminalBackend::Pty { child, .. } => child
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .kill(),
+            TerminalBackend::Herdr { child, .. } => child
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .kill(),
+        }
+    }
+
+    fn release_herdr_controller(&self) {
+        let TerminalBackend::Herdr { stdin, .. } = &self.backend else {
+            return;
+        };
+        let command = json!({"type":"terminal.release"});
+        let mut stdin = stdin.lock().unwrap_or_else(|error| error.into_inner());
+        let _ = stdin
+            .write_all(command.to_string().as_bytes())
+            .and_then(|_| stdin.write_all(b"\n"))
+            .and_then(|_| stdin.flush());
+    }
+
     fn wait_for_exit(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         loop {
             if self.lock_shared().exited {
                 return true;
             }
-            let status = {
-                let mut child = self.child.lock().unwrap_or_else(|error| error.into_inner());
-                child.try_wait()
-            };
-            match status {
-                Ok(Some(status)) => {
-                    self.mark_exit_after_output(Some(status.exit_code()));
+            match self.poll_child_exit() {
+                Ok(ChildWait::Exited(code)) => {
+                    self.mark_exit_after_output(code);
                     return true;
                 }
-                Ok(None) => {}
+                Ok(ChildWait::Running) => {}
                 Err(_) => {
                     self.mark_exit_after_output(None);
                     return true;
@@ -423,12 +564,14 @@ impl TerminalHandle {
 
     #[cfg(unix)]
     fn signal_process_group(&self, signal: i32) {
+        let TerminalBackend::Pty { master, pid, .. } = &self.backend else {
+            return;
+        };
         let mut groups = Vec::new();
-        if let Some(pid) = self.pid {
-            groups.push(pid as i32);
+        if let Some(pid) = pid {
+            groups.push(*pid as i32);
         }
-        if let Some(pgid) = self
-            .master
+        if let Some(pgid) = master
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .process_group_leader()
@@ -452,24 +595,30 @@ impl TerminalHandle {
         if self.lock_shared().exited {
             return Ok(self.lock_shared().info.clone());
         }
-        #[cfg(unix)]
-        {
-            for (signal, grace) in [
-                (libc::SIGINT, Duration::from_millis(250)),
-                (libc::SIGTERM, Duration::from_millis(500)),
-                (libc::SIGKILL, Duration::from_millis(500)),
-            ] {
-                self.signal_process_group(signal);
-                if self.wait_for_exit(grace) {
-                    return Ok(self.lock_shared().info.clone());
+        if matches!(self.backend, TerminalBackend::Herdr { .. }) {
+            // A Herdr controller is a detachable client of the real pane, not
+            // the pane process itself. Release ownership first; killing the
+            // bridge below is only the fallback for a stuck controller.
+            self.release_herdr_controller();
+            if self.wait_for_exit(Duration::from_millis(600)) {
+                return Ok(self.lock_shared().info.clone());
+            }
+        } else {
+            #[cfg(unix)]
+            {
+                for (signal, grace) in [
+                    (libc::SIGINT, Duration::from_millis(250)),
+                    (libc::SIGTERM, Duration::from_millis(500)),
+                    (libc::SIGKILL, Duration::from_millis(500)),
+                ] {
+                    self.signal_process_group(signal);
+                    if self.wait_for_exit(grace) {
+                        return Ok(self.lock_shared().info.clone());
+                    }
                 }
             }
         }
-        let kill_result = self
-            .child
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .kill();
+        let kill_result = self.kill_child();
         if self.wait_for_exit(Duration::from_millis(700)) {
             return Ok(self.lock_shared().info.clone());
         }
@@ -612,6 +761,83 @@ impl TerminalManager {
         self.inner.lock().unwrap_or_else(|error| error.into_inner())
     }
 
+    fn check_terminal_slot(&self, cli_session_id: Option<&str>) -> Result<(), TerminalError> {
+        let mut inner = self.lock_inner();
+        inner.prune_exited();
+        if inner.terminals.len() >= MAX_TERMINALS {
+            return Err(TerminalError::new(
+                "terminal_capacity_reached",
+                "the host already runs the maximum number of terminals",
+            ));
+        }
+        if cli_session_id.is_some_and(|id| inner.cli_session_in_use(id)) {
+            return Err(TerminalError::new(
+                "cli_session_conflict",
+                "a terminal already exists for cliSessionId",
+            ));
+        }
+        Ok(())
+    }
+
+    fn register_terminal(&self, handle: Arc<TerminalHandle>) -> Result<String, TerminalError> {
+        let info = handle.lock_shared().info.clone();
+        let terminal_id = info.id.clone();
+        let (event, bus) = {
+            let mut inner = self.lock_inner();
+            inner.prune_exited();
+            let capacity_reached = inner.terminals.len() >= MAX_TERMINALS;
+            let cli_conflict = info
+                .cli_session_id
+                .as_deref()
+                .is_some_and(|id| inner.cli_session_in_use(id));
+            if capacity_reached || cli_conflict {
+                let error = if capacity_reached {
+                    TerminalError::new(
+                        "terminal_capacity_reached",
+                        "the host already runs the maximum number of terminals",
+                    )
+                } else {
+                    TerminalError::new(
+                        "cli_session_conflict",
+                        "a terminal already exists for cliSessionId",
+                    )
+                };
+                drop(inner);
+                let _ = handle.stop();
+                return Err(error);
+            }
+            for existing in inner.terminals.values() {
+                existing.lock_shared().info.active = false;
+            }
+            inner
+                .terminals
+                .insert(terminal_id.clone(), Arc::clone(&handle));
+            inner.focus = ActivityFocusTarget {
+                kind: "terminal".into(),
+                terminal_id: Some(terminal_id.clone()),
+                cli_session_id: info.cli_session_id.clone(),
+                desktop_session_id: None,
+                browser_profile_id: None,
+                updated_at: info.created_at,
+            };
+            inner.active_marble_id = info.marble_id.clone();
+            (activity_event(&inner), inner.events.clone())
+        };
+        bus.publish("", "", "activity.focus", event);
+        Ok(terminal_id)
+    }
+
+    fn cleanup_failed_thread_start(&self, handle: Arc<TerminalHandle>, terminal_id: &str) {
+        let removed = {
+            let mut inner = self.lock_inner();
+            inner.terminals.remove(terminal_id).is_some()
+        };
+        if removed {
+            handle.focus_after_exit(terminal_id);
+        }
+        let _ = handle.stop();
+    }
+
     pub fn spawn(&self, mut spawn: TerminalSpawn) -> Result<TerminalSession, TerminalError> {
         if spawn.argv.is_empty()
             || spawn.argv.len() > 256
@@ -663,26 +889,7 @@ impl TerminalManager {
             ));
         }
 
-        {
-            let mut inner = self.lock_inner();
-            inner.prune_exited();
-            if inner.terminals.len() >= MAX_TERMINALS {
-                return Err(TerminalError::new(
-                    "terminal_capacity_reached",
-                    "the host already runs the maximum number of terminals",
-                ));
-            }
-            if spawn
-                .cli_session_id
-                .as_deref()
-                .is_some_and(|id| inner.cli_session_in_use(id))
-            {
-                return Err(TerminalError::new(
-                    "cli_session_conflict",
-                    "a terminal already exists for cliSessionId",
-                ));
-            }
-        }
+        self.check_terminal_slot(spawn.cli_session_id.as_deref())?;
 
         let pair = native_pty_system()
             .openpty(PtySize {
@@ -753,64 +960,154 @@ impl TerminalManager {
                 output_eof: false,
                 subscribers: Vec::new(),
             }),
-            writer: Mutex::new(writer),
-            master: Mutex::new(pair.master),
-            child: Mutex::new(child),
-            pid,
+            backend: TerminalBackend::Pty {
+                writer: Mutex::new(writer),
+                master: Mutex::new(pair.master),
+                child: Mutex::new(child),
+                pid,
+            },
             manager: Arc::downgrade(&self.inner),
         });
-        let terminal_id = info.id.clone();
-        let (event, bus) = {
-            let mut inner = self.lock_inner();
-            inner.prune_exited();
-            let capacity_reached = inner.terminals.len() >= MAX_TERMINALS;
-            let cli_conflict = info
-                .cli_session_id
-                .as_deref()
-                .is_some_and(|id| inner.cli_session_in_use(id));
-            if capacity_reached || cli_conflict {
-                let error = if capacity_reached {
-                    TerminalError::new(
-                        "terminal_capacity_reached",
-                        "the host already runs the maximum number of terminals",
-                    )
-                } else {
-                    TerminalError::new(
-                        "cli_session_conflict",
-                        "a terminal already exists for cliSessionId",
-                    )
-                };
-                drop(inner);
-                let _ = handle.stop();
-                return Err(error);
-            }
-            for existing in inner.terminals.values() {
-                existing.lock_shared().info.active = false;
-            }
-            inner
-                .terminals
-                .insert(terminal_id.clone(), Arc::clone(&handle));
-            inner.focus = ActivityFocusTarget {
-                kind: "terminal".into(),
-                terminal_id: Some(terminal_id.clone()),
-                cli_session_id: info.cli_session_id.clone(),
-                desktop_session_id: None,
-                browser_profile_id: None,
-                updated_at: now,
-            };
-            inner.active_marble_id = info.marble_id.clone();
-            (activity_event(&inner), inner.events.clone())
-        };
-        bus.publish("", "", "activity.focus", event);
+        let terminal_id = self.register_terminal(Arc::clone(&handle))?;
         if let Err(error) = start_terminal_threads(Arc::clone(&handle), reader) {
-            let removed = {
-                let mut inner = self.lock_inner();
-                inner.terminals.remove(&terminal_id).is_some()
-            };
-            if removed {
-                handle.focus_after_exit(&terminal_id);
-            }
-            let _ = handle.stop();
+            self.cleanup_failed_thread_start(handle, &terminal_id);
+            return Err(error);
+        }
+        Ok(handle.lock_shared().info.clone())
+    }
+
+    pub fn spawn_herdr_control(
+        &self,
+        mut spawn: HerdrTerminalSpawn,
+    ) -> Result<TerminalSession, TerminalError> {
+        if spawn.target.is_empty()
+            || spawn.target.len() > 256
+            || spawn
+                .target
+                .chars()
+                .any(|character| character.is_control() || character.is_whitespace())
+        {
+            return Err(TerminalError::new(
+                "invalid_terminal_command",
+                "Herdr terminal target is empty, too long, or contains whitespace",
+            ));
+        }
+        if spawn.cols == 0
+            || spawn.rows == 0
+            || spawn.cols > MAX_PTY_DIMENSION
+            || spawn.rows > MAX_PTY_DIMENSION
+        {
+            return Err(TerminalError::new(
+                "invalid_terminal_size",
+                "terminal dimensions must be between 1 and 1000",
+            ));
+        }
+        let workspace = spawn.workspace.canonicalize().map_err(|error| {
+            TerminalError::new(
+                "invalid_workspace",
+                format!("workspace is unavailable: {error}"),
+            )
+        })?;
+        if !workspace.is_dir() {
+            return Err(TerminalError::new(
+                "invalid_workspace",
+                "terminal workspace is not a directory",
+            ));
+        }
+        let title = valid_terminal_text(&spawn.title, 80);
+        let kind = valid_terminal_text(&spawn.kind, 32);
+        if kind.is_empty() {
+            return Err(TerminalError::new(
+                "invalid_terminal_kind",
+                "terminal kind is empty",
+            ));
+        }
+        if spawn
+            .cli_session_id
+            .as_deref()
+            .is_some_and(|id| id.is_empty() || id.len() > 128 || id.chars().any(char::is_control))
+        {
+            return Err(TerminalError::new(
+                "invalid_cli_session",
+                "cliSessionId is empty, too long, or contains control characters",
+            ));
+        }
+        self.check_terminal_slot(spawn.cli_session_id.as_deref())?;
+
+        let cols = spawn.cols.to_string();
+        let rows = spawn.rows.to_string();
+        let mut process = Command::new("herdr")
+            .arg("terminal")
+            .arg("session")
+            .arg("control")
+            .arg(&spawn.target)
+            .arg("--takeover")
+            .arg("--cols")
+            .arg(&cols)
+            .arg("--rows")
+            .arg(&rows)
+            .current_dir(&workspace)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| {
+                TerminalError::new(
+                    "terminal_spawn_failed",
+                    format!("Herdr terminal controller failed to start: {error}"),
+                )
+            })?;
+        let stdout = process.stdout.take().ok_or_else(|| {
+            TerminalError::new(
+                "terminal_spawn_failed",
+                "Herdr terminal controller stdout was unavailable",
+            )
+        })?;
+        let stdin = process.stdin.take().ok_or_else(|| {
+            TerminalError::new(
+                "terminal_spawn_failed",
+                "Herdr terminal controller stdin was unavailable",
+            )
+        })?;
+        let now = now_millis();
+        let id = format!("terminal-{}", crate::next_request_id());
+        let info = TerminalSession {
+            id,
+            kind,
+            cli_session_id: spawn.cli_session_id.take(),
+            marble_id: spawn.marble_id.take(),
+            title: if title.is_empty() {
+                "Terminal".into()
+            } else {
+                title
+            },
+            workspace: workspace.display().to_string(),
+            cols: spawn.cols,
+            rows: spawn.rows,
+            running: true,
+            active: true,
+            created_at: now,
+            updated_at: now,
+        };
+        let handle = Arc::new(TerminalHandle {
+            shared: Mutex::new(TerminalShared {
+                info: info.clone(),
+                scrollback: Vec::new(),
+                sequence: 0,
+                exited: false,
+                exit_code: None,
+                output_eof: false,
+                subscribers: Vec::new(),
+            }),
+            backend: TerminalBackend::Herdr {
+                stdin: Mutex::new(stdin),
+                child: Mutex::new(process),
+            },
+            manager: Arc::downgrade(&self.inner),
+        });
+        let terminal_id = self.register_terminal(Arc::clone(&handle))?;
+        if let Err(error) = start_herdr_terminal_threads(Arc::clone(&handle), stdout) {
+            self.cleanup_failed_thread_start(handle, &terminal_id);
             return Err(error);
         }
         Ok(handle.lock_shared().info.clone())
@@ -876,6 +1173,13 @@ impl TerminalManager {
         handle
             .ok_or_else(|| TerminalError::new("terminal_not_found", "terminal was not found"))
             .and_then(|handle| handle.subscribe())
+    }
+
+    pub fn get(&self, terminal_id: &str) -> Option<TerminalSession> {
+        self.lock_inner()
+            .terminals
+            .get(terminal_id)
+            .map(|handle| handle.lock_shared().info.clone())
     }
 
     pub fn write_input(&self, terminal_id: &str, bytes: &[u8]) -> Result<(), TerminalError> {
@@ -1036,19 +1340,131 @@ fn start_terminal_threads(
         .name(format!("marble-terminal-watch-{id}"))
         .spawn(move || {
             loop {
-                let status = {
-                    let mut child = watcher_handle
-                        .child
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner());
-                    child.try_wait()
-                };
-                match status {
-                    Ok(Some(status)) => {
-                        watcher_handle.mark_exit_after_output(Some(status.exit_code()));
+                match watcher_handle.poll_child_exit() {
+                    Ok(ChildWait::Exited(code)) => {
+                        watcher_handle.mark_exit_after_output(code);
                         return;
                     }
-                    Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+                    Ok(ChildWait::Running) => std::thread::sleep(Duration::from_millis(25)),
+                    Err(_) => {
+                        watcher_handle.mark_exit_after_output(None);
+                        return;
+                    }
+                }
+            }
+        })
+        .map_err(|error| {
+            TerminalError::new(
+                "terminal_spawn_failed",
+                format!("terminal watcher thread failed: {error}"),
+            )
+        })?;
+    Ok(())
+}
+
+const MAX_HERDR_CONTROL_LINE_BYTES: usize = 2 * 1024 * 1024;
+
+fn read_herdr_control_line(
+    reader: &mut BufReader<ChildStdout>,
+    line: &mut Vec<u8>,
+) -> std::io::Result<bool> {
+    line.clear();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(!line.is_empty());
+        }
+        let newline = available.iter().position(|byte| *byte == b'\n');
+        let end = newline.unwrap_or(available.len());
+        if line.len().saturating_add(end) > MAX_HERDR_CONTROL_LINE_BYTES {
+            let consume = end + usize::from(newline.is_some());
+            reader.consume(consume);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Herdr terminal control line is too large",
+            ));
+        }
+        line.extend_from_slice(&available[..end]);
+        let consume = end + usize::from(newline.is_some());
+        reader.consume(consume);
+        if newline.is_some() {
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            return Ok(true);
+        }
+    }
+}
+
+fn start_herdr_terminal_threads(
+    handle: Arc<TerminalHandle>,
+    stdout: ChildStdout,
+) -> Result<(), TerminalError> {
+    let reader_handle = Arc::clone(&handle);
+    let id = handle.lock_shared().info.id.clone();
+    std::thread::Builder::new()
+        .name(format!("marble-herdr-read-{id}"))
+        .spawn(move || {
+            let mut reader = BufReader::with_capacity(64 * 1024, stdout);
+            let mut line = Vec::new();
+            let mut closed_cleanly = false;
+            loop {
+                match read_herdr_control_line(&mut reader, &mut line) {
+                    Ok(false) => break,
+                    Ok(true) => {
+                        let Ok(record) = serde_json::from_slice::<Value>(&line) else {
+                            break;
+                        };
+                        match record.get("type").and_then(Value::as_str) {
+                            Some("terminal.frame") => {
+                                if record.get("encoding").and_then(Value::as_str) != Some("ansi") {
+                                    break;
+                                }
+                                let Some(encoded) = record.get("bytes").and_then(Value::as_str)
+                                else {
+                                    break;
+                                };
+                                let Ok(bytes) =
+                                    base64::engine::general_purpose::STANDARD.decode(encoded)
+                                else {
+                                    break;
+                                };
+                                reader_handle.record_output(&bytes);
+                            }
+                            Some("terminal.closed") => {
+                                closed_cleanly = true;
+                                break;
+                            }
+                            Some(_) => {}
+                            None => break,
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            reader_handle.mark_output_eof();
+            if !closed_cleanly {
+                let _ = reader_handle.kill_child();
+            }
+        })
+        .map_err(|error| {
+            TerminalError::new(
+                "terminal_spawn_failed",
+                format!("terminal reader thread failed: {error}"),
+            )
+        })?;
+    let watcher_handle = Arc::clone(&handle);
+    std::thread::Builder::new()
+        .name(format!("marble-terminal-watch-{id}"))
+        .spawn(move || {
+            loop {
+                match watcher_handle.poll_child_exit() {
+                    Ok(ChildWait::Exited(code)) => {
+                        watcher_handle.mark_exit_after_output(code);
+                        return;
+                    }
+                    Ok(ChildWait::Running) => std::thread::sleep(Duration::from_millis(25)),
                     Err(_) => {
                         watcher_handle.mark_exit_after_output(None);
                         return;

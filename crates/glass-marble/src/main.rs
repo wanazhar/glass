@@ -610,6 +610,17 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     let lane_desktop = desktop.clone();
     let browser_env = browser_path.clone();
     let approval_wait = approval_wait_secs.max(30);
+    // Terminal and CLI registries are host-wide: HTTP websocket clients,
+    // durable CLI recovery, and Marble-owned tools must all resolve the same
+    // terminal ids instead of holding disconnected in-memory maps.
+    let terminal_manager =
+        glass_marble::terminal::TerminalManager::new(events.clone(), cwd.to_path_buf());
+    let cli_manager = glass_marble::cli::CliManager::new(
+        events.clone(),
+        terminal_manager.clone(),
+        Arc::clone(&state),
+        Some(Arc::clone(&store)),
+    );
     // The Prism roster gets its own engine per marble, started on first use: a
     // host that never swarms pays nothing for it, and each marble keeps a
     // workspace and session of its own.
@@ -629,7 +640,9 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     if let Some(browser) = browser.clone() {
         prism_pool = prism_pool.with_browser_pool(browser);
     }
-    prism_pool = prism_pool.with_desktop_proxy(desktop.clone());
+    prism_pool = prism_pool
+        .with_desktop_proxy(desktop.clone())
+        .with_cli_manager(cli_manager.clone());
     let prism = Arc::new(prism_pool);
     let lane_prism = Arc::downgrade(&prism);
     let lane_factory: LaneFactory = Arc::new(move |index| {
@@ -759,9 +772,11 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     .with_prism(Arc::clone(&prism))
     .with_browser_pool(browser.clone())
     .with_desktop(desktop.clone())
-    .with_terminal_workspace(cwd.to_path_buf())
+    .with_terminal_manager(terminal_manager)
+    .with_cli_manager(cli_manager)
     .with_crates(crate_map)
     .with_core_binary(core_binary(cli));
+    server.recover_cli_sessions();
     prism.resume_held();
     let server = match (tls_cert, tls_key) {
         (Some(cert), Some(key)) => {

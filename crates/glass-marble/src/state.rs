@@ -816,6 +816,9 @@ pub struct ProductState {
     /// External and derived worker metadata.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workers: Vec<WorkerRecord>,
+    /// Durable coding-CLI metadata; prompts and terminal bytes stay out of the document.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cli_sessions: Vec<crate::cli::CliSessionRecord>,
     pub approvals: Vec<PendingApproval>,
     pub transcript: Vec<TranscriptEntry>,
     /// Marble's own control layer: posture, pause switch, rules, grants,

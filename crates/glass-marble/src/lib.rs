@@ -19,6 +19,7 @@ pub mod build_info;
 pub mod capture;
 pub mod channels;
 pub mod chart;
+pub mod cli;
 pub mod connectors;
 pub mod control;
 pub mod conversation;

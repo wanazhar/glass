@@ -1884,6 +1884,7 @@ dependencies = [
  "regex-syntax",
  "reqwest",
  "ring",
+ "rusqlite",
  "rustls",
  "rustls-pki-types",
  "serde",

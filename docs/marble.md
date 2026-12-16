@@ -116,16 +116,30 @@ mid-turn survivable, and each one answers a different question:
   records what happened, the routine that owned it is marked `interrupted`, and
   presence reports `recoveredTasks`. Send the message again or retry to continue.
 
+Append-only product history no longer lives in one large JSON document.
+`product-state.sqlite3`, beside `product-state.json`, is the authoritative store
+for transcript rows (including transcript trash), task outcomes, and councils.
+Each row remains a complete JSON value, so exports keep the product schema
+without forcing every relational field through a second hand-written mapping.
+The compact control document and those rows commit in one SQLite transaction,
+which keeps them at the same revision even if the process or machine stops
+mid-save. `product-state.json` is still written as a small compatibility
+snapshot and is the import format for legacy documents, but it is not the row
+store. Daily backups and `/api/export` remain self-contained full JSON documents
+that include those rows, so either one can be restored without copying the
+SQLite database.
+
 The record is also the intent: a turn that was admitted and never wrote a word
 still leaves a visible interrupted task instead of disappearing. The same is true
 of a **Prism** marble — one caught mid-dispatch restarts `blocked`, keeps its
 conversation, says why on its roster row, and is dispatchable again instead of
 sitting `working` forever behind a refused dispatch.
 
-Writes are durable past the process: the document and the live records are
-written to a temporary file, `fsync`ed, renamed over the old bytes, and the
-parent directory is synced. That is the difference between surviving `kill -9`
-and surviving a power loss.
+Writes are durable past the process: the SQLite store uses full-synchronous
+transactions, while the JSON snapshot and live records are written to a
+temporary file, `fsync`ed, renamed over the old bytes, and the parent directory
+is synced. That is the difference between surviving `kill -9` and surviving a
+power loss.
 
 ### Switching surface
 
@@ -1545,16 +1559,23 @@ Startup prints the listen address, workspace, data directory, posture, presence,
 routine and memory counts, and the notification channels in use, plus the
 machine's Tailscale IPv4 address when `tailscale` is installed.
 
-The data directory holds the runtime sessions and the product document
-(`product-state.json`). Override it with `--data-dir` or
+The data directory holds the runtime sessions, the compact product snapshot
+(`product-state.json`), and the authoritative append-only row store
+(`product-state.sqlite3`). Override it with `--data-dir` or
 `GLASS_MARBLE_DATA_DIR`; the default is `$XDG_DATA_HOME/glass-marble`, then
-`~/.local/share/glass-marble`.
+`~/.local/share/glass-marble`. Keep the JSON and SQLite files in the same data
+directory; copying only the compact JSON snapshot does not copy transcript,
+outcome, or council history.
 
-The document is replaced atomically, so a crash leaves one complete revision.
-If it is ever unreadable, startup does not treat that as an empty assistant: it
-restores the newest daily backup and moves the bad file aside as
-`product-state.corrupt-<millis>.json`. With no backup available it refuses to
-start and names the file, so a first write cannot erase what is still there.
+The document and row store are replaced atomically inside SQLite, and the JSON
+snapshot is replaced atomically afterward, so a crash leaves one complete
+revision in the authoritative store. Startup never treats unreadable durable
+state as an empty assistant. A damaged or missing SQLite store falls back to
+the newest daily backup, while a damaged JSON snapshot is ignored whenever the
+SQLite store is intact and is rewritten by the next durable save. Unreadable
+files are moved aside as `product-state.corrupt-<millis>.json` or
+`product-state.corrupt-<millis>.sqlite3`. With no backup available startup
+refuses and names the file, so a first write cannot erase what is still there.
 Restore deliberately, with the service stopped:
 
 ```text
@@ -1562,8 +1583,9 @@ glass-marble restore                      # newest daily backup
 glass-marble restore --from ~/marble-export.json  # an /api/export download
 ```
 
-The document being replaced is copied aside as
-`product-state.replaced-<millis>.json`, so a restore is also reversible.
+When the live document can still be loaded, the document being replaced is
+copied aside as a self-contained `product-state.replaced-<millis>.json`, so a
+restore is also reversible.
 
 If you need TLS, put Tailscale in front of the loopback listener instead of
 terminating TLS in Marble:

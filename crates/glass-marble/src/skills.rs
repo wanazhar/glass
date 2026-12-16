@@ -386,12 +386,7 @@ fn credential_isolation_error(
     let data_dir = store.data_dir()?;
     let data_dir = canonical_path(data_dir);
     let workspace = canonical_path(workspace);
-    let mut protected = vec![
-        data_dir.join("vault"),
-        data_dir.join("connectors"),
-        data_dir.join("diagnostics"),
-        data_dir.join("product-state.json"),
-    ];
+    let mut protected = crate::store::protected_data_paths(&data_dir);
     // Startup publishes the complete protected set, including token files
     // that may live outside the data directory. Keep those exact entries in
     // the preflight instead of rediscovering only the conventional paths.

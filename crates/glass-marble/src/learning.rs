@@ -548,7 +548,10 @@ pub struct LearningDigest {
 pub struct LearningState {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<LearnedRule>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::state::omit_append_only_or_empty"
+    )]
     pub outcomes: Vec<TaskOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<LearningDigest>,

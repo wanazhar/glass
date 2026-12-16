@@ -29,8 +29,8 @@ pub const MARBLE_LIST: &str = "glass.marble.list";
 /// Lead only: pass the whole request to another Marble, which replies to the
 /// person directly.
 pub const MARBLE_HANDOFF: &str = "glass.marble.handoff";
-/// Lead only: send parts of a request to several Marbles and resume with their
-/// replies.
+/// Send parts of a request to several Marbles and resume with their replies.
+/// Outside group rounds only Lead orchestrates this way.
 pub const MARBLE_DELEGATE: &str = "glass.marble.delegate";
 /// This Marble's real tools, with when and how to use each.
 pub const TOOLS_LIST: &str = "glass.tools.list";
@@ -137,7 +137,8 @@ pub const MARBLE_TOOLS: &[&str] = &[
     crate::desktop::DESKTOP_WAIT,
 ];
 
-/// Tools only the Lead holds: delegation and orchestration.
+/// Tools hidden from non-Leads outside group rounds. Inside a group round,
+/// delegation is a peer tool while handoff remains Lead-only.
 pub const LEAD_TOOLS: &[&str] = &[MARBLE_HANDOFF, MARBLE_DELEGATE];
 
 /// Core's own tools a Marble can be given, one by one.
@@ -950,8 +951,9 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: MARBLE_DELEGATE.into(),
-            description: "Lead only. Send parts of a request to several Marbles at once, then \
-                 end your turn. You continue in a new step with all their replies to combine."
+            description: "Send parts of a request to several Marbles at once, then end your \
+                 turn. You continue in a new step with all their replies to combine. Outside \
+                 group rounds only Lead orchestrates this way."
                 .into(),
             input_schema: json!({
                 "type": "object",

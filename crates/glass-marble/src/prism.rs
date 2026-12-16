@@ -170,6 +170,7 @@ const BASE_HOST_TOOLS: &[&str] = &[
     WORKSPACE_SEARCH,
     WORKSPACE_WRITE,
     crate::tools::MARBLE_ASK,
+    crate::tools::MARBLE_DELEGATE,
     crate::tools::ROUTINE_LIST,
     crate::tools::CONNECTOR_LIST,
     crate::tools::CONNECTOR_OAUTH_START,
@@ -193,6 +194,7 @@ const AUTHORING_HOST_TOOLS: &[&str] = &[
     WORKSPACE_SEARCH,
     WORKSPACE_WRITE,
     crate::tools::MARBLE_ASK,
+    crate::tools::MARBLE_DELEGATE,
     crate::tools::ROUTINE_CREATE,
     crate::tools::ROUTINE_LIST,
     crate::tools::ROUTINE_UPDATE,
@@ -249,7 +251,8 @@ const LEAD_ALLOWED: &[&str] = &[
 ];
 
 /// Built-in role access: (Core tools, Marble tools). Every role starts with
-/// the base shell/browser/workspace kit; Lead alone hands off and orchestrates.
+/// the base shell/browser/workspace kit; Lead alone hands off, while delegation
+/// is held by the team and becomes visible to non-Leads inside group rounds.
 pub(crate) fn role_tools(id: &str) -> Option<(Vec<String>, Vec<&'static str>)> {
     let owned = |names: &[&str]| names.iter().map(|name| (*name).to_string()).collect();
     let with_browser = |mut names: Vec<String>, access: &[&str]| {
@@ -295,10 +298,12 @@ pub(crate) fn role_tools(id: &str) -> Option<(Vec<String>, Vec<&'static str>)> {
 }
 
 /// Build 27 gives every built-in role the base shell/browser/workspace kit;
-/// build 28 introduces team-board coordination. Older role-shaped saved cards
-/// receive only the capabilities they lacked because of the old role split or
-/// additive host features, never capabilities an owner removed.
-const TOOLS_VERSION: u8 = 28;
+/// build 28 introduces team-board coordination, and build 29 lets non-Leads
+/// hold delegation for peer orchestration inside group rounds. Older
+/// role-shaped saved cards receive only the capabilities they lacked because
+/// of the old role split or additive host features, never capabilities an
+/// owner removed.
+const TOOLS_VERSION: u8 = 29;
 const CUSTOM_TOOLS_VERSION: u8 = 20;
 
 const BUILD24_HOST_TOOLS: &[&str] = &[
@@ -714,6 +719,18 @@ impl PrismState {
             } else if !card.tools.allows(crate::tools::MARBLE_ASK) {
                 card.tools.allowed.push(crate::tools::MARBLE_ASK.into());
             }
+            // Delegation was impossible for a non-Lead before build 29, so its
+            // absence there cannot be a deliberate owner restriction. Lead's
+            // existing grants are left untouched because removal did have an
+            // effect outside group rounds.
+            if starting_version < 29
+                && id != "lead"
+                && !card.tools.allows(crate::tools::MARBLE_DELEGATE)
+            {
+                card.tools
+                    .allowed
+                    .push(crate::tools::MARBLE_DELEGATE.into());
+            }
             let _ = card.tools.validate();
         };
         for agent in &mut self.marbles {
@@ -741,7 +758,7 @@ impl PrismState {
                         allowed: ToolRouter::catalog()
                             .into_iter()
                             .map(|tool| tool.name)
-                            .filter(|name| !crate::tools::LEAD_TOOLS.contains(&name.as_str()))
+                            .filter(|name| name.as_str() != crate::tools::MARBLE_HANDOFF)
                             .collect(),
                         pebbles: None,
                     },
@@ -4196,11 +4213,89 @@ mod tests {
                 allowed.contains(&crate::tools::BOARD_UPDATE),
                 "{role} team board"
             );
+            assert!(
+                allowed.contains(&crate::tools::MARBLE_DELEGATE),
+                "{role} group delegation"
+            );
         }
         let (lead, _) = role_tools("lead").unwrap();
         assert!(lead.contains(&crate::tools::DESKTOP_CONTROL.to_string()));
         let (engineer, _) = role_tools("engineer").unwrap();
         assert!(!engineer.contains(&crate::tools::DESKTOP_CONTROL.to_string()));
+    }
+
+    #[test]
+    fn build29_grants_group_delegation_to_nonleads_without_restoring_lead_removals() {
+        let mut state = PrismState::default();
+        assert!(state.install_template());
+        for id in ["researcher", "engineer"] {
+            let card = state
+                .marbles
+                .iter_mut()
+                .find(|marble| marble.id == id)
+                .unwrap()
+                .card
+                .as_mut()
+                .unwrap();
+            card.tools
+                .allowed
+                .retain(|tool| tool != crate::tools::MARBLE_DELEGATE);
+        }
+        let custom_id = state
+            .add("Scout", "research", "star", 180, "", "")
+            .unwrap()
+            .id
+            .clone();
+        let default_card = state.default_card.clone();
+        let custom = state.find_mut(&custom_id).unwrap();
+        custom.card = default_card;
+        custom
+            .card
+            .as_mut()
+            .unwrap()
+            .tools
+            .allowed
+            .retain(|tool| tool != crate::tools::MARBLE_DELEGATE);
+        state
+            .marbles
+            .iter_mut()
+            .find(|marble| marble.id == "lead")
+            .unwrap()
+            .card
+            .as_mut()
+            .unwrap()
+            .tools
+            .allowed
+            .retain(|tool| tool != crate::tools::MARBLE_DELEGATE);
+        state.tools_version = TOOLS_VERSION - 1;
+
+        assert!(state.upgrade_tools());
+        for id in ["researcher", "engineer", custom_id.as_str()] {
+            let card = state
+                .marbles
+                .iter()
+                .find(|marble| marble.id == id)
+                .unwrap()
+                .card
+                .as_ref()
+                .unwrap();
+            assert!(
+                card.tools.allows(crate::tools::MARBLE_DELEGATE),
+                "{id} gains group delegation"
+            );
+        }
+        let lead = state
+            .marbles
+            .iter()
+            .find(|marble| marble.id == "lead")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap();
+        assert!(
+            !lead.tools.allows(crate::tools::MARBLE_DELEGATE),
+            "a deliberate Lead removal is not resurrected"
+        );
     }
 
     #[test]
@@ -4299,7 +4394,7 @@ mod tests {
     fn v26_role_cards_gain_only_the_base_capabilities_the_old_split_denied() {
         let mut state = PrismState::default();
         assert!(state.install_template());
-        state.tools_version = TOOLS_VERSION - 1;
+        state.tools_version = 27;
         for role in ["lead", "reviewer"] {
             let card = state
                 .marbles
@@ -4337,7 +4432,7 @@ mod tests {
     fn v26_upgrade_preserves_a_browser_removal_while_adding_previously_missing_tools() {
         let mut state = PrismState::default();
         assert!(state.install_template());
-        state.tools_version = TOOLS_VERSION - 1;
+        state.tools_version = 27;
         let researcher = state
             .marbles
             .iter_mut()
@@ -4371,7 +4466,7 @@ mod tests {
     fn v26_upgrade_preserves_desktop_and_sign_in_removals() {
         let mut state = PrismState::default();
         assert!(state.install_template());
-        state.tools_version = TOOLS_VERSION - 1;
+        state.tools_version = 27;
         let lead = state
             .marbles
             .iter_mut()

@@ -2355,11 +2355,14 @@ impl Conversation {
             let mut catalog = self.router.session_catalog(&self.roster, browser, desktop);
             if let Some(policy) = &self.agent_tools {
                 let lead = self.is_lead;
+                let group_round =
+                    crate::everyone::is_group_round_session(&self.active_conversation);
                 catalog.retain(|tool| {
                     let name = tool.name.as_str();
                     let lead_only = crate::tools::LEAD_TOOLS.contains(&name);
+                    let group_delegate = group_round && name == crate::tools::MARBLE_DELEGATE;
                     (policy.allows_host_tool(name) || crate::toolbook::always_held(name))
-                        && (!lead_only || lead)
+                        && (!lead_only || lead || group_delegate)
                         && (!matches!(
                             name,
                             crate::tools::MARBLE_ASK
@@ -2592,7 +2595,13 @@ impl Conversation {
             .iter()
             .map(|tool| format!("glass.browser.{}", tool.name.trim_start_matches("browser_")))
             .collect::<Vec<_>>();
-        let mut tools = crate::toolbook::effective_tools(policy, self.is_lead, &browser_names);
+        let group_round = crate::everyone::is_group_round_session(&self.active_conversation);
+        let mut tools = crate::toolbook::effective_tools_in_group(
+            policy,
+            self.is_lead,
+            &browser_names,
+            group_round,
+        );
         if !self.router.desktop_available() {
             tools.retain(|tool| !crate::desktop::DESKTOP_TOOLS.contains(&tool.name.as_str()));
         }
@@ -2638,7 +2647,7 @@ impl Conversation {
         conversation_id: &str,
     ) -> String {
         let tools = self.effective_tool_infos(card);
-        let group_round = crate::everyone::is_group_session(conversation_id);
+        let group_round = crate::everyone::is_group_round_session(conversation_id);
         let others: Vec<(String, String)> = state
             .prism
             .marbles
@@ -7513,6 +7522,66 @@ mod tests {
             "an unknown category cannot become remembered standing consent"
         );
         crate::human::close(&unknown_ticket);
+    }
+
+    #[test]
+    fn group_round_catalog_offers_peer_delegation_without_handoff() {
+        let root = std::env::temp_dir().join(format!(
+            "marble-group-delegate-catalog-{}",
+            std::process::id()
+        ));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let mut conversation = control_test_conversation(
+            &root,
+            &workspace,
+            ApprovalInbox::default(),
+            EventBus::default(),
+        );
+        conversation.agent_tools = Some(crate::tools::AgentTools {
+            native: Vec::new(),
+            allowed: vec![crate::tools::MARBLE_DELEGATE.into()],
+            pebbles: None,
+        });
+        conversation.set_roster(vec!["Engineer".into()], false);
+
+        conversation.set_active("chat-private", "");
+        let outside = conversation.tool_options(false);
+        assert!(
+            !outside
+                .tools
+                .iter()
+                .any(|tool| tool.name == crate::tools::MARBLE_DELEGATE),
+            "delegation stays Lead-only outside group rounds"
+        );
+
+        conversation.set_active("everyone-session-thread-1__researcher", "task-group");
+        let everyone = conversation.tool_options(false);
+        assert!(
+            everyone
+                .tools
+                .iter()
+                .any(|tool| tool.name == crate::tools::MARBLE_DELEGATE),
+            "delegation reaches an Everyone round engine catalog"
+        );
+
+        conversation.set_active("everyone-session-group-thread-1__researcher", "task-group");
+        let inside = conversation.tool_options(false);
+        assert!(
+            inside
+                .tools
+                .iter()
+                .any(|tool| tool.name == crate::tools::MARBLE_DELEGATE),
+            "delegation reaches the group-round engine catalog"
+        );
+        assert!(
+            !inside
+                .tools
+                .iter()
+                .any(|tool| tool.name == crate::tools::MARBLE_HANDOFF),
+            "handoff does not become a peer tool"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Observe/read-only still strips the shell: the exact tools that change

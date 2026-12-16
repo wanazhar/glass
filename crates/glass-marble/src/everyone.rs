@@ -141,6 +141,13 @@ pub(crate) fn is_group_session(id: &str) -> bool {
     group_session_thread(id).is_some()
 }
 
+/// Whether one hidden engine session belongs to a multi-Marble round: either
+/// the shared Everyone plane or an explicit group thread. Ticket sessions for
+/// ordinary private threads stay outside the round-only peer-routing rules.
+pub(crate) fn is_group_round_session(id: &str) -> bool {
+    is_session(id) || is_group_session(id)
+}
+
 pub(crate) fn group_session_thread(id: &str) -> Option<&str> {
     let rest = id
         .strip_prefix(SESSION_PREFIX)
@@ -858,6 +865,28 @@ pub fn record_handoff(
 mod tests {
     use super::*;
     use crate::prism::PrismState;
+
+    #[test]
+    fn group_round_sessions_cover_everyone_and_group_threads_but_not_private_tickets() {
+        assert!(is_group_round_session(&session_id("researcher", None)));
+        assert!(is_group_round_session(&session_id(
+            "researcher",
+            Some("thread-1")
+        )));
+        assert!(is_group_round_session(&session_id(
+            "researcher",
+            Some("group-thread-1")
+        )));
+        assert!(is_group_round_session(&ticket_session_id(
+            "researcher",
+            "group-thread-1"
+        )));
+        assert!(!is_group_round_session(&ticket_session_id(
+            "researcher",
+            "thread-1"
+        )));
+        assert!(!is_group_round_session("chat-private"));
+    }
 
     #[test]
     fn handoff_line_names_the_route_mode_in_plain_words() {

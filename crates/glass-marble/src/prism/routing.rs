@@ -374,7 +374,11 @@ impl PrismPool {
     }
 
     /// The tools `marble` holds right now, as its manual lists them.
-    pub(crate) fn held_tools(&self, marble: &PrismMarble) -> Vec<toolbook::ToolInfo> {
+    pub(crate) fn held_tools(
+        &self,
+        marble: &PrismMarble,
+        group_round: bool,
+    ) -> Vec<toolbook::ToolInfo> {
         let (read_only, alone) = {
             let state = self.lock_state();
             (
@@ -386,7 +390,7 @@ impl PrismPool {
                     .all(|other| other.id == marble.id),
             )
         };
-        self.held_tools_scoped(marble, read_only, alone)
+        self.held_tools_scoped(marble, read_only, alone, group_round)
     }
 
     /// `held_tools` with the control posture already read out of the state
@@ -396,6 +400,7 @@ impl PrismPool {
         marble: &PrismMarble,
         read_only: bool,
         alone: bool,
+        group_round: bool,
     ) -> Vec<toolbook::ToolInfo> {
         let all = crate::tools::AgentTools {
             native: crate::tools::all_native_tools(),
@@ -412,10 +417,11 @@ impl PrismPool {
                 .map(|tool| format!("glass.browser.{}", tool.name.trim_start_matches("browser_")))
                 .collect::<Vec<_>>()
         });
-        let mut tools = toolbook::effective_tools(
+        let mut tools = toolbook::effective_tools_in_group(
             policy,
             marble.id == "lead",
             browser.as_deref().unwrap_or_default(),
+            group_round,
         );
         if !cfg!(target_os = "linux") || self.desktop.is_none() {
             tools.retain(|tool| !crate::desktop::DESKTOP_TOOLS.contains(&tool.name.as_str()));
@@ -465,12 +471,13 @@ impl PrismPool {
         let Some(marble) = self.marble_by_id(owner) else {
             return ToolOutcome::error("this Marble was removed from the roster");
         };
-        let held = self.held_tools(&marble);
+        let group_round = crate::everyone::is_group_round_session(&scope.conversation_id);
+        let held = self.held_tools(&marble, group_round);
         if !held.iter().any(|tool| tool.name == name) {
             return ToolOutcome::error(format!(
                 "you do not hold {name}. Call glass.tools.list to see your tools{}",
-                if matches!(name, MARBLE_HANDOFF | MARBLE_DELEGATE) {
-                    "; only Lead hands off and orchestrates, so ask with glass.marble.ask or answer yourself"
+                if name == MARBLE_HANDOFF || (name == MARBLE_DELEGATE && !group_round) {
+                    "; only Lead hands off and orchestrates outside a group round, so ask with glass.marble.ask or answer yourself"
                 } else {
                     ""
                 }
@@ -1312,6 +1319,11 @@ Task:
             let Some(task) = state.tasks.iter().find(|task| task.id == task_id).cloned() else {
                 return ToolOutcome::error("unknown task");
             };
+            let task_owner = if task.marble_id.is_empty() {
+                "marble"
+            } else {
+                task.marble_id.as_str()
+            };
             let valid_owners = state
                 .prism
                 .marbles
@@ -1344,7 +1356,7 @@ Task:
                     };
                     let controls_item = existing.owner_marble_id == marble.id
                         || marble.id == "lead"
-                        || task.marble_id == marble.id;
+                        || task_owner == marble.id;
                     if !controls_item {
                         return ToolOutcome::error("this board item belongs to another Marble");
                     }
@@ -1379,7 +1391,7 @@ Task:
                     if !valid_owner(owner) {
                         return ToolOutcome::error("unknown owner Marble");
                     }
-                    if owner != marble.id && marble.id != "lead" && task.marble_id != marble.id {
+                    if owner != marble.id && marble.id != "lead" && task_owner != marble.id {
                         return ToolOutcome::error(
                             "only Lead or the task owner can assign a board item to another Marble",
                         );
@@ -2913,7 +2925,7 @@ Task:
                     .iter()
                     .all(|other| other.id == marble.id);
                 let tools: Vec<String> = self
-                    .held_tools_scoped(marble, read_only, alone)
+                    .held_tools_scoped(marble, read_only, alone, false)
                     .into_iter()
                     .filter(|tool| !toolbook::always_held(&tool.name))
                     .map(|tool| tool.label)
@@ -2984,14 +2996,18 @@ Task:
         mode: RouteMode,
         arguments: &Value,
     ) -> ToolOutcome {
-        if crate::everyone::is_group_session(&scope.conversation_id) {
+        let group_round = crate::everyone::is_group_round_session(&scope.conversation_id);
+        if group_round && mode == RouteMode::Handoff {
             return ToolOutcome::error(
-                "asking, handing off and delegating are refused in a group round; @mention the Marble in your reply instead",
+                "handing off is refused in a group round; ask or delegate to a teammate instead",
             );
         }
-        if matches!(mode, RouteMode::Handoff | RouteMode::Delegate) && asker.id != "lead" {
+        if !group_round
+            && matches!(mode, RouteMode::Handoff | RouteMode::Delegate)
+            && asker.id != "lead"
+        {
             return ToolOutcome::error(
-                "only Lead hands off and orchestrates; use glass.marble.ask for one question",
+                "only Lead hands off and orchestrates outside a group round; use glass.marble.ask for one question",
             );
         }
         let tasks: Vec<(String, String)> = match mode {
@@ -5080,6 +5096,194 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn group_scope(pool: &Arc<PrismPool>, marble: &str, task: &str) -> (ToolScope, String) {
+        let thread = {
+            let mut state = pool.lock_state();
+            if state.prism.get("researcher").is_none() {
+                state.prism.install_template();
+            }
+            let group = crate::threads::GroupThread {
+                members: vec![
+                    "lead".into(),
+                    "researcher".into(),
+                    "engineer".into(),
+                    "reviewer".into(),
+                ],
+                goal: "finish the group task".into(),
+                done_when: "the answer is complete".into(),
+                ..Default::default()
+            };
+            let thread = state.start_group_thread("Team work", group);
+            state.upsert_task(crate::state::TaskRecord {
+                id: task.into(),
+                conversation_id: crate::threads::GROUP_CONVERSATION.into(),
+                marble_id: marble.into(),
+                status: "running".into(),
+                owner: "prism".into(),
+                prompt: "answer as a team".into(),
+                ..Default::default()
+            });
+            state.bind_thread(task, Some(&thread.id));
+            thread.id
+        };
+        (
+            ToolScope::new(crate::everyone::session_id(marble, Some(&thread)), task),
+            thread,
+        )
+    }
+
+    #[test]
+    fn group_round_peers_can_ask_and_delegate_with_inline_rows() {
+        let root = std::env::temp_dir().join(format!(
+            "marble-group-peer-route-{}",
+            crate::next_request_id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let pool = test_pool(&root);
+        let (ask_scope, thread) = group_scope(&pool, "researcher", "task-group-ask");
+
+        let asked = pool.marble_tool(
+            "researcher",
+            &root,
+            &ask_scope,
+            MARBLE_ASK,
+            &json!({"to":"Engineer","question":"check the implementation constraint"}),
+        );
+        assert!(!asked.is_error, "a peer ask is admitted: {asked:?}");
+        {
+            let state = pool.lock_state();
+            assert!(
+                state.transcript.iter().any(|entry| {
+                    entry.kind == "handoff"
+                        && entry.task_id == ask_scope.task_id
+                        && entry.thread_id.as_deref() == Some(thread.as_str())
+                }),
+                "the ask posts inline in the group thread"
+            );
+        }
+
+        let (delegate_scope, _) = group_scope(&pool, "researcher", "task-group-delegate");
+        let delegated = pool.marble_tool(
+            "researcher",
+            &root,
+            &delegate_scope,
+            MARBLE_DELEGATE,
+            &json!({"tasks":[
+                {"to":"Engineer","brief":"check the implementation constraint"},
+                {"to":"Reviewer","brief":"check the release risk"}
+            ]}),
+        );
+        assert!(
+            !delegated.is_error,
+            "a peer delegation is admitted inside the group round: {delegated:?}"
+        );
+
+        let everyone_scope = ToolScope::new(
+            crate::everyone::session_id("researcher", Some("thread-everyone")),
+            "task-everyone-delegate",
+        );
+        let everyone_delegated = pool.marble_tool(
+            "researcher",
+            &root,
+            &everyone_scope,
+            MARBLE_DELEGATE,
+            &json!({"tasks":[{"to":"Engineer","brief":"check the shared-plane constraint"}]}),
+        );
+        assert!(
+            !everyone_delegated.is_error,
+            "peer delegation is also admitted in an Everyone round: {everyone_delegated:?}"
+        );
+
+        let outside = ToolScope::new("chat-private", "task-private-delegate");
+        let refused = pool.marble_tool(
+            "researcher",
+            &root,
+            &outside,
+            MARBLE_DELEGATE,
+            &json!({"tasks":[{"to":"Engineer","brief":"check the constraint"}]}),
+        );
+        assert!(refused.is_error);
+        assert!(
+            refused.text.contains("only Lead") || refused.text.contains("you do not hold"),
+            "outside the group delegation remains Lead orchestration: {refused:?}"
+        );
+
+        let (lead_scope, _) = group_scope(&pool, "lead", "task-group-handoff");
+        let handoff = pool.marble_tool(
+            "lead",
+            &root,
+            &lead_scope,
+            MARBLE_HANDOFF,
+            &json!({"to":"Engineer","brief":"take over the group task"}),
+        );
+        assert!(handoff.is_error);
+        assert!(
+            handoff
+                .text
+                .contains("handing off is refused in a group round")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn group_round_peer_routing_keeps_loop_depth_and_count_guards() {
+        let root = std::env::temp_dir().join(format!(
+            "marble-group-route-guards-{}",
+            crate::next_request_id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let pool = test_pool(&root);
+
+        let (cycle_scope, _) = group_scope(&pool, "researcher", "task-group-cycle");
+        pool.task_chains
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(cycle_scope.task_id.clone(), vec!["engineer".into()]);
+        let cycle = pool.marble_tool(
+            "researcher",
+            &root,
+            &cycle_scope,
+            MARBLE_ASK,
+            &json!({"to":"Engineer","question":"answer back"}),
+        );
+        assert!(cycle.is_error);
+        assert!(cycle.text.contains("already waiting on this chain"));
+
+        let (depth_scope, _) = group_scope(&pool, "researcher", "task-group-depth");
+        pool.task_chains
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(
+                depth_scope.task_id.clone(),
+                vec!["lead".into(), "engineer".into()],
+            );
+        let depth = pool.marble_tool(
+            "researcher",
+            &root,
+            &depth_scope,
+            MARBLE_ASK,
+            &json!({"to":"Reviewer","question":"check one fact"}),
+        );
+        assert!(depth.is_error);
+        assert!(depth.text.contains("already been passed along twice"));
+
+        let (count_scope, _) = group_scope(&pool, "researcher", "task-group-count");
+        pool.ask_counts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(count_scope.task_id.clone(), MAX_ASKS);
+        let count = pool.marble_tool(
+            "researcher",
+            &root,
+            &count_scope,
+            MARBLE_ASK,
+            &json!({"to":"Engineer","question":"check one fact"}),
+        );
+        assert!(count.is_error);
+        assert!(count.text.contains("already asked"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn board_update_creates_updates_and_protects_item_ownership() {
         let root =
@@ -5166,6 +5370,64 @@ mod tests {
         );
         assert!(refused.is_error, "another owner cannot update it");
         assert!(refused.text.contains("belongs to another Marble"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn board_default_marble_manages_tasks_with_an_empty_owner_id() {
+        let root = std::env::temp_dir().join(format!(
+            "marble-board-default-owner-{}",
+            crate::next_request_id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let pool = test_pool(&root);
+        let scout_id = {
+            let mut state = pool.lock_state();
+            state.upsert_task(crate::state::TaskRecord {
+                id: "task-default-owner".into(),
+                conversation_id: "chat".into(),
+                marble_id: String::new(),
+                status: "running".into(),
+                owner: "agent".into(),
+                ..Default::default()
+            });
+            state
+                .prism
+                .add("Scout", "research", "star", 180, "", "")
+                .unwrap()
+                .id
+                .clone()
+        };
+        let scope = ToolScope::new("chat", "task-default-owner");
+
+        let assigned = pool.marble_tool(
+            "marble",
+            &root,
+            &scope,
+            BOARD_UPDATE,
+            &json!({"task":"task-default-owner","owner":scout_id,"title":"research slice"}),
+        );
+        assert!(
+            !assigned.is_error,
+            "the default Marble assigns its own task's slices: {assigned:?}"
+        );
+        let assigned: Value = serde_json::from_str(&assigned.text).unwrap();
+        let item_id = assigned["board"]["items"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let updated = pool.marble_tool(
+            "marble",
+            &root,
+            &scope,
+            BOARD_UPDATE,
+            &json!({"task":"task-default-owner","item":item_id,"status":"running"}),
+        );
+        assert!(
+            !updated.is_error,
+            "the default Marble manages another owner's item on its own task: {updated:?}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

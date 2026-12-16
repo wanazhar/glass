@@ -282,6 +282,55 @@ Each running turn appears in the roster as `working`; a settled one shows
 and the iOS app draw a marble as one shape with two eyes and carry its state in
 motion on that same object, so a roster can be read without reading every name.
 
+### Team boards and peer coordination
+
+Every durable task has one typed team board. Boards are added to existing tasks
+when they are first read, survive restart with the task document, and disappear
+when their task is pruned. A board item is one owned implementation slice:
+
+```json
+{
+  "id":"board-item-…",
+  "ownerMarbleId":"engineer",
+  "title":"implementation slice",
+  "status":"queued|running|blocked|succeeded|failed|cancelled",
+  "blockedOn":"what the owner is waiting for",
+  "handoffNote":{"done":"safe text","next":"safe text","files":["path"]}
+}
+```
+
+`blockedOn` is meaningful only while the item is `blocked`; moving to another
+status clears it. `handoffNote` carries the next owner's context: what is done,
+what comes next, and the relevant files. Sending an empty handoff object clears
+a completed note. Boards hold at most 64 items.
+
+The authenticated routes are:
+
+```text
+GET  /api/tasks/{id}/board
+POST /api/tasks/{id}/board/items                  {"ownerMarbleId":"engineer","title":"implementation slice"}
+POST /api/tasks/{id}/board/items/{itemId}/update  {"status":"blocked","blockedOn":"waiting on review"}
+```
+
+Each response is `{"board": …}`. Mutations persist immediately and publish the
+ordinary `task.updated` invalidation so clients reload the board. Create and
+update validation failures return `400 invalid_board_item`; unknown tasks,
+marbles, boards, or items return their corresponding `404` error.
+
+Marbles use `glass.board.update` with `{task,item?,owner?,title?,status?,
+blockedOn?,handoffNote?}`. Omitting `item` creates a slice, owned by the caller
+unless Lead or the task owner assigns it to another Marble. An item's owner,
+Lead, or the task owner may update it; only Lead or the task owner may assign
+it to someone else. The default Marble owns turn tasks whose stored
+`marbleId` is empty.
+
+Inside an Everyone or group round, a member may use `glass.marble.ask` or
+`glass.marble.delegate` with another teammate. The request is written inline as
+a handoff row, the work still runs in its isolated ticket session, and the
+existing chain, depth, and per-turn count guards refuse loops.
+`glass.marble.handoff` remains refused inside a round; outside one, handoff and orchestration
+remain Lead-only.
+
 ## Tooling
 
 A marble reaches for two kinds of tool, and the difference matters to anyone
@@ -954,6 +1003,9 @@ recognition rather than falling back to a network service.
 | `/api/turns/steer` | POST | Correct the running turn (`text`, optional `taskId` and `conversationId`) |
 | `/api/turns/retry` | POST | Repeat the newest failed, cancelled, or interrupted turn (`taskId` or `conversationId` to choose one) |
 | `/api/tasks/{id}/cancel` | POST | Remove a queued task before execution (`200`, cancelled), or request cancellation of a running task (`202`); settled tasks return `409`, unknown tasks `404` |
+| `/api/tasks/{id}/board` | GET | Read the task's durable team board, creating the compatibility backfill for an older task |
+| `/api/tasks/{id}/board/items` | POST | Add one owned team-board item (`ownerMarbleId`, `title`) and return `{"board":…}` |
+| `/api/tasks/{id}/board/items/{itemId}/update` | POST | Update one item's owner, title, status, blocked reason, or structured handoff note and return `{"board":…}` |
 | `/api/approvals/{id}/allow` and `/deny` | POST | Answer one pending governed tool; `{"remember":true}` records a standing grant and `{"remember":"session","expiresInMs":…}` records a bounded session grant |
 | `/api/control` | GET | Control document: posture, pause, grants, denied paths, ledger, queue, and the workspace crate map (`null` outside a Rust workspace) |
 | `/api/control/profile` | POST | Select `observe`, `workspace`, or `unattended` |

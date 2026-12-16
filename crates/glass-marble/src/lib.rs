@@ -30,6 +30,7 @@ pub mod crates;
 pub mod desktop;
 pub mod desktop_webrtc;
 pub mod diagnostics;
+pub(crate) mod email;
 pub mod events;
 pub mod everyone;
 pub mod failure;

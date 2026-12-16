@@ -124,6 +124,7 @@ page, section, anchor, and body-only changes against a base commit.
   [`glass-marble`](../crates/glass-marble/README.md),
   [`glass-runtime-client`](../crates/glass-runtime-client/README.md),
   [`glass-mod-api`](../crates/glass-mod-api/README.md),
+  [`glass-net-policy`](../crates/glass-net-policy/README.md),
   [`glass-redaction`](../crates/glass-redaction/README.md), and
   [`glass-tui`](../crates/glass-tui/README.md). These are Cargo workspace
   members, not additional user-facing Glass products.

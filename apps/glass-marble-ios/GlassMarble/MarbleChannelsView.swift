@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Slack/email channels and their draft-and-confirm queue.
 struct MarbleChannelsView: View {
@@ -219,7 +220,7 @@ private struct MarbleChannelDraftRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(draft.subject?.isEmpty == false ? draft.subject! : draft.target)
+                Text(displayTitle)
                     .font(MarbleFont.body)
                     .lineLimit(1)
                 Spacer(minLength: 8)
@@ -238,8 +239,17 @@ private struct MarbleChannelDraftRow: View {
         .padding(.vertical, 2)
     }
 
+    private var channel: MarbleChannel? {
+        channels.first { $0.id == draft.channelId }
+    }
+
+    private var displayTitle: String {
+        if channel?.kind != "slack", let subject = draft.subject, !subject.isEmpty { return subject }
+        return draft.target
+    }
+
     private var channelName: String {
-        channels.first { $0.id == draft.channelId }?.name ?? draft.channelId
+        channel?.name ?? draft.channelId
     }
 }
 
@@ -288,11 +298,15 @@ private struct MarbleChannelCreateSheet: View {
             .marbleRowBackground()
             Section {
                 TextField(kind == "email" ? "Default recipient" : "Default channel", text: $outboundTarget)
-                Toggle("Send as you", isOn: $sendAsUser)
+                if kind == "email" {
+                    Toggle("Send as you", isOn: $sendAsUser)
+                }
             } header: {
                 Text("Outbound")
             } footer: {
-                Text("Sending as you still requires approval for each draft.")
+                Text(kind == "email"
+                     ? "Sending as you still requires approval for each draft."
+                     : "Slack posts use the app/bot identity.")
             }
             .marbleRowBackground()
             if let errorMessage {
@@ -305,6 +319,10 @@ private struct MarbleChannelCreateSheet: View {
         .marbleFormBackground()
         .navigationTitle("New channel")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: kind) {
+            connectorId = ""
+            if kind == "slack" { sendAsUser = false }
+        }
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { dismiss() }
@@ -318,7 +336,7 @@ private struct MarbleChannelCreateSheet: View {
 
     private func matchesKind(_ connector: MarbleConnector) -> Bool {
         if kind == "email" { return ["gmail", "email"].contains(connector.kind) }
-        return connector.kind == "slack" || connector.kind == "mcp"
+        return connector.kind == "slack"
     }
 
     private func create() async {
@@ -333,7 +351,7 @@ private struct MarbleChannelCreateSheet: View {
                 name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                 connectorId: connectorId.isEmpty ? nil : connectorId,
                 inbound: MarbleChannelInbound(enabled: inboundEnabled, addressOrChannel: inboundAddress),
-                outbound: MarbleChannelOutbound(defaultTarget: outboundTarget, sendAsUser: sendAsUser)
+                outbound: MarbleChannelOutbound(defaultTarget: outboundTarget, sendAsUser: kind == "email" && sendAsUser)
             )
             onCreate(channel)
             dismiss()
@@ -387,18 +405,27 @@ private struct MarbleChannelDetailView: View {
             Section("Inbound") {
                 Toggle("Receive messages", isOn: $edited.inbound.enabled)
                 TextField(edited.kind == "email" ? "Email address" : "Slack channel", text: $edited.inbound.addressOrChannel)
-                if let webhook = edited.inbound.webhookPath, !webhook.isEmpty {
-                    MarbleValueRow("Webhook", value: webhook)
+                if edited.kind == "slack", let webhook = edited.inbound.webhookPath, !webhook.isEmpty {
+                    MarbleValueRow("Slack Events API", value: webhook)
+                    Button {
+                        UIPasteboard.general.string = slackEventsURL(for: webhook)
+                    } label: {
+                        Label("Copy Events API URL", systemImage: "doc.on.doc")
+                    }
                 }
             }
             .marbleRowBackground()
             Section {
                 TextField(edited.kind == "email" ? "Default recipient" : "Default channel", text: $edited.outbound.defaultTarget)
-                Toggle("Send as you", isOn: $edited.outbound.sendAsUser)
+                if edited.kind == "email" {
+                    Toggle("Send as you", isOn: $edited.outbound.sendAsUser)
+                }
             } header: {
                 Text("Outbound")
             } footer: {
-                Text("Sending as you still asks before anything leaves the host.")
+                Text(edited.kind == "email"
+                     ? "Sending as you still asks before anything leaves the host."
+                     : "Slack posts use the app/bot identity.")
             }
             .marbleRowBackground()
             if !edited.lastError.isEmpty {
@@ -456,7 +483,15 @@ private struct MarbleChannelDetailView: View {
 
     private func connectorMatches(_ connector: MarbleConnector) -> Bool {
         if edited.kind == "email" { return ["gmail", "email"].contains(connector.kind) }
-        return connector.kind == "slack" || connector.kind == "mcp"
+        return connector.kind == "slack"
+    }
+
+    private func slackEventsURL(for path: String) -> String {
+        if path.hasPrefix("http://") || path.hasPrefix("https://") { return path }
+        var base = store.endpoint?.baseURL.absoluteString ?? ""
+        while base.hasSuffix("/") { base.removeLast() }
+        guard !base.isEmpty else { return path }
+        return base + (path.hasPrefix("/") ? path : "/\(path)")
     }
 
     private func patchJSON() -> MarbleJSON {
@@ -471,7 +506,7 @@ private struct MarbleChannelDetailView: View {
             ]),
             "outbound": .object([
                 "defaultTarget": .string(edited.outbound.defaultTarget),
-                "sendAsUser": .bool(edited.outbound.sendAsUser),
+                "sendAsUser": .bool(edited.kind == "email" && edited.outbound.sendAsUser),
             ]),
         ])
     }
@@ -589,10 +624,11 @@ private struct MarbleChannelDraftCreateSheet: View {
         errorMessage = nil
         defer { saving = false }
         do {
+            let trimmedSubject = subject.trimmingCharacters(in: .whitespacesAndNewlines)
             let draft = try await api.createChannelDraft(
                 channelId: channelId,
                 target: target.trimmingCharacters(in: .whitespacesAndNewlines),
-                subject: subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : subject,
+                subject: selectedChannel?.kind == "email" && !trimmedSubject.isEmpty ? trimmedSubject : nil,
                 body: bodyText
             )
             onCreate(draft)
@@ -718,7 +754,7 @@ private struct MarbleChannelDraftDetailView: View {
             let updated = try await api.updateChannelDraft(
                 id: edited.id,
                 target: edited.target,
-                subject: edited.subject,
+                subject: channel?.kind == "slack" ? "" : edited.subject,
                 body: edited.body
             )
             edited = updated

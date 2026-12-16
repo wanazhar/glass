@@ -613,7 +613,7 @@ impl PrismPool {
             PAGE_CREATE => self.page_create(&marble, scope, arguments),
             PAGE_UPDATE => self.page_update(&marble, arguments),
             PAGE_LIST => self.page_list(&marble),
-            MEDIA_GENERATE_IMAGE => self.media_generate_image(root, scope, arguments),
+            MEDIA_GENERATE_IMAGE => self.media_generate_image(&marble, root, scope, arguments),
             MEDIA_UPLOAD_DRIVE => self.media_upload_drive(&marble, root, scope, arguments),
             CONNECTOR_OAUTH_START => self.connector_oauth_start(&marble, scope, arguments),
             BROWSER_SIGN_IN_HANDOFF => {
@@ -3113,6 +3113,7 @@ Task:
     /// temporary workspace file exists solely because runtime frames are bounded.
     fn media_generate_image(
         &self,
+        marble: &PrismMarble,
         root: &Path,
         scope: &ToolScope,
         arguments: &Value,
@@ -3209,6 +3210,7 @@ Task:
             let snapshot = {
                 let mut state = self.lock_state();
                 let entry = state.task_usage.entry(scope.task_id.clone()).or_default();
+                entry.note_marble(&marble.id);
                 entry.add_usage(
                     usage["inputTokens"].as_u64().unwrap_or(0),
                     usage["outputTokens"].as_u64().unwrap_or(0),
@@ -5298,7 +5300,9 @@ for line in sys.stdin:
             .conversation_mut("chat-media")
             .private_storage = true;
         let scope = ToolScope::new("chat-media", "task-media");
+        let marble = pool.lock_state().prism.default_marble();
         let outcome = pool.media_generate_image(
+            &marble,
             &root,
             &scope,
             &json!({"prompt":"draw a small diagram","size":"1024x1024","purpose":"test"}),

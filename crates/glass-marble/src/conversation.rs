@@ -1875,7 +1875,21 @@ impl Conversation {
         };
         let mut state = product.lock().unwrap_or_else(|error| error.into_inner());
         let parts = crate::usage::runtime_usage_parts(usage);
+        let task_marble = state
+            .tasks
+            .iter()
+            .find(|task| task.id == task_id)
+            .map(|task| task.marble_id.clone())
+            .filter(|marble| !marble.is_empty())
+            .unwrap_or_else(|| {
+                if self.knowledge_owner.is_empty() {
+                    "marble".into()
+                } else {
+                    self.knowledge_owner.clone()
+                }
+            });
         let entry = state.task_usage.entry(task_id.to_owned()).or_default();
+        entry.note_marble(&task_marble);
         entry.add_usage(
             parts.input,
             parts.output,

@@ -4,6 +4,10 @@
 use crate::state::{ProductState, TaskUsage};
 use serde_json::{Value, json};
 
+/// Keep usage responses bounded even though durable aggregate rows outlive
+/// retained task objects. Totals still use every row.
+const USAGE_TASK_ROW_LIMIT: usize = 500;
+
 pub(crate) fn canonical_marble_id(id: &str) -> &str {
     if id.is_empty() { "marble" } else { id }
 }
@@ -98,14 +102,31 @@ pub(crate) fn limits_json(state: &ProductState, marble_id: &str) -> Value {
     })
 }
 
+/// Attribute one durable usage row. Rows written before ownership was stored
+/// fall back to their surviving task record; if even that is gone, the safest
+/// historical bucket is the default marble rather than dropping real spend.
+fn usage_owner_marble<'a>(task_marble: Option<&'a str>, usage: &'a TaskUsage) -> &'a str {
+    if !usage.marble_id.is_empty() {
+        canonical_marble_id(&usage.marble_id)
+    } else {
+        task_marble.map(canonical_marble_id).unwrap_or("marble")
+    }
+}
+
+fn task_marbles(state: &ProductState) -> std::collections::HashMap<&str, &str> {
+    state
+        .tasks
+        .iter()
+        .map(|task| (task.id.as_str(), task.marble_id.as_str()))
+        .collect()
+}
+
 fn usage_for_marble(state: &ProductState, marble_id: &str) -> TaskUsage {
     let marble_id = canonical_marble_id(marble_id);
+    let task_marbles = task_marbles(state);
     let mut total = TaskUsage::default();
-    for task in &state.tasks {
-        if canonical_marble_id(&task.marble_id) != marble_id {
-            continue;
-        }
-        if let Some(usage) = state.task_usage.get(&task.id) {
+    for (task_id, usage) in &state.task_usage {
+        if usage_owner_marble(task_marbles.get(task_id.as_str()).copied(), usage) == marble_id {
             add_usage_totals(&mut total, usage);
         }
     }
@@ -114,29 +135,32 @@ fn usage_for_marble(state: &ProductState, marble_id: &str) -> TaskUsage {
 
 fn host_usage(state: &ProductState) -> TaskUsage {
     let mut total = TaskUsage::default();
-    for task in &state.tasks {
-        if let Some(usage) = state.task_usage.get(&task.id) {
-            add_usage_totals(&mut total, usage);
-        }
+    for usage in state.task_usage.values() {
+        add_usage_totals(&mut total, usage);
     }
     total
 }
 
-fn task_rows<'a>(
-    state: &'a ProductState,
-    marble_id: Option<&'a str>,
-) -> impl Iterator<Item = Value> + 'a {
-    state.tasks.iter().filter_map(move |task| {
-        if let Some(marble_id) = marble_id
-            && canonical_marble_id(&task.marble_id) != canonical_marble_id(marble_id)
-        {
-            return None;
-        }
-        let usage = state.task_usage.get(&task.id)?;
-        usage
-            .has_usage()
-            .then(|| json!({"taskId": task.id, "usage": usage_amount(usage)}))
-    })
+fn task_rows(state: &ProductState, marble_id: Option<&str>) -> Vec<Value> {
+    let task_marbles = task_marbles(state);
+    let mut rows = state
+        .task_usage
+        .iter()
+        .filter(|(task_id, usage)| {
+            usage.has_usage()
+                && marble_id.is_none_or(|marble_id| {
+                    usage_owner_marble(task_marbles.get(task_id.as_str()).copied(), usage)
+                        == canonical_marble_id(marble_id)
+                })
+        })
+        .collect::<Vec<_>>();
+    rows.sort_by(|(left_id, left), (right_id, right)| {
+        (right.updated_at, right_id).cmp(&(left.updated_at, left_id))
+    });
+    rows.truncate(USAGE_TASK_ROW_LIMIT);
+    rows.into_iter()
+        .map(|(task_id, usage)| json!({"taskId": task_id, "usage": usage_amount(usage)}))
+        .collect()
 }
 
 /// Honest provider quota shape. Core exposes provider/model/credential
@@ -183,7 +207,7 @@ pub(crate) fn usage_envelope(
         "host": usage_amount(&host_usage(state)),
         "quota": quota_json(auth_status),
         "marbles": marbles,
-        "tasks": task_rows(state, marble_id).collect::<Vec<_>>(),
+        "tasks": task_rows(state, marble_id),
     })
 }
 
@@ -198,7 +222,7 @@ pub(crate) fn scoped_marble_usage(
         "usage": usage_amount(&usage_for_marble(state, marble_id)),
         "quota": quota_json(auth_status),
         "limits": limits_json(state, marble_id),
-        "tasks": task_rows(state, Some(marble_id)).collect::<Vec<_>>(),
+        "tasks": task_rows(state, Some(marble_id)),
     })
 }
 
@@ -213,12 +237,10 @@ fn same_utc_day(left_ms: u64, right_ms: u64) -> bool {
 
 pub(crate) fn tokens_today(state: &ProductState, marble_id: &str, now_ms: u64) -> u64 {
     let marble_id = canonical_marble_id(marble_id);
+    let task_marbles = task_marbles(state);
     let mut total = 0u64;
-    for task in &state.tasks {
-        if canonical_marble_id(&task.marble_id) != marble_id {
-            continue;
-        }
-        if let Some(usage) = state.task_usage.get(&task.id)
+    for (task_id, usage) in &state.task_usage {
+        if usage_owner_marble(task_marbles.get(task_id.as_str()).copied(), usage) == marble_id
             && same_utc_day(usage.updated_at, now_ms)
         {
             total = total.saturating_add(usage.total_tokens());
@@ -401,6 +423,74 @@ mod tests {
             .unwrap()
             .max_tokens_per_day = 0;
         assert!(daily_limit_error(&state, "", now).is_none());
+    }
+
+    #[test]
+    fn ownership_and_limits_survive_task_retention_pruning() {
+        let mut state = ProductState::default();
+        let now = 1_700_006_400_000;
+        let marble = state
+            .prism
+            .add("Researcher", "Research", "circle", 100, "", "")
+            .unwrap();
+        let marble_id = marble.id.clone();
+        state
+            .prism
+            .marbles
+            .iter_mut()
+            .find(|marble| marble.id == marble_id)
+            .unwrap()
+            .card
+            .get_or_insert_with(Default::default)
+            .max_tokens_per_day = 15;
+
+        // No corresponding task row remains: retention pruning must not erase
+        // spend from host, marble, route-row, or daily-budget accounting.
+        let mut owned = usage(10, 5, 0, 0, 20, true, now);
+        owned.note_marble(&marble_id);
+        state.task_usage.insert("pruned-research".into(), owned);
+        state
+            .task_usage
+            .insert("pruned-legacy".into(), usage(2, 1, 0, 0, 0, false, now));
+
+        assert_eq!(tokens_today(&state, &marble_id, now), 15);
+        assert!(daily_limit_error(&state, &marble_id, now).is_some());
+        let envelope = usage_envelope(&state, None, None, now);
+        assert_eq!(envelope["host"]["totalTokens"], 18);
+        assert_eq!(envelope["tasks"].as_array().unwrap().len(), 2);
+        let research = envelope["marbles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == marble_id)
+            .unwrap();
+        assert_eq!(research["usage"]["totalTokens"], 15);
+        let default = envelope["marbles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "marble")
+            .unwrap();
+        assert_eq!(default["usage"]["totalTokens"], 3);
+        let scoped = scoped_marble_usage(&state, &marble_id, None);
+        assert_eq!(scoped["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(scoped["tasks"][0]["taskId"], "pruned-research");
+    }
+
+    #[test]
+    fn usage_rows_are_bounded_without_truncating_host_totals() {
+        let mut state = ProductState::default();
+        for index in 0..=USAGE_TASK_ROW_LIMIT {
+            let mut row = usage(1, 0, 0, 0, 0, false, index as u64 + 1);
+            row.note_marble("marble");
+            state.task_usage.insert(format!("row-{index}"), row);
+        }
+        let envelope = usage_envelope(&state, None, None, 1);
+        let rows = envelope["tasks"].as_array().unwrap();
+        assert_eq!(rows.len(), USAGE_TASK_ROW_LIMIT);
+        assert_eq!(rows[0]["taskId"], format!("row-{USAGE_TASK_ROW_LIMIT}"));
+        assert!(!rows.iter().any(|row| row["taskId"] == "row-0"));
+        assert_eq!(envelope["host"]["totalTokens"], USAGE_TASK_ROW_LIMIT + 1);
     }
 
     #[test]

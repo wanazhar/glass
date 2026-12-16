@@ -68,6 +68,8 @@ struct ActivityView: View {
                 VStack(alignment: .leading, spacing: MarbleSurfaceMetrics.spacing) {
                     statusStrip
 
+                    MarbleActivityLivePanel()
+
                     if !pendingApprovals.isEmpty {
                         sectionHeader("Needs you", count: pendingApprovals.count, accent: MarbleTheme.waiting)
                         VStack(spacing: MarbleSurfaceMetrics.spacing) {

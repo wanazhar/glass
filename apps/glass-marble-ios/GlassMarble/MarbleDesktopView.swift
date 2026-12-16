@@ -97,6 +97,18 @@ struct MarbleDesktopThumbnail: View {
     }
 }
 
+private struct MarbleDesktopDarkPresentation: ViewModifier {
+    var enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.preferredColorScheme(.dark)
+        } else {
+            content
+        }
+    }
+}
+
 struct MarbleDesktopLiveView: View {
     @EnvironmentObject private var store: MarbleStore
     @Environment(\.dismiss) private var dismiss
@@ -106,8 +118,11 @@ struct MarbleDesktopLiveView: View {
     let conversationId: String?
     var threadId: String? = nil
     var signInNote = false
+    var embedded = false
+    var externallyActive = true
 
-    @StateObject private var webRTC = MarbleWebRTCDesktopClient()
+    @ObservedObject private var webRTC = MarbleWebRTCDesktopClient.shared
+    @State private var webRTCConsumerID = UUID()
     @State private var status: MarbleDesktopStatus?
     @State private var statusEventRevision = 0
     @State private var frame: UIImage?
@@ -144,9 +159,17 @@ struct MarbleDesktopLiveView: View {
         wantsWebRTC && webRTC.videoTrack != nil
     }
 
+    private var viewingActive: Bool {
+        scenePhase == .active && externallyActive
+    }
+
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            if embedded {
+                Color.black
+            } else {
+                Color.black.ignoresSafeArea()
+            }
             if status?.available == false {
                 unavailable
             } else {
@@ -180,8 +203,8 @@ struct MarbleDesktopLiveView: View {
             .padding(.top, 8)
             .padding(.bottom, 10)
         }
-        .preferredColorScheme(.dark)
-        .statusBarHidden()
+        .modifier(MarbleDesktopDarkPresentation(enabled: !embedded))
+        .statusBarHidden(!embedded)
         .onAppear {
             status = store.desktopControl(for: conversationId)
             startWatching()
@@ -214,7 +237,14 @@ struct MarbleDesktopLiveView: View {
         }
         .onDisappear { stopWatching() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
+            if phase == .active, externallyActive {
+                startWatching()
+            } else {
+                stopWatching()
+            }
+        }
+        .onChange(of: externallyActive) { _, active in
+            if active, scenePhase == .active {
                 startWatching()
             } else {
                 stopWatching()
@@ -273,14 +303,16 @@ struct MarbleDesktopLiveView: View {
                 .disabled(status == nil)
                 .accessibilityIdentifier(canSendInput ? "desktop.control.giveBack" : "desktop.control.take")
             }
-            Button("Done") {
-                stopWatching()
-                dismiss()
+            if !embedded {
+                Button("Done") {
+                    stopWatching()
+                    dismiss()
+                }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                    .accessibilityIdentifier("desktop.view.done")
             }
-                .font(.caption.weight(.semibold))
-                .buttonStyle(.bordered)
-                .tint(.white)
-                .accessibilityIdentifier("desktop.view.done")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -411,7 +443,7 @@ struct MarbleDesktopLiveView: View {
     }
 
     private func startWatching() {
-        guard scenePhase == .active, watchTask == nil else { return }
+        guard viewingActive, watchTask == nil else { return }
         watchTask = Task {
             await refreshStatus()
             if status?.available == true { startPicture() }
@@ -436,11 +468,11 @@ struct MarbleDesktopLiveView: View {
         lastStreamFrameAt = nil
         keyboardActive = false
         inputFocusWasEditable = false
-        webRTC.stop()
+        webRTC.release(consumer: webRTCConsumerID)
     }
 
     private func startPicture() {
-        guard streamTask == nil, pollingTask == nil, scenePhase == .active else { return }
+        guard streamTask == nil, pollingTask == nil, viewingActive else { return }
         if wantsWebRTC {
             startWebRTC()
         } else {
@@ -454,11 +486,11 @@ struct MarbleDesktopLiveView: View {
             return
         }
         errorMessage = nil
-        webRTC.start(api: api, capability: capability)
+        webRTC.acquire(api: api, capability: capability, consumer: webRTCConsumerID)
     }
 
     private func startMJPEGPicture() {
-        guard streamTask == nil, pollingTask == nil, scenePhase == .active else { return }
+        guard streamTask == nil, pollingTask == nil, viewingActive else { return }
         errorMessage = nil
         streamTask = Task {
             if let initial = try? await store.fetchDesktopFrame() {
@@ -499,7 +531,7 @@ struct MarbleDesktopLiveView: View {
     }
 
     private func startPolling() {
-        guard pollingTask == nil, scenePhase == .active else { return }
+        guard pollingTask == nil, viewingActive else { return }
         streamWatchdogTask?.cancel()
         streamWatchdogTask = nil
         streamTask?.cancel()
@@ -510,7 +542,7 @@ struct MarbleDesktopLiveView: View {
     }
 
     private func pollFrames() async {
-        while !Task.isCancelled && scenePhase == .active {
+        while !Task.isCancelled && viewingActive {
             do {
                 if let next = try await store.fetchDesktopFrame() { await show(next) }
             } catch {

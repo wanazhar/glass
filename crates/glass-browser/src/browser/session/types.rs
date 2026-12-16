@@ -986,6 +986,11 @@ pub(crate) struct TopologyRegistry {
     pub(crate) targets: Vec<PageTargetInfo>,
     pub(crate) frames: Vec<FrameInfo>,
     pub(crate) active_target_id: Option<String>,
+    /// Root explicit target for attached lanes that must not observe or
+    /// control unrelated tabs in the same shared browser.
+    pub(crate) scoped_root_target_id: Option<String>,
+    /// Root plus targets created by this lane or opened as descendants of it.
+    pub(crate) scoped_target_ids: HashSet<String>,
     pub(crate) active_frame_id: Option<String>,
     pub(crate) active_target_session_id: Option<String>,
     pub(crate) active_session_id: Option<String>,
@@ -4587,6 +4592,9 @@ pub(crate) fn apply_topology_event(
                 push_topology_event(topology, "rejected-target-opener", id);
                 return false;
             };
+            if !scoped_target_allowed(topology, id, opener_id.as_deref()) {
+                return false;
+            }
             let target = PageTargetInfo {
                 id: id.to_string(),
                 url: bounded_topology_text(info["url"].as_str().unwrap_or_default()),
@@ -4615,6 +4623,7 @@ pub(crate) fn apply_topology_event(
                 .find(|target| target.id == id)
                 .cloned();
             topology.targets.retain(|target| target.id != id);
+            topology.scoped_target_ids.remove(id);
             topology.target_sequences.remove(id);
             let sequence = push_topology_event(topology, event.method.as_str(), id);
             if let Some(target) = removed {
@@ -4759,6 +4768,71 @@ pub(crate) fn apply_topology_event(
     false
 }
 
+/// Whether a page target belongs to an isolated attached lane. Descendant
+/// popups are adopted when their opener is already inside the lane's scope.
+pub(crate) fn scoped_target_allowed(
+    topology: &mut TopologyRegistry,
+    target_id: &str,
+    opener_id: Option<&str>,
+) -> bool {
+    if topology.scoped_root_target_id.is_none() {
+        return true;
+    }
+    if topology.scoped_target_ids.contains(target_id) {
+        return true;
+    }
+    if opener_id.is_some_and(|opener| topology.scoped_target_ids.contains(opener)) {
+        topology.scoped_target_ids.insert(target_id.to_string());
+        return true;
+    }
+    false
+}
+
+/// Expand a lane target seed through opener chains visible in one authoritative
+/// `Target.getTargets` response, dropping entries no longer present.
+pub(crate) fn expand_scoped_target_ids(
+    seed: &HashSet<String>,
+    target_infos: &[Value],
+) -> HashSet<String> {
+    let mut present = HashSet::new();
+    let mut edges = Vec::new();
+    for info in target_infos {
+        if info["type"].as_str() != Some("page") {
+            continue;
+        }
+        let Some(id) = info["targetId"].as_str() else {
+            continue;
+        };
+        if validate_topology_id(id).is_err() {
+            continue;
+        }
+        let opener = info["openerId"].as_str();
+        if opener.is_some_and(|opener| validate_topology_id(opener).is_err()) {
+            continue;
+        }
+        present.insert(id.to_string());
+        edges.push((id.to_string(), opener.map(str::to_owned)));
+    }
+    let mut scoped = seed.clone();
+    loop {
+        let before = scoped.len();
+        for (id, opener) in &edges {
+            if !scoped.contains(id)
+                && opener
+                    .as_deref()
+                    .is_some_and(|opener| scoped.contains(opener))
+            {
+                scoped.insert(id.clone());
+            }
+        }
+        if scoped.len() == before {
+            break;
+        }
+    }
+    scoped.retain(|id| present.contains(id));
+    scoped
+}
+
 pub(crate) fn frame_is_descendant_of(
     frames: &[FrameInfo],
     selected: Option<&str>,
@@ -4784,14 +4858,25 @@ pub(crate) async fn resync_topology(
     registry: &Arc<Mutex<TopologyRegistry>>,
 ) -> BrowserResult<()> {
     let raw = cdp.send_browser("Target.getTargets", None).await?;
-    let (active_target, active_frame, target_session) = {
+    let (active_target, active_frame, target_session, scoped, scoped_seed) = {
         let topology = registry.lock().await;
         (
             topology.active_target_id.clone(),
             topology.active_frame_id.clone(),
             topology.active_target_session_id.clone(),
+            topology.scoped_root_target_id.is_some(),
+            topology.scoped_target_ids.clone(),
         )
     };
+    let scoped_ids = scoped.then(|| {
+        expand_scoped_target_ids(
+            &scoped_seed,
+            raw["targetInfos"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
+        )
+    });
     let mut targets = Vec::new();
     for info in raw["targetInfos"].as_array().into_iter().flatten() {
         if info["type"].as_str() != Some("page") {
@@ -4801,6 +4886,12 @@ pub(crate) async fn resync_topology(
             .as_str()
             .ok_or("Target.getTargets returned a page without an ID")?;
         validate_topology_id(id)?;
+        if scoped_ids
+            .as_ref()
+            .is_some_and(|scoped_ids| !scoped_ids.contains(id))
+        {
+            continue;
+        }
         if targets.len() == TOPOLOGY_MAX_TARGETS {
             return Err(TopologyError::new(
                 TopologyErrorKind::BudgetExceeded,
@@ -4829,6 +4920,11 @@ pub(crate) async fn resync_topology(
         )?;
     }
     let mut topology = registry.lock().await;
+    if let Some(scoped_ids) = scoped_ids
+        && topology.scoped_root_target_id.is_some()
+    {
+        topology.scoped_target_ids = scoped_ids;
+    }
     topology.targets = targets;
     topology.frames = frames;
     let sequence = push_topology_event(&mut topology, "resynchronized", "topology");
@@ -4960,4 +5056,66 @@ pub(crate) async fn disable_network_for(
         None => cdp.send("Network.disable", None).await?,
     };
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn scoped_target_expansion_follows_popup_chains_and_drops_unrelated_pages() {
+        let seed = HashSet::from(["root".to_string(), "created".to_string()]);
+        let infos = vec![
+            json!({"type":"page","targetId":"root","url":"about:blank"}),
+            json!({"type":"page","targetId":"popup","openerId":"root","url":"https://example.test/popup"}),
+            json!({"type":"page","targetId":"child","openerId":"popup","url":"https://example.test/child"}),
+            json!({"type":"page","targetId":"created","url":"about:blank"}),
+            json!({"type":"page","targetId":"other","url":"https://other.test/"}),
+            json!({"type":"iframe","targetId":"frame","openerId":"root"}),
+        ];
+        let expanded = expand_scoped_target_ids(&seed, &infos);
+        assert_eq!(
+            expanded,
+            HashSet::from([
+                "root".to_string(),
+                "popup".to_string(),
+                "child".to_string(),
+                "created".to_string(),
+            ])
+        );
+    }
+
+    #[test]
+    fn scoped_target_expansion_removes_targets_absent_from_the_authoritative_list() {
+        let seed = HashSet::from(["root".to_string(), "closed".to_string()]);
+        let infos = vec![json!({"type":"page","targetId":"root","url":"about:blank"})];
+        assert_eq!(
+            expand_scoped_target_ids(&seed, &infos),
+            HashSet::from(["root".to_string()])
+        );
+    }
+
+    #[test]
+    fn scoped_target_membership_adopts_only_descendant_popups() {
+        let mut topology = TopologyRegistry {
+            scoped_root_target_id: Some("root".into()),
+            scoped_target_ids: HashSet::from(["root".into()]),
+            ..TopologyRegistry::default()
+        };
+        assert!(scoped_target_allowed(&mut topology, "popup", Some("root")));
+        assert!(topology.scoped_target_ids.contains("popup"));
+        assert!(!scoped_target_allowed(&mut topology, "other", None));
+        assert!(!topology.scoped_target_ids.contains("other"));
+    }
+
+    #[test]
+    fn target_session_mode_is_internal_to_policy() {
+        let mut policy = BrowserPolicy::development(std::env::current_dir().unwrap()).unwrap();
+        assert!(!policy.isolate_attached_target());
+        assert!(!policy.target_control_only());
+        policy.set_target_session_mode(true, true);
+        assert!(policy.isolate_attached_target());
+        assert!(policy.target_control_only());
+    }
 }

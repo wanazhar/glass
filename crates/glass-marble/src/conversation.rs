@@ -1980,8 +1980,9 @@ impl Conversation {
         parent: &Self,
         cwd: &Path,
         zone: Option<&str>,
+        id: &str,
     ) -> Result<(), MarbleError> {
-        self.router = parent.router.in_workspace(cwd)?;
+        self.router = parent.router.in_workspace(cwd)?.with_browser_context(id);
         self.host = parent.host;
         self.approvals = parent.approvals.clone();
         self.events = parent.events.clone();
@@ -2064,7 +2065,7 @@ impl Conversation {
                 .unwrap_or_else(|error| error.into_inner())
                 == Some(confinement)
         {
-            cached.refresh_scoped_runtime(self, &cwd, zone)?;
+            cached.refresh_scoped_runtime(self, &cwd, zone, id)?;
             cached.product = self.product.clone();
             cached.store = self.store.clone();
             cached.shutdown_requested = Arc::clone(&self.shutdown_requested);
@@ -2191,7 +2192,7 @@ impl Conversation {
             &root,
             self.host,
             self.approvals.clone(),
-            self.router.in_workspace(&cwd)?,
+            self.router.in_workspace(&cwd)?.with_browser_context(id),
             self.events.clone(),
         )?;
         scoped.product = self.product.clone();

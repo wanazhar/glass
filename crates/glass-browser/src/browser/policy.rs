@@ -201,6 +201,8 @@ pub struct BrowserPolicy {
     confirmation_tokens: std::sync::Arc<std::sync::Mutex<BTreeMap<PolicyCapability, u32>>>,
     pinned_hosts: BTreeMap<String, IpAddr>,
     workspace_root: PathBuf,
+    isolate_target: bool,
+    target_control_only: bool,
 }
 
 tokio::task_local! {
@@ -366,7 +368,29 @@ impl BrowserPolicy {
             confirmation_tokens: Default::default(),
             pinned_hosts: BTreeMap::new(),
             workspace_root,
+            isolate_target: false,
+            target_control_only: false,
         })
+    }
+
+    /// Configure the internal target visibility/control mode used by host-managed
+    /// parallel browser lanes. This is deliberately not part of the public policy
+    /// surface because only the host may safely delegate CDP target ownership.
+    pub(crate) fn set_target_session_mode(
+        &mut self,
+        isolate_target: bool,
+        target_control_only: bool,
+    ) {
+        self.isolate_target = isolate_target;
+        self.target_control_only = target_control_only;
+    }
+
+    pub(crate) fn isolate_attached_target(&self) -> bool {
+        self.isolate_target
+    }
+
+    pub(crate) fn target_control_only(&self) -> bool {
+        self.target_control_only
     }
 
     pub fn with_host_rules(

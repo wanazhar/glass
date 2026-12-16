@@ -136,6 +136,10 @@ impl MarbleServer {
         let mut options = crate::browser::BrowserSessionOptions {
             profile: Some(profile),
             headed: true,
+            context: oauth_flow
+                .map(|flow| flow.id.clone())
+                .or_else(|| sign_in_handoff_id.map(str::to_owned))
+                .or_else(|| Some(format!("host-{marble_id}"))),
             ..Default::default()
         };
         if let Some(desktop) = &self.desktop {

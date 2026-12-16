@@ -73,6 +73,7 @@ use crate::workspace::{WorkspaceId, WorkspaceStore};
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 const MCP_PROTOCOL_VERSION_ELICITATION: &str = "2025-11-25";
+const BROWSER_ENDPOINT_METHOD: &str = "glass/browserEndpoint";
 const MAX_HEADER_BYTES: usize = 8 * 1024;
 const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
@@ -1026,6 +1027,14 @@ where
             continue;
         }
 
+        if request.method == BROWSER_ENDPOINT_METHOD {
+            if !request.id.is_notification() {
+                let response = browser_endpoint_response(&request, &session).await;
+                send_response(&outbound_tx, response, format).await?;
+            }
+            continue;
+        }
+
         let is_host_tool = request.method == "tools/call"
             && request
                 .params
@@ -1372,6 +1381,27 @@ where
         Some(error) => Err(error.into()),
         None => Ok(()),
     }
+}
+
+async fn browser_endpoint_response(
+    request: &JsonRpcRequest,
+    session: &Arc<Mutex<Option<CdpBrowserSession>>>,
+) -> JsonRpcResponse {
+    let session = session.lock().await;
+    let Some(session) = session.as_ref() else {
+        return error_response(
+            request.id.response_value(),
+            -32000,
+            "browser session has not started",
+        );
+    };
+    success_response(
+        request.id.response_value(),
+        json!({
+            "port": session.endpoint_port(),
+            "attached": session.is_attached(),
+        }),
+    )
 }
 
 fn is_lease_method(method: &str) -> bool {

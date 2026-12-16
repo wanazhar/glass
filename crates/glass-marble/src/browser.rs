@@ -15,19 +15,45 @@ pub struct BrowserSessionOptions {
     pub headed: bool,
     pub display: Option<String>,
     pub xauthority: Option<PathBuf>,
+    /// Stable lane/conversation identity used to give concurrent conversations
+    /// independent tabs inside one shared persistent-profile browser.
+    pub context: Option<String>,
 }
 
-type BrowserSessionKey = (
-    PathBuf,
-    Vec<String>,
-    Option<String>,
-    bool,
-    Option<String>,
-    Option<PathBuf>,
-);
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct BrowserSessionKey {
+    workspace: PathBuf,
+    allowed_hosts: Vec<String>,
+    profile: Option<String>,
+    headed: bool,
+    display: Option<String>,
+    xauthority: Option<PathBuf>,
+    context: Option<String>,
+}
+
 type BrowserClients = HashMap<BrowserSessionKey, Arc<Mutex<Client>>>;
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct BrowserOwnerKey {
+    profile: String,
+    headed: bool,
+    display: Option<String>,
+    xauthority: Option<PathBuf>,
+}
+
+struct SharedBrowserOwner {
+    client: Arc<Mutex<Client>>,
+    port: u16,
+    users: usize,
+}
+
+enum SharedTargetError {
+    OwnerUnavailable(String),
+    Tool(String),
+}
+
 const CALL_TIMEOUT: Duration = Duration::from_secs(180);
+const BROWSER_ENDPOINT_METHOD: &str = "glass/browserEndpoint";
 const MAX_RESULT_BYTES: usize = 12_000;
 const CLIENT_IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
 
@@ -43,6 +69,10 @@ pub struct BrowserPool {
     tools: Vec<BrowserTool>,
     clients: Mutex<BrowserClients>,
     client_locks: Mutex<HashMap<BrowserSessionKey, Arc<Mutex<()>>>>,
+    shared_owners: Mutex<HashMap<BrowserOwnerKey, SharedBrowserOwner>>,
+    owner_locks: Mutex<HashMap<BrowserOwnerKey, Arc<Mutex<()>>>>,
+    shared_targets: Mutex<HashMap<BrowserSessionKey, (BrowserOwnerKey, String)>>,
+    chromium_available: bool,
     last_used: Mutex<HashMap<BrowserSessionKey, Instant>>,
     snapshots: Mutex<HashMap<BrowserSessionKey, String>>,
     sensitive_snapshots: Mutex<HashSet<BrowserSessionKey>>,
@@ -75,6 +105,10 @@ impl BrowserPool {
             tools,
             clients: Mutex::new(HashMap::new()),
             client_locks: Mutex::new(HashMap::new()),
+            shared_owners: Mutex::new(HashMap::new()),
+            owner_locks: Mutex::new(HashMap::new()),
+            shared_targets: Mutex::new(HashMap::new()),
+            chromium_available: detect_system_chrome().is_some(),
             last_used: Mutex::new(HashMap::new()),
             snapshots: Mutex::new(HashMap::new()),
             sensitive_snapshots: Mutex::new(HashSet::new()),
@@ -96,14 +130,15 @@ impl BrowserPool {
         let mut allowed_hosts = allowed_hosts.to_vec();
         allowed_hosts.sort();
         allowed_hosts.dedup();
-        Some((
+        Some(BrowserSessionKey {
             workspace,
             allowed_hosts,
-            options.profile.clone(),
-            options.headed,
-            options.display.clone(),
-            options.xauthority.clone(),
-        ))
+            profile: options.profile.clone(),
+            headed: options.headed,
+            display: options.display.clone(),
+            xauthority: options.xauthority.clone(),
+            context: options.context.clone(),
+        })
     }
 
     /// Create or delete one persistent browser profile through the same
@@ -118,11 +153,15 @@ impl BrowserPool {
         {
             return Err("invalid browser profile operation".into());
         }
-        let output = std::process::Command::new(&self.binary)
+        let browser_home = persistent_browser_home_for(name);
+        let mut command = std::process::Command::new(&self.binary);
+        command
             .args(["profiles", action, name])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        configure_browser_home(&mut command, &browser_home)?;
+        let output = command
             .output()
             .map_err(|error| format!("the browser profile manager could not start: {error}"))?;
         if output.status.success() {
@@ -828,6 +867,288 @@ impl BrowserPool {
         Ok(())
     }
 
+    fn shared_owner_key(&self, options: &BrowserSessionOptions) -> Option<BrowserOwnerKey> {
+        if !self.chromium_available {
+            return None;
+        }
+        Some(BrowserOwnerKey {
+            profile: options.profile.clone()?,
+            headed: options.headed,
+            display: options.display.clone(),
+            xauthority: options.xauthority.clone(),
+        })
+    }
+
+    fn owner_request(
+        client: &Arc<Mutex<Client>>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
+        client
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .request(method, params, CALL_TIMEOUT)
+    }
+
+    fn browser_tool_failure(result: &Value) -> Option<String> {
+        (result["isError"] == true).then(|| {
+            let error = browser_result_error(result);
+            if error.is_empty() {
+                "browser tool call failed".to_owned()
+            } else {
+                error
+            }
+        })
+    }
+
+    fn acquire_shared_owner(
+        &self,
+        workspace: &Path,
+        options: &BrowserSessionOptions,
+        owner_key: &BrowserOwnerKey,
+    ) -> Result<(Arc<Mutex<Client>>, u16), String> {
+        if !self.tools.iter().any(|tool| tool.name == "browser_tabs") {
+            return Err("persistent browser sessions require browser tab control".into());
+        }
+        let owner_lock = {
+            let mut locks = self
+                .owner_locks
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            locks
+                .entry(owner_key.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let _owner_guard = owner_lock.lock().unwrap_or_else(|error| error.into_inner());
+        {
+            let mut owners = self
+                .shared_owners
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(owner) = owners.get_mut(owner_key) {
+                owner.users += 1;
+                return Ok((Arc::clone(&owner.client), owner.port));
+            }
+        }
+
+        // The owner is a normal Chromium MCP child. It owns the persistent
+        // profile, launches Chrome on a kernel-assigned CDP port, and stays
+        // alive only while at least one lane target is checked out.
+        let client = Arc::new(Mutex::new(Client::spawn_control_owner(
+            &self.binary,
+            Some(workspace),
+            options,
+        )?));
+        let ready = Self::owner_request(
+            &client,
+            "tools/call",
+            json!({"name":"browser_tabs","arguments":{"action":"list"}}),
+        );
+        match ready {
+            Ok(result) => {
+                if let Some(error) = Self::browser_tool_failure(&result) {
+                    return Err(format!("the shared browser could not start: {error}"));
+                }
+            }
+            Err(error) => return Err(format!("the shared browser could not start: {error}")),
+        }
+        let endpoint = Self::owner_request(&client, BROWSER_ENDPOINT_METHOD, json!({}))
+            .map_err(|error| format!("the shared browser endpoint is unavailable: {error}"))?;
+        let port = endpoint["port"]
+            .as_u64()
+            .and_then(|port| u16::try_from(port).ok())
+            .filter(|port| *port != 0)
+            .ok_or("the shared browser endpoint reported no usable port")?;
+        let mut owners = self
+            .shared_owners
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        owners.insert(
+            owner_key.clone(),
+            SharedBrowserOwner {
+                client: Arc::clone(&client),
+                port,
+                users: 1,
+            },
+        );
+        Ok((client, port))
+    }
+
+    fn release_shared_owner(&self, owner_key: &BrowserOwnerKey) {
+        let owner_lock = self
+            .owner_locks
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(owner_key)
+            .cloned();
+        let Some(owner_lock) = owner_lock else {
+            return;
+        };
+        let _owner_guard = owner_lock.lock().unwrap_or_else(|error| error.into_inner());
+        let removed = {
+            let mut owners = self
+                .shared_owners
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let remove = owners.get_mut(owner_key).is_some_and(|owner| {
+                owner.users = owner.users.saturating_sub(1);
+                owner.users == 0
+            });
+            remove.then(|| owners.remove(owner_key)).flatten()
+        };
+        // Dropping the final owner client closes its stdin and kills the MCP
+        // child process group, which closes the shared persistent browser only
+        // after the last lane released its target.
+        drop(removed);
+    }
+
+    fn discard_shared_owner(&self, owner_key: &BrowserOwnerKey) {
+        let owner_lock = self
+            .owner_locks
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(owner_key)
+            .cloned();
+        let Some(owner_lock) = owner_lock else {
+            return;
+        };
+        let _owner_guard = owner_lock.lock().unwrap_or_else(|error| error.into_inner());
+        let removed = self
+            .shared_owners
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(owner_key);
+        drop(removed);
+    }
+
+    fn create_shared_target(
+        &self,
+        owner: &Arc<Mutex<Client>>,
+    ) -> Result<String, SharedTargetError> {
+        let result = Self::owner_request(
+            owner,
+            "tools/call",
+            json!({"name":"browser_tabs","arguments":{"action":"new","url":"about:blank"}}),
+        )
+        .map_err(|error| {
+            SharedTargetError::OwnerUnavailable(format!(
+                "the shared browser tab could not be opened: {error}"
+            ))
+        })?;
+        if let Some(error) = Self::browser_tool_failure(&result) {
+            return Err(SharedTargetError::Tool(format!(
+                "the shared browser tab could not be opened: {error}"
+            )));
+        }
+        let text = result["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item["text"].as_str())
+            .next()
+            .ok_or_else(|| {
+                SharedTargetError::Tool("the shared browser tab returned no target".into())
+            })?;
+        let target = serde_json::from_str::<Value>(text).map_err(|error| {
+            SharedTargetError::Tool(format!(
+                "the shared browser tab target was invalid: {error}"
+            ))
+        })?;
+        target["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                SharedTargetError::Tool("the shared browser tab returned no target id".into())
+            })
+    }
+
+    fn close_shared_target(owner: &Arc<Mutex<Client>>, target_id: &str) {
+        let _ = owner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .request(
+                "tools/call",
+                json!({"name":"browser_tabs","arguments":{"action":"close","id":target_id}}),
+                Duration::from_secs(10),
+            );
+    }
+
+    fn spawn_client(
+        &self,
+        key: &BrowserSessionKey,
+        workspace: &Path,
+        allowed_hosts: &[String],
+        options: &BrowserSessionOptions,
+    ) -> Result<Arc<Mutex<Client>>, String> {
+        let Some(owner_key) = self.shared_owner_key(options) else {
+            return Ok(Arc::new(Mutex::new(Client::spawn(
+                &self.binary,
+                Some(workspace),
+                allowed_hosts,
+                options,
+            )?)));
+        };
+        let (owner, port) = self.acquire_shared_owner(workspace, options, &owner_key)?;
+        let target_id = match self.create_shared_target(&owner) {
+            Ok(target_id) => target_id,
+            Err(SharedTargetError::OwnerUnavailable(error)) => {
+                // A dead owner cannot recover its browser endpoint. Drop it
+                // even though other lane handles still point at the old
+                // browser; those lanes fail fast and their next call starts a
+                // new owner instead of retrying the dead endpoint forever.
+                self.discard_shared_owner(&owner_key);
+                return Err(error);
+            }
+            Err(SharedTargetError::Tool(error)) => {
+                self.release_shared_owner(&owner_key);
+                return Err(error);
+            }
+        };
+        let client = match Client::spawn_attached(
+            &self.binary,
+            Some(workspace),
+            allowed_hosts,
+            options,
+            port,
+            &target_id,
+        ) {
+            Ok(client) => client,
+            Err(error) => {
+                Self::close_shared_target(&owner, &target_id);
+                self.release_shared_owner(&owner_key);
+                return Err(error);
+            }
+        };
+        self.shared_targets
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(key.clone(), (owner_key, target_id));
+        Ok(Arc::new(Mutex::new(client)))
+    }
+
+    fn retire_shared_session(&self, key: &BrowserSessionKey) {
+        let Some((owner_key, target_id)) = self
+            .shared_targets
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(key)
+        else {
+            return;
+        };
+        let owner = self
+            .shared_owners
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&owner_key)
+            .map(|owner| Arc::clone(&owner.client));
+        if let Some(owner) = owner {
+            Self::close_shared_target(&owner, &target_id);
+        }
+        self.release_shared_owner(&owner_key);
+    }
+
     pub fn call(
         &self,
         workspace: &Path,
@@ -857,8 +1178,8 @@ impl BrowserPool {
         }
         let key = Self::session_key(workspace, allowed_hosts, options)
             .ok_or("browser workspace is unavailable")?;
-        let workspace = key.0.clone();
-        let allowed_hosts = key.1.clone();
+        let workspace = key.workspace.clone();
+        let allowed_hosts = key.allowed_hosts.clone();
         self.evict_idle(Instant::now());
         let existing = self
             .clients
@@ -889,12 +1210,7 @@ impl BrowserPool {
             if let Some(client) = existing {
                 client
             } else {
-                let client = Arc::new(Mutex::new(Client::spawn(
-                    &self.binary,
-                    Some(&workspace),
-                    &allowed_hosts,
-                    options,
-                )?));
+                let client = self.spawn_client(&key, &workspace, &allowed_hosts, options)?;
                 self.clients
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
@@ -915,20 +1231,24 @@ impl BrowserPool {
                 CALL_TIMEOUT,
             );
         if result.is_err() {
-            let mut clients = self
-                .clients
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if clients
-                .get(&key)
-                .is_some_and(|current| Arc::ptr_eq(current, &client))
-            {
-                clients.remove(&key);
-            }
+            let removed = {
+                let mut clients = self
+                    .clients
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                clients
+                    .get(&key)
+                    .is_some_and(|current| Arc::ptr_eq(current, &client))
+                    .then(|| clients.remove(&key))
+                    .is_some()
+            };
             self.last_used
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .remove(&key);
+            if removed {
+                self.retire_shared_session(&key);
+            }
         } else {
             self.last_used
                 .lock()
@@ -945,30 +1265,41 @@ impl BrowserPool {
     }
 
     pub(crate) fn release_canonical(&self, workspace: &Path) {
+        let keys = self
+            .clients
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .keys()
+            .filter(|key| key.workspace == workspace)
+            .cloned()
+            .collect::<Vec<_>>();
+        for key in &keys {
+            self.retire_shared_session(key);
+        }
         self.clients
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|(root, ..), _| root != workspace);
+            .retain(|key, _| key.workspace != workspace);
         self.last_used
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .retain(|(root, ..), _| root != workspace);
+            .retain(|key, _| key.workspace != workspace);
         self.snapshots
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .retain(|(root, ..), _| root != workspace);
+            .retain(|key, _| key.workspace != workspace);
         self.sensitive_snapshots
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .retain(|(root, ..)| root != workspace);
+            .retain(|key| key.workspace != workspace);
         self.origins
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .retain(|(root, ..), _| root != workspace);
+            .retain(|key, _| key.workspace != workspace);
         self.page_urls
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .retain(|(root, ..), _| root != workspace);
+            .retain(|key, _| key.workspace != workspace);
     }
 
     pub fn last_snapshot(&self, workspace: &Path) -> Option<String> {
@@ -1026,6 +1357,16 @@ impl BrowserPool {
     }
 
     pub fn release_all(&self) {
+        let keys = self
+            .clients
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        for key in &keys {
+            self.retire_shared_session(key);
+        }
         self.clients
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1060,6 +1401,14 @@ impl BrowserPool {
             .len()
     }
 
+    #[cfg(test)]
+    fn shared_owner_count(&self) -> usize {
+        self.shared_owners
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .len()
+    }
+
     fn evict_idle(&self, now: Instant) {
         let expired = {
             let mut last_used = self
@@ -1075,6 +1424,9 @@ impl BrowserPool {
             expired
         };
         if !expired.is_empty() {
+            for key in &expired {
+                self.retire_shared_session(key);
+            }
             self.clients
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -1749,12 +2101,118 @@ pub(crate) fn browser_home_for(workspace: &std::path::Path) -> std::path::PathBu
     }
 }
 
+/// The shared host directory backing one durable browser profile. Unlike the
+/// workspace-scoped browser home, this location must be stable across chats:
+/// cookies and site storage are the persistent identity the person signed in.
+fn persistent_browser_home_for(profile: &str) -> std::path::PathBuf {
+    use sha1::Digest as _;
+
+    let digest = format!("{:x}", sha1::Sha1::digest(profile.as_bytes()));
+    let valid_label = !profile.is_empty()
+        && profile.len() <= 64
+        && profile
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "-_".contains(character));
+    let label = if valid_label { profile } else { "profile" };
+    std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("glass-browser")
+        .join("profiles")
+        .join(format!("{label}-{}", &digest[..8]))
+}
+
+fn browser_home_for_options(workspace: &Path, options: &BrowserSessionOptions) -> PathBuf {
+    options
+        .profile
+        .as_deref()
+        .map(persistent_browser_home_for)
+        .unwrap_or_else(|| browser_home_for(workspace))
+}
+
+fn configure_browser_home(command: &mut Command, browser_home: &Path) -> Result<(), String> {
+    let cache = browser_home.join("cache");
+    let config = browser_home.join("config");
+    let data = browser_home.join("data");
+    let temp = browser_home.join("tmp");
+    for directory in [&cache, &config, &data, &temp, &temp.join("pycache")] {
+        std::fs::create_dir_all(directory).map_err(|error| {
+            format!("the browser workspace directories could not be prepared: {error}")
+        })?;
+    }
+    command
+        .env("GLASS_CACHE_HOME", &cache)
+        .env("GLASS_CONFIG_HOME", &config)
+        .env("XDG_CACHE_HOME", &cache)
+        .env("XDG_CONFIG_HOME", &config)
+        .env("XDG_DATA_HOME", &data)
+        .env("TMPDIR", &temp)
+        .env("PYTHONPYCACHEPREFIX", temp.join("pycache"));
+    Ok(())
+}
+
+enum BrowserClientMode<'a> {
+    Owned { control_plane: bool },
+    Attached { port: u16, target_id: &'a str },
+}
+
 impl Client {
     fn spawn(
         binary: &Path,
         workspace: Option<&Path>,
         allowed_hosts: &[String],
         options: &BrowserSessionOptions,
+    ) -> Result<Self, String> {
+        Self::spawn_mode(
+            binary,
+            workspace,
+            allowed_hosts,
+            options,
+            BrowserClientMode::Owned {
+                control_plane: false,
+            },
+        )
+    }
+
+    fn spawn_control_owner(
+        binary: &Path,
+        workspace: Option<&Path>,
+        options: &BrowserSessionOptions,
+    ) -> Result<Self, String> {
+        Self::spawn_mode(
+            binary,
+            workspace,
+            &[],
+            options,
+            BrowserClientMode::Owned {
+                control_plane: true,
+            },
+        )
+    }
+
+    fn spawn_attached(
+        binary: &Path,
+        workspace: Option<&Path>,
+        allowed_hosts: &[String],
+        options: &BrowserSessionOptions,
+        port: u16,
+        target_id: &str,
+    ) -> Result<Self, String> {
+        Self::spawn_mode(
+            binary,
+            workspace,
+            allowed_hosts,
+            options,
+            BrowserClientMode::Attached { port, target_id },
+        )
+    }
+
+    fn spawn_mode(
+        binary: &Path,
+        workspace: Option<&Path>,
+        allowed_hosts: &[String],
+        options: &BrowserSessionOptions,
+        mode: BrowserClientMode<'_>,
     ) -> Result<Self, String> {
         let mut command = Command::new(binary);
         for host in allowed_hosts {
@@ -1765,73 +2223,78 @@ impl Client {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        if let Some(profile) = options.profile.as_deref() {
-            command.args(["--profile", profile]);
-        } else {
-            command.arg("--incognito");
-        }
-        if options.headed {
-            command.arg("--headed");
-        }
-        if let Some(display) = options.display.as_deref() {
-            command.env("DISPLAY", display);
-        }
-        if let Some(xauthority) = options.xauthority.as_deref() {
-            command.env("XAUTHORITY", xauthority);
+        match mode {
+            BrowserClientMode::Owned { control_plane } => {
+                if control_plane {
+                    command.arg("--target-control-only");
+                }
+                if let Some(profile) = options.profile.as_deref() {
+                    command.args(["--profile", profile]);
+                } else {
+                    command.arg("--incognito");
+                }
+                if options.headed {
+                    command.arg("--headed");
+                }
+                if let Some(display) = options.display.as_deref() {
+                    command.env("DISPLAY", display);
+                }
+                if let Some(xauthority) = options.xauthority.as_deref() {
+                    command.env("XAUTHORITY", xauthority);
+                }
+                // Real sites depend on browser platform behavior the native
+                // engine does not implement yet, so Marbles browse with the
+                // Chromium backend whenever a Chrome binary is available and
+                // fall back to the native engine otherwise.
+                if let Some(chrome) = detect_system_chrome() {
+                    command.args(["--browser-runtime", "chromium"]);
+                    // Anchor the launcher in the host's working directory
+                    // without resolving symlinks: snap shims (e.g.
+                    // /snap/bin/chromium -> /usr/bin/snap) select the
+                    // application by invocation name, and the child runs in
+                    // the chat workspace, so a relative path would no longer
+                    // resolve to the file discovery validated.
+                    match std::path::absolute(&chrome) {
+                        Ok(chrome) => {
+                            command.arg("--chrome-path").arg(chrome);
+                        }
+                        Err(error) => {
+                            tracing::warn!("cannot make Chrome launcher path absolute: {error}");
+                        }
+                    }
+                    // Port 0: Chromium itself picks a free CDP port at bind
+                    // time and the child reads it back off Chromium's stderr,
+                    // so there is no reservation window another process could
+                    // win — concurrent Marble browsers can never collide or
+                    // race on a port.
+                    command.args(["--port", "0"]);
+                    // The container user-namespace restrictions that require
+                    // the sandbox opt-out are a Linux host concern; Chrome's
+                    // renderer sandbox stays enabled on macOS.
+                    if cfg!(target_os = "linux") {
+                        command.env("GLASS_DISABLE_CHROME_SANDBOX", "1");
+                    }
+                }
+            }
+            BrowserClientMode::Attached { port, target_id } => {
+                command.args(["--browser-runtime", "chromium", "--attach", "--port"]);
+                command.arg(port.to_string());
+                command.args(["--target-id", target_id, "--isolate-target"]);
+            }
         }
         // Group leadership lets teardown reap the Chrome subprocess the child
-        // owns alongside the child itself.
+        // owns alongside the child itself. Attached children do not own that
+        // Chrome, but keeping one uniform process-group teardown is still the
+        // safest way to reap helper processes they spawn.
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
-        // Real sites depend on browser platform behavior the native engine
-        // does not implement yet, so Marbles browse with the Chromium
-        // backend whenever a Chrome binary is available and fall back to the
-        // native engine otherwise.
-        if let Some(chrome) = detect_system_chrome() {
-            command.args(["--browser-runtime", "chromium"]);
-            // Anchor the launcher in the host's working directory without
-            // resolving symlinks: snap shims (e.g. /snap/bin/chromium ->
-            // /usr/bin/snap) select the application by invocation name, and
-            // the child runs in the chat workspace, so a relative path would
-            // no longer resolve to the file discovery validated.
-            match std::path::absolute(&chrome) {
-                Ok(chrome) => {
-                    command.arg("--chrome-path").arg(chrome);
-                }
-                Err(error) => {
-                    tracing::warn!("cannot make Chrome launcher path absolute: {error}");
-                }
-            }
-            // Port 0: Chromium itself picks a free CDP port at bind time and
-            // the child reads it back off Chromium's stderr, so there is no
-            // reservation window another process could win — concurrent
-            // Marble browsers can never collide or race on a port.
-            command.args(["--port", "0"]);
-            // The container user-namespace restrictions that require the
-            // sandbox opt-out are a Linux host concern; Chrome's renderer
-            // sandbox stays enabled on macOS.
-            if cfg!(target_os = "linux") {
-                command.env("GLASS_DISABLE_CHROME_SANDBOX", "1");
-            }
-        }
         if let Some(workspace) = workspace {
             command.current_dir(workspace);
-            let browser_home = browser_home_for(workspace);
-            let cache = browser_home.join("cache");
-            let config = browser_home.join("config");
-            let data = browser_home.join("data");
-            let temp = browser_home.join("tmp");
-            command
-                .env("GLASS_CACHE_HOME", &cache)
-                .env("GLASS_CONFIG_HOME", &config)
-                .env("XDG_CACHE_HOME", &cache)
-                .env("XDG_CONFIG_HOME", &config)
-                .env("XDG_DATA_HOME", &data)
-                .env("TMPDIR", &temp)
-                .env("PYTHONPYCACHEPREFIX", temp.join("pycache"));
+            let browser_home = browser_home_for_options(workspace, options);
+            configure_browser_home(&mut command, &browser_home)?;
         }
         let mut child = command
             .spawn()
@@ -2106,6 +2569,57 @@ pub fn shared(pool: BrowserPool) -> Arc<BrowserPool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn shared_profile_fake_browser_script() -> &'static str {
+        r#"#!/usr/bin/env python3
+import json, sys
+profile = "incognito"
+if "--profile" in sys.argv:
+    profile = sys.argv[sys.argv.index("--profile") + 1]
+target = "owner"
+if "--target-id" in sys.argv:
+    target = sys.argv[sys.argv.index("--target-id") + 1]
+created = 0
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "notifications/initialized":
+        continue
+    if method == "initialize":
+        result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"fake","version":"1"}}
+    elif method == "glass/browserEndpoint":
+        result = {"port":47123,"attached":False}
+    elif method == "tools/list":
+        result = {"tools":[
+            {"name":"browser_snapshot","description":"Snapshot.","inputSchema":{"type":"object","properties":{}}},
+            {"name":"browser_navigate","description":"Navigate.","inputSchema":{"type":"object","properties":{}}},
+            {"name":"browser_tabs","description":"Tabs.","inputSchema":{"type":"object","properties":{}}}
+        ]}
+    elif method == "tools/call":
+        name = request["params"]["name"]
+        if name == "browser_tabs":
+            action = request["params"]["arguments"]["action"]
+            if action == "new":
+                created += 1
+                payload = {"id":"target-" + profile + "-" + str(created),"url":"about:blank","title":"","active":False}
+            elif action == "list":
+                payload = []
+            else:
+                payload = {"ok":True}
+            result = {"content":[{"type":"text","text":json.dumps(payload)}]}
+        elif name == "browser_snapshot":
+            identity = target if target != "owner" else profile
+            page = {"url":"https://example.test/" + identity,"profile":profile,"elements":[{"role":"button","name":"Save","reference":"r1:n1"}]}
+            result = {"content":[{"type":"text","text":json.dumps(page)}]}
+        else:
+            page = {"url":"https://example.test/" + target + "/next","profile":profile}
+            result = {"content":[{"type":"text","text":json.dumps(page)}]}
+    else:
+        continue
+    print(json.dumps({"jsonrpc":"2.0","id":request["id"],"result":result}), flush=True)
+"#
+    }
 
     #[test]
     fn browser_binary_resolution_uses_flag_sibling_then_path() {
@@ -2903,6 +3417,10 @@ for line in sys.stdin:
                 .collect(),
             clients: Mutex::new(HashMap::new()),
             client_locks: Mutex::new(HashMap::new()),
+            shared_owners: Mutex::new(HashMap::new()),
+            owner_locks: Mutex::new(HashMap::new()),
+            shared_targets: Mutex::new(HashMap::new()),
+            chromium_available: false,
             last_used: Mutex::new(HashMap::new()),
             snapshots: Mutex::new(HashMap::new()),
             sensitive_snapshots: Mutex::new(HashSet::new()),
@@ -3286,14 +3804,15 @@ for line in sys.stdin:
         pool.call(&other_workspace, "browser_snapshot", json!({}), &[])
             .unwrap();
         assert_eq!(pool.client_count(), 3);
-        let expired_key = (
-            workspace.canonicalize().unwrap(),
-            Vec::new(),
-            None,
-            false,
-            None,
-            None,
-        );
+        let expired_key = BrowserSessionKey {
+            workspace: workspace.canonicalize().unwrap(),
+            allowed_hosts: Vec::new(),
+            profile: None,
+            headed: false,
+            display: None,
+            xauthority: None,
+            context: None,
+        };
         pool.last_used.lock().unwrap().insert(
             expired_key,
             Instant::now() - CLIENT_IDLE_LIMIT - Duration::from_secs(1),
@@ -3341,35 +3860,7 @@ for line in sys.stdin:
         let workspace = root.join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
         let binary = root.join("glass-browser");
-        let script = r#"#!/usr/bin/env python3
-import json, sys
-profile = "incognito"
-if "--profile" in sys.argv:
-    profile = sys.argv[sys.argv.index("--profile") + 1]
-for line in sys.stdin:
-    request = json.loads(line)
-    method = request.get("method")
-    if method == "notifications/initialized":
-        continue
-    if method == "initialize":
-        result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"fake","version":"1"}}
-    elif method == "tools/list":
-        result = {"tools":[
-            {"name":"browser_snapshot","description":"Snapshot.","inputSchema":{"type":"object","properties":{}}},
-            {"name":"browser_navigate","description":"Navigate.","inputSchema":{"type":"object","properties":{}}}
-        ]}
-    elif method == "tools/call":
-        name = request["params"]["name"]
-        if name == "browser_snapshot":
-            page = {"url":"https://example.test/" + profile,"elements":[{"role":"button","name":"Save","reference":"r1:n1"}]}
-            result = {"content":[{"type":"text","text":json.dumps(page)}]}
-        else:
-            page = {"url":"https://example.test/" + profile + "/next"}
-            result = {"content":[{"type":"text","text":json.dumps(page)}]}
-    else:
-        continue
-    print(json.dumps({"jsonrpc":"2.0","id":request["id"],"result":result}), flush=True)
-"#;
+        let script = shared_profile_fake_browser_script();
         std::fs::write(&binary, script).unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         let pool = BrowserPool::new(binary).unwrap();
@@ -3391,7 +3882,7 @@ for line in sys.stdin:
                 &[],
                 options,
             );
-            assert!(!outcome.is_error);
+            assert!(!outcome.is_error, "{}", outcome.text);
         }
         assert_eq!(pool.client_count(), 2);
         assert!(
@@ -3427,6 +3918,82 @@ for line in sys.stdin:
 
     #[cfg(unix)]
     #[test]
+    fn same_profile_contexts_share_one_owner_but_keep_targets_and_evidence_distinct() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "marble-browser-shared-profile-{}",
+            crate::next_request_id()
+        ));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let binary = root.join("glass-browser");
+        std::fs::write(&binary, shared_profile_fake_browser_script()).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pool = BrowserPool::new(binary).unwrap();
+        let alpha = BrowserSessionOptions {
+            profile: Some("shared-main".into()),
+            context: Some("conversation-a".into()),
+            ..Default::default()
+        };
+        let beta = BrowserSessionOptions {
+            profile: Some("shared-main".into()),
+            context: Some("conversation-b".into()),
+            ..Default::default()
+        };
+
+        for options in [&alpha, &beta] {
+            let outcome = pool.execute_configured_with_options(
+                &workspace,
+                "glass.browser.snapshot",
+                json!({}),
+                false,
+                &[],
+                options,
+            );
+            assert!(!outcome.is_error, "{}", outcome.text);
+        }
+        assert_eq!(pool.client_count(), 2);
+        assert_eq!(
+            pool.shared_owner_count(),
+            1,
+            "same-profile lanes must share one persistent browser owner"
+        );
+        assert!(
+            pool.last_snapshot_for(&workspace, &[], &alpha)
+                .unwrap()
+                .contains("target-shared-main-1")
+        );
+        assert!(
+            pool.last_snapshot_for(&workspace, &[], &beta)
+                .unwrap()
+                .contains("target-shared-main-2")
+        );
+
+        let navigated = pool.execute_configured_with_options(
+            &workspace,
+            "glass.browser.navigate",
+            json!({"url":"https://example.test/alpha-next"}),
+            false,
+            &[],
+            &alpha,
+        );
+        assert!(!navigated.is_error, "{}", navigated.text);
+        assert!(pool.last_snapshot_for(&workspace, &[], &alpha).is_none());
+        assert!(
+            pool.last_snapshot_for(&workspace, &[], &beta)
+                .unwrap()
+                .contains("target-shared-main-2"),
+            "one conversation's navigation must not invalidate another tab's evidence"
+        );
+        pool.release(&workspace);
+        assert_eq!(pool.client_count(), 0);
+        assert_eq!(pool.shared_owner_count(), 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn distinct_parallel_sessions_start_without_serializing_on_the_pool() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -3438,10 +4005,17 @@ for line in sys.stdin:
         std::fs::create_dir_all(&workspace).unwrap();
         let binary = root.join("glass-browser");
         let events = root.join("starts.log");
-        let script = format!(
-            r#"#!/usr/bin/env python3
+        let script = r#"#!/usr/bin/env python3
 import json, os, sys, time
-events_path = {events:?}
+events_path = "__EVENTS_PATH__"
+profile = "incognito"
+if "--profile" in sys.argv:
+    profile = sys.argv[sys.argv.index("--profile") + 1]
+target = "owner"
+if "--target-id" in sys.argv:
+    target = sys.argv[sys.argv.index("--target-id") + 1]
+role = "lane" if "--attach" in sys.argv else ("owner" if "--profile" in sys.argv else "probe")
+created = 0
 for line in sys.stdin:
     request = json.loads(line)
     method = request.get("method")
@@ -3449,21 +4023,38 @@ for line in sys.stdin:
         continue
     if method == "initialize":
         with open(events_path, "a") as output:
-            output.write("start " + str(os.getpid()) + "\n")
+            output.write("start " + role + " " + str(os.getpid()) + "\n")
         time.sleep(0.4)
         with open(events_path, "a") as output:
-            output.write("end " + str(os.getpid()) + "\n")
-        result = {{"protocolVersion":"2024-11-05","capabilities":{{}},"serverInfo":{{"name":"fake","version":"1"}}}}
+            output.write("end " + role + " " + str(os.getpid()) + "\n")
+        result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"fake","version":"1"}}
+    elif method == "glass/browserEndpoint":
+        result = {"port":47123,"attached":False}
     elif method == "tools/list":
-        result = {{"tools":[{{"name":"browser_snapshot","description":"Snapshot.","inputSchema":{{"type":"object","properties":{{}}}}}}]}}
+        result = {"tools":[
+            {"name":"browser_snapshot","description":"Snapshot.","inputSchema":{"type":"object","properties":{}}},
+            {"name":"browser_tabs","description":"Tabs.","inputSchema":{"type":"object","properties":{}}}
+        ]}
     elif method == "tools/call":
-        result = {{"content":[{{"type":"text","text":"{{\"url\":\"https://example.test\"}}"}}]}}
+        name = request["params"]["name"]
+        if name == "browser_tabs":
+            action = request["params"]["arguments"]["action"]
+            if action == "new":
+                created += 1
+                payload = {"id":"target-" + profile + "-" + str(created),"url":"about:blank","title":"","active":False}
+            elif action == "list":
+                payload = []
+            else:
+                payload = {"ok":True}
+            result = {"content":[{"type":"text","text":json.dumps(payload)}]}
+        else:
+            page = {"url":"https://example.test/" + target,"profile":profile}
+            result = {"content":[{"type":"text","text":json.dumps(page)}]}
     else:
         continue
-    print(json.dumps({{"jsonrpc":"2.0","id":request["id"],"result":result}}), flush=True)
-"#,
-            events = events.to_string_lossy()
-        );
+    print(json.dumps({"jsonrpc":"2.0","id":request["id"],"result":result}), flush=True)
+"#
+        .replace("__EVENTS_PATH__", &events.to_string_lossy());
         std::fs::write(&binary, script).unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         let pool = Arc::new(BrowserPool::new(binary).unwrap());
@@ -3489,7 +4080,7 @@ for line in sys.stdin:
                         &[],
                         &options,
                     );
-                    assert!(!outcome.is_error);
+                    assert!(!outcome.is_error, "{}", outcome.text);
                 });
             }
         });
@@ -3499,10 +4090,14 @@ for line in sys.stdin:
             .lines()
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        let parallel_starts = &lines[lines.len() - 4..];
+        let lane_events = lines
+            .iter()
+            .filter(|line| line.contains(" lane "))
+            .collect::<Vec<_>>();
+        assert_eq!(lane_events.len(), 4, "{lines:?}");
         assert!(
-            parallel_starts[1].starts_with("start "),
-            "the second distinct browser session began before the first startup finished: {lines:?}"
+            lane_events[1].starts_with("start lane "),
+            "the second distinct lane began before the first lane startup finished: {lines:?}"
         );
         assert_eq!(pool.client_count(), 2);
         pool.release(&workspace);

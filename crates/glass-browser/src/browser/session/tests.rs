@@ -26,6 +26,7 @@ fn test_session(cdp: CdpClient) -> CdpBrowserSession {
     CdpBrowserSession {
         cdp,
         chrome: None,
+        endpoint_port: 9222,
         disposable_profile: None,
         launched_incognito_context_id: None,
         profile: "test".to_string(),
@@ -2433,9 +2434,14 @@ async fn assert_policy_blocks_request(
     let cdp = CdpClient::connect(&format!("ws://{address}"))
         .await
         .unwrap();
-    let interception = PolicyInterception::start(cdp.clone(), policy, "route-1".to_string())
-        .await
-        .unwrap();
+    let interception = PolicyInterception::start(
+        cdp.clone(),
+        policy,
+        "route-1".to_string(),
+        Arc::new(Mutex::new(TopologyRegistry::default())),
+    )
+    .await
+    .unwrap();
     cdp.set_active_route(Some("route-1".into()), Some("selected-iframe".into()), None);
     tokio::time::sleep(Duration::from_millis(200)).await;
 

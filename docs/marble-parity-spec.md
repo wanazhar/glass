@@ -1130,6 +1130,16 @@ Agent tools:
 
 Council `spent.turns` counts member engine turns. Token and turn ceilings are
 hard caps: exhaustion cancels the council instead of paying for more synthesis.
+`maxTokens` uses the shared normalized usage contract: `inputTokens` is raw
+uncached `input + cacheRead + cacheWrite`, `cachedInputTokens` is only
+`cacheRead`, reasoning is informational rather than part of output or total,
+`totalTokens` is normalized input plus output, and `costMicros` is zero unless
+the runtime supplies an authoritative integer cost. `deadlineMs` is measured
+from durable `createdAt`, so host restart recovery uses only the remaining time
+and expires immediately when the deadline has passed. After bounded retries,
+missing proposals, missing votes, or a required turn that never produced a real
+non-cancelled reply cancel the council as incomplete; legitimate no-critique
+replies and revision `[[PASS]]` replies may complete without an artifact.
 Votes and critiques use a separate cheap hidden lane on the host default model
 instead of member-specific premium models, with tightened output/reasoning
 limits, while proposals and synthesis use the relevant member or chair's

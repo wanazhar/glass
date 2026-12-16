@@ -426,13 +426,21 @@ member-specific premium models, with tightened output, reasoning, and image
 limits. Proposals and synthesis use the relevant member or chair's effective
 main model.
 
-`maxTurns` bounds member engine turns, `maxTokens` bounds accumulated input,
-output, and reasoning tokens, and `deadlineMs` bounds wall-clock time. Token or
-turn exhaustion is a hard cap and cancels the council rather than spending more
-to invent an ending. Cancellation is explicit and stops subsequent phases; in-flight member
-turns observe the same cancellation flag. After restart, active councils resume
-at their durable phase and artifact validation prevents duplicate proposals or
-votes from being recorded twice.
+`maxTurns` bounds member engine turns, `maxTokens` bounds normalized input
+plus output tokens, and `deadlineMs` bounds wall-clock time from the durable
+`createdAt` timestamp. Raw Core `input` is the uncached remainder, so council
+`inputTokens` is `input + cacheRead + cacheWrite`; `cachedInputTokens` is only
+`cacheRead`, reasoning is informational rather than additive, and `costMicros`
+is carried only when the runtime reports an authoritative integer cost. Token
+or turn exhaustion is a hard cap and cancels the council rather than spending
+more to invent an ending. Cancellation is explicit and stops subsequent phases;
+in-flight member turns observe the same cancellation flag. After restart,
+active councils resume at their durable phase with only the deadline remainder,
+and artifact validation prevents duplicate proposals or votes from being
+recorded twice. If the retry allowance ends with missing proposals, votes, or
+another required answer, the council cancels instead of advancing a partial
+panel; a real no-critique reply or revision `[[PASS]]` still completes its
+phase.
 
 The authenticated routes are:
 

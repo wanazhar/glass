@@ -17,6 +17,15 @@ use std::time::{Duration, Instant};
 const COUNCIL_CARD_PREFIX: &str = "council-card-";
 const DEADLINE_TICK: Duration = Duration::from_millis(200);
 
+/// Remaining wall-clock budget from the durable creation timestamp. Restarting
+/// the host must not hand an old council a fresh full deadline.
+fn council_deadline_remaining(council: &Council, now: u64) -> Option<Duration> {
+    let deadline_at = council
+        .created_at
+        .saturating_add(council.budget.deadline_ms);
+    (now < deadline_at).then(|| Duration::from_millis(deadline_at - now))
+}
+
 /// Hidden member sessions for one council. The synthetic id is deliberately
 /// not a visible thread id: member drafts stay out of Everyone while the one
 /// council card carries the public artifact.
@@ -357,7 +366,7 @@ fn council_phase_complete(
     let answered = turns
         .iter()
         .zip(replies.iter())
-        .filter(|(_, reply)| reply.is_some())
+        .filter(|(_, reply)| reply.as_ref().is_some_and(|reply| !reply.cancelled))
         .map(|(turn, _)| turn.agent.id.as_str())
         .collect::<std::collections::HashSet<_>>();
     match phase {
@@ -381,6 +390,10 @@ fn council_phase_complete(
         "synthesize" => council.decision.is_some(),
         _ => true,
     }
+}
+
+fn retry_allowance_exhausted_incomplete(attempts: u8, last_wave_complete: bool) -> bool {
+    attempts >= 2 && !last_wave_complete
 }
 
 impl PrismPool {
@@ -767,10 +780,9 @@ impl PrismPool {
             return;
         };
         let watchdog_done = Arc::new(AtomicBool::new(false));
-        {
+        if let Some(deadline) = council_deadline_remaining(&initial, now_millis()) {
             let cancel = Arc::clone(&cancel);
             let done = Arc::clone(&watchdog_done);
-            let deadline = Duration::from_millis(initial.budget.deadline_ms);
             std::thread::spawn(move || {
                 let started = Instant::now();
                 while !done.load(Ordering::Relaxed) && started.elapsed() < deadline {
@@ -780,6 +792,8 @@ impl PrismPool {
                     cancel.store(true, Ordering::Relaxed);
                 }
             });
+        } else {
+            cancel.store(true, Ordering::Relaxed);
         }
 
         let phases = ["propose", "critique", "revise", "vote", "synthesize"];
@@ -810,6 +824,7 @@ impl PrismPool {
                 }
             }
             let mut attempts = 0u8;
+            let mut last_wave_complete = false;
             loop {
                 if cancel.load(Ordering::Relaxed) {
                     break;
@@ -843,6 +858,7 @@ impl PrismPool {
                     break;
                 };
                 let complete = council_phase_complete(&after_wave, phase, &turns, &replies);
+                last_wave_complete = complete;
                 if complete && phase == "synthesize" {
                     break;
                 }
@@ -861,6 +877,14 @@ impl PrismPool {
                 break;
             };
             if !after.active() {
+                break;
+            }
+            if retry_allowance_exhausted_incomplete(attempts, last_wave_complete) {
+                // A critique or revision with a real reply may legitimately
+                // produce no artifact, but a turn that never answered is not a
+                // pass. Once the retry allowance is exhausted, cancel instead
+                // of advancing a partial strict artifact set.
+                let _ = self.cancel_council(&id);
                 break;
             }
             match phase {
@@ -1089,5 +1113,114 @@ mod tests {
         let members = valid_members(&state, &["researcher".into(), "lead".into()]).unwrap();
         assert_eq!(members, ["researcher", "lead"]);
         assert!(valid_members(&state, &["researcher".into()]).is_err());
+    }
+
+    fn council_for_test(budget: CouncilBudget) -> Council {
+        Council::new(
+            "thread-1",
+            "task-1",
+            "choose safely",
+            "lead",
+            vec!["lead".into(), "researcher".into()],
+            budget,
+            1_000,
+        )
+    }
+
+    fn test_turn(state: &ProductState, id: &str) -> CouncilTurn {
+        CouncilTurn {
+            agent: marble(state, id).unwrap(),
+            context: String::new(),
+            instruction: String::new(),
+            cheap: false,
+        }
+    }
+
+    fn test_reply(cancelled: bool) -> crate::MarbleReply {
+        crate::MarbleReply {
+            conversation_id: "conversation".into(),
+            task_id: "task".into(),
+            text: "reply".into(),
+            reasoning: String::new(),
+            usage: None,
+            cancelled,
+            group_action: None,
+            knowledge_action: None,
+        }
+    }
+
+    #[test]
+    fn reply_aware_completion_requires_a_real_non_cancelled_reply() {
+        let mut state = ProductState::default();
+        state.prism.install_template();
+        let council = council_for_test(CouncilBudget::default());
+        let turns = vec![test_turn(&state, "lead")];
+        assert!(!council_phase_complete(
+            &council,
+            "critique",
+            &turns,
+            &[None]
+        ));
+        assert!(!council_phase_complete(
+            &council,
+            "critique",
+            &turns,
+            &[Some(test_reply(true))]
+        ));
+        assert!(council_phase_complete(
+            &council,
+            "critique",
+            &turns,
+            &[Some(test_reply(false))]
+        ));
+    }
+
+    #[test]
+    fn strict_phases_require_every_member_artifact() {
+        let mut state = ProductState::default();
+        state.prism.install_template();
+        let mut council = council_for_test(CouncilBudget::default());
+        let turns = vec![test_turn(&state, "lead"), test_turn(&state, "researcher")];
+        let replies = vec![Some(test_reply(false)), Some(test_reply(false))];
+        assert!(!council_phase_complete(
+            &council, "propose", &turns, &replies
+        ));
+        council.votes.push(crate::council::CouncilVote {
+            marble: "lead".into(),
+            option: 0,
+            confidence: 0.8,
+            rationale: "best fit".into(),
+            created_at: 1,
+        });
+        assert!(!council_phase_complete(&council, "vote", &turns, &replies));
+        council.votes.push(crate::council::CouncilVote {
+            marble: "researcher".into(),
+            option: 0,
+            confidence: 0.7,
+            rationale: "enough evidence".into(),
+            created_at: 2,
+        });
+        assert!(council_phase_complete(&council, "vote", &turns, &replies));
+    }
+
+    #[test]
+    fn retry_allowance_cancels_only_an_incomplete_last_wave() {
+        assert!(!retry_allowance_exhausted_incomplete(1, false));
+        assert!(retry_allowance_exhausted_incomplete(2, false));
+        assert!(!retry_allowance_exhausted_incomplete(2, true));
+    }
+
+    #[test]
+    fn durable_deadline_counts_from_creation_across_restart() {
+        let council = council_for_test(CouncilBudget {
+            deadline_ms: 1_000,
+            ..CouncilBudget::default()
+        });
+        assert_eq!(
+            council_deadline_remaining(&council, 1_500),
+            Some(Duration::from_millis(500))
+        );
+        assert_eq!(council_deadline_remaining(&council, 2_000), None);
+        assert_eq!(council_deadline_remaining(&council, 2_500), None);
     }
 }

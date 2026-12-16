@@ -216,18 +216,21 @@ impl Council {
         let Some(usage) = usage else {
             return;
         };
-        let input = usage["input"].as_u64().unwrap_or(0);
-        let output = usage["output"].as_u64().unwrap_or(0);
-        let cached = usage["cacheRead"].as_u64().unwrap_or(0);
-        let reasoning = usage["reasoning"].as_u64().unwrap_or(0);
-        self.spent.input_tokens = self.spent.input_tokens.saturating_add(input);
-        self.spent.output_tokens = self.spent.output_tokens.saturating_add(output);
-        self.spent.cached_input_tokens = self.spent.cached_input_tokens.saturating_add(cached);
-        self.spent.reasoning_tokens = self.spent.reasoning_tokens.saturating_add(reasoning);
+        let parts = crate::usage::runtime_usage_parts(usage);
+        self.spent.input_tokens = self.spent.input_tokens.saturating_add(parts.input);
+        self.spent.output_tokens = self.spent.output_tokens.saturating_add(parts.output);
+        self.spent.cached_input_tokens = self
+            .spent
+            .cached_input_tokens
+            .saturating_add(parts.cache_read);
+        self.spent.reasoning_tokens = self.spent.reasoning_tokens.saturating_add(parts.reasoning);
         self.spent.total_tokens = self
             .spent
             .total_tokens
-            .saturating_add(input.saturating_add(output).saturating_add(reasoning));
+            .saturating_add(parts.input.saturating_add(parts.output));
+        if parts.cost_complete {
+            self.spent.cost_micros = self.spent.cost_micros.saturating_add(parts.cost_micros);
+        }
     }
 
     pub fn note_turn(&mut self, usage: Option<&Value>) {
@@ -588,11 +591,25 @@ mod tests {
         assert_eq!(budget.max_turns, 12);
         assert!(budget_from_value(Some(&serde_json::json!({"maxTurns":0}))).is_err());
         let mut council = council();
-        council.note_turn(Some(
-            &serde_json::json!({"input":10,"output":5,"cacheRead":3}),
-        ));
+        council.note_turn(Some(&serde_json::json!({
+            "input":10,
+            "output":5,
+            "cacheRead":3,
+            "cacheWrite":2,
+            "reasoning":4,
+            "costMicros":17,
+            "costComplete":true
+        })));
         assert_eq!(council.spent.turns, 1);
-        assert_eq!(council.spent.total_tokens, 15);
+        assert_eq!(council.spent.input_tokens, 15);
+        assert_eq!(council.spent.output_tokens, 5);
+        assert_eq!(council.spent.total_tokens, 20);
         assert_eq!(council.spent.cached_input_tokens, 3);
+        assert_eq!(council.spent.reasoning_tokens, 4);
+        assert_eq!(council.spent.cost_micros, 17);
+        council.note_turn(Some(
+            &serde_json::json!({"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"costMicros":100,"costComplete":false}),
+        ));
+        assert_eq!(council.spent.cost_micros, 17);
     }
 }

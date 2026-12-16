@@ -562,6 +562,9 @@ pub fn load(path: &Path) -> Result<Config, LoadError> {
         cfg.sandbox_egress = v;
     }
     if let Some(v) = raw.egress_allow {
+        // Hosts, patterns, and literal IP/CIDR entries only: an entry with a
+        // scheme or port is a likely mistake, so refuse rather than silently
+        // matching a destination that can never appear.
         for host in &v {
             if !crate::sandbox::HostPolicy::valid_entry(host) {
                 return Err(LoadError::Invalid(format!(

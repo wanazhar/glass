@@ -2297,6 +2297,9 @@ impl MarbleServer {
         if head.method == "GET" && path == "/api/learning/outcomes" {
             return self.learning_outcomes_response(head);
         }
+        if head.method == "GET" && path == "/api/learning/digest" {
+            return self.learning_digest_response();
+        }
         if head.method == "GET" && path == "/api/learning/rules" {
             return self.learning_rules_response(head);
         }
@@ -2597,7 +2600,11 @@ impl MarbleServer {
             let scope = format!("marble:{id}");
             let mut retired = false;
             for rule in &mut guard.learning.rules {
-                if rule.kind == "toolTip" && rule.scope == scope && rule.status == "active" {
+                if rule.kind == "toolTip"
+                    && rule.scope == scope
+                    && matches!(rule.status.as_str(), "proposed" | "active")
+                    && rule.source != "ownerStated"
+                {
                     rule.status = "retired".into();
                     retired = true;
                 }
@@ -2636,6 +2643,15 @@ impl MarbleServer {
             .cloned()
             .collect::<Vec<_>>();
         Response::json(200, json!({"outcomes": outcomes}))
+    }
+
+    /// `GET /api/learning/digest` — the batched owner review surface for
+    /// proposed rules and skill drafts. Reading the digest never activates,
+    /// retires, or otherwise mutates a rule.
+    fn learning_digest_response(&self) -> Response {
+        let guard = self.cached_state();
+        let digest = guard.learning.review_digest(now_millis());
+        Response::json(200, json!({"digest": digest}))
     }
 
     /// `GET /api/learning/rules?status=active&scope=team` — bounded owner review
@@ -2684,6 +2700,17 @@ impl MarbleServer {
         }
         let updated = {
             let mut guard = self.lock_state();
+            if status == "active"
+                && guard
+                    .learning
+                    .rules
+                    .iter()
+                    .find(|rule| rule.id == id)
+                    .and_then(|rule| crate::learning::control_guard_violation(&rule.text))
+                    .is_some()
+            {
+                return Response::error(422, "rule_never_changes_control_state");
+            }
             let Some(rule) = guard.learning.set_status(id, status) else {
                 return Response::error(404, "unknown_rule");
             };

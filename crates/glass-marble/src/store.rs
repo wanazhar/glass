@@ -195,16 +195,30 @@ impl StateStore {
     /// can still be inspected. With no backup to fall back on, this refuses to
     /// start rather than overwrite what the operator had.
     pub fn load(&self) -> Result<ProductState, MarbleError> {
+        self.load_with_migration_report().map(|(state, _)| state)
+    }
+
+    /// Load and report whether the learning/memory guardrail migrations changed
+    /// durable state. The server uses that signal to persist the normalization
+    /// once at startup instead of carrying legacy inferred-active rules forever.
+    #[doc(hidden)]
+    pub fn load_with_migration_report(&self) -> Result<(ProductState, bool), MarbleError> {
+        fn migrate(state: &mut ProductState) -> bool {
+            state.ensure_entry_ids();
+            crate::turn::separate_stored_reasoning(state);
+            state.prune_threads();
+            state.ensure_team_boards();
+            let mut changed = state.migrate_tool_tips_to_learning();
+            changed |= state.learning.normalize_guardrails();
+            changed |= state.memory.normalize_owner_corrections();
+            changed |= state.migrate_task_outcomes() != 0;
+            changed
+        }
         match fs::read_to_string(&self.path) {
             Ok(encoded) => match serde_json::from_str::<ProductState>(&encoded) {
                 Ok(mut state) => {
-                    state.ensure_entry_ids();
-                    crate::turn::separate_stored_reasoning(&mut state);
-                    state.prune_threads();
-                    state.ensure_team_boards();
-                    state.migrate_tool_tips_to_learning();
-                    state.migrate_task_outcomes();
-                    Ok(state)
+                    let changed = migrate(&mut state);
+                    Ok((state, changed))
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -213,17 +227,13 @@ impl StateStore {
                         "product state is unreadable; trying the newest daily backup"
                     );
                     self.recover_from_backup(&error).map(|mut state| {
-                        state.ensure_entry_ids();
-                        state.prune_threads();
-                        state.ensure_team_boards();
-                        state.migrate_tool_tips_to_learning();
-                        state.migrate_task_outcomes();
-                        state
+                        let changed = migrate(&mut state);
+                        (state, changed)
                     })
                 }
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Ok(ProductState::default())
+                Ok((ProductState::default(), false))
             }
             Err(error) => Err(MarbleError::Io(error)),
         }

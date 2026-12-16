@@ -519,7 +519,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     glass_marble::connectors::ensure_bridge(&store).map_err(glass_marble::MarbleError::Protocol)?;
     // An unreadable document is refused here, not replaced: load() restores the
     // newest backup when it can, and otherwise leaves the file for the operator.
-    let mut loaded = store.load()?;
+    let (mut loaded, learning_guardrails_changed) = store.load_with_migration_report()?;
     glass_marble::connectors::refresh_all_connector_configs(&store, &loaded)
         .map_err(glass_marble::MarbleError::Protocol)?;
     let recently_deleted = loaded.memory.recently_deleted.len();
@@ -533,7 +533,12 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
             .map_err(glass_marble::MarbleError::Protocol)?;
     let memory_changed = loaded.memory.recently_deleted.len() != recently_deleted;
     let retired_tips = loaded.retire_session_management_tool_tips();
-    if template_changed || expired_chats || memory_changed || retired_tips || builtin_skills_changed
+    if template_changed
+        || expired_chats
+        || memory_changed
+        || retired_tips
+        || builtin_skills_changed
+        || learning_guardrails_changed
     {
         loaded.bump();
         store.save(&loaded)?;

@@ -418,6 +418,14 @@ pub struct MemoryState {
     pub consent_requests: Vec<MemoryConsent>,
 }
 
+fn active_team_correction(fact: &MemoryFact) -> bool {
+    fact.owner.is_empty()
+        && fact.kind == "behaviorRule"
+        && fact.metadata.get("source").and_then(Value::as_str) == Some("ownerStated")
+        && fact.metadata.get("status").and_then(Value::as_str) == Some("active")
+        && fact.metadata.get("scope").and_then(Value::as_str) == Some("team")
+}
+
 impl MemoryState {
     pub fn expire_deleted(&mut self, now: u64) {
         self.recently_deleted
@@ -628,10 +636,12 @@ impl MemoryState {
                         .permitted_threads
                         .iter()
                         .any(|allowed| allowed == thread);
-                    (fact.owner == owner
-                        && (granted
-                            || (!fact.explicit && fact.thread_id.as_deref() == Some(thread))))
-                    .then_some((fact, granted))
+                    let team_correction = active_team_correction(fact);
+                    (team_correction
+                        || (fact.owner == owner
+                            && (granted
+                                || (!fact.explicit && fact.thread_id.as_deref() == Some(thread)))))
+                    .then_some((fact, granted || team_correction))
                 })
                 .partition(|(_, granted)| *granted);
             let permitted: Vec<_> = granted
@@ -2325,6 +2335,39 @@ mod tests {
         assert!(instructions.contains(&granted.text));
         assert!(instructions.contains("Thread fact 0"));
         assert!(!instructions.contains("Thread fact 11"));
+    }
+
+    #[test]
+    fn team_corrections_are_visible_in_shared_threads_without_opening_private_memory() {
+        let mut memory = MemoryState::default();
+        memory
+            .remember_with_metadata(
+                "stop using tmux",
+                "behaviorRule",
+                "everyone",
+                true,
+                "",
+                Some(json!({
+                    "source":"ownerStated",
+                    "status":"active",
+                    "scope":"team",
+                    "provenance":[{"quote":"stop using tmux","at":1}],
+                })),
+            )
+            .unwrap();
+        memory
+            .remember("ordinary shared fact", "fact", "chat", true, "")
+            .unwrap();
+        let private = memory
+            .remember("private marble detail", "fact", "chat", true, "ada")
+            .unwrap();
+        let instructions = memory.turn_instructions("ada", Some("group-one"), true, "");
+        assert!(instructions.contains("stop using tmux"), "{instructions}");
+        assert!(
+            !instructions.contains("ordinary shared fact"),
+            "{instructions}"
+        );
+        assert!(!instructions.contains(&private.text), "{instructions}");
     }
 
     #[test]

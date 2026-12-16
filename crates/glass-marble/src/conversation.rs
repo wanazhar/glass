@@ -4267,14 +4267,17 @@ impl Conversation {
                     params["sessionId"].as_str().unwrap_or_default(),
                     params["requestId"].as_str().unwrap_or_default(),
                 );
-                if crate::human::close(&ticket) {
+                if let Some(prompt) = crate::human::close_with_prompt(&ticket) {
+                    let expires = prompt["expiresAtMs"].as_u64().unwrap_or_default();
+                    let expired = expires != 0 && expires <= crate::worker::now_millis();
+                    let status = if expired { "expired" } else { "cancelled" };
                     let surface = self.action_surface(&self.active_conversation, &self.active_task);
                     self.publish_action(
                         "human_input_closed",
                         value!({"ticket": ticket, "status": "withdrawn"}),
                         &surface,
                     );
-                    self.resolve_human_action_rows(&ticket, "cancelled");
+                    self.resolve_human_action_rows(&ticket, status);
                 }
             }
             _ => {}
@@ -7224,6 +7227,61 @@ mod tests {
             wait_for_approval(&receiver, Duration::ZERO, None),
             ApprovalWait::TimedOut
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_expired_core_input_close_marks_its_inline_row_expired() {
+        let root =
+            std::env::temp_dir().join(format!("marble-expired-input-{}", std::process::id()));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let mut conversation = control_test_conversation(
+            &root,
+            &workspace,
+            ApprovalInbox::default(),
+            EventBus::default(),
+        );
+        let frame = value!({
+            "method":"human/input/request",
+            "id":"human-expired",
+            "params":{
+                "sessionId":"session-expired",
+                "turnId":"turn-expired",
+                "kind":"question",
+                "questions":[{"question":"Pick a lane"}],
+                "expiresAtMs":crate::worker::now_millis().saturating_sub(1),
+            }
+        });
+        conversation.receive_human_frame(&frame);
+        let product = conversation.product_state().unwrap();
+        let ticket = {
+            let state = product.lock().unwrap_or_else(|error| error.into_inner());
+            state
+                .transcript
+                .iter()
+                .find(|entry| entry.kind == "question")
+                .map(|entry| entry.payload["ticket"].as_str().unwrap().to_owned())
+                .expect("the question opened an inline row")
+        };
+        assert!(
+            !crate::human::pending()
+                .iter()
+                .any(|prompt| prompt["ticket"].as_str() == Some(&ticket)),
+            "an expired ask is hidden from the owner without losing its prompt"
+        );
+        conversation.receive_human_frame(&value!({
+            "method":"human/input/cancel",
+            "params":{"sessionId":"session-expired","requestId":"human-expired"}
+        }));
+        let state = product.lock().unwrap_or_else(|error| error.into_inner());
+        let row = state
+            .transcript
+            .iter()
+            .find(|entry| entry.payload["ticket"].as_str() == Some(&ticket))
+            .expect("the inline row remains in the transcript");
+        assert_eq!(row.status.as_deref(), Some("expired"));
+        assert!(row.resolved_at.is_some());
     }
 
     #[cfg(unix)]

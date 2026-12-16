@@ -763,6 +763,9 @@ impl MarbleServer {
             crate::turn::separate_stored_reasoning(&mut state);
             state.prune_threads();
             state.ensure_memory_human_actions();
+            if state.expire_human_action_rows() {
+                state.bump();
+            }
             parts.events.attach_replies(&mut state);
             for (task, thread) in &state.task_threads {
                 parts
@@ -8990,7 +8993,11 @@ This turn retries stopped work. Use every captured teammate result below instead
                     let count = state.memory.recently_deleted.len();
                     state.memory.expire_deleted(now_millis());
                     let expired_chats = state.expire_deleted_chats(now_millis());
-                    if expired_chats || state.memory.recently_deleted.len() != count {
+                    let expired_actions = state.expire_human_action_rows();
+                    if expired_chats
+                        || expired_actions
+                        || state.memory.recently_deleted.len() != count
+                    {
                         state.bump();
                         true
                     } else {

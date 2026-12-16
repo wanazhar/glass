@@ -1143,6 +1143,11 @@ pub(crate) fn cli_command_risk(command_line: &str) -> Option<BrowserActionRisk> 
             "delete",
             "run a destructive command through a coding CLI".to_owned(),
         )
+    } else if evidence.external {
+        (
+            "send_as_user",
+            "run a command through a coding CLI that reaches outside this computer".to_owned(),
+        )
     } else if evidence.irreversible {
         (
             "irreversible",
@@ -1157,11 +1162,6 @@ pub(crate) fn cli_command_risk(command_line: &str) -> Option<BrowserActionRisk> 
         (
             "sign_in",
             "run a sign-in command through a coding CLI".to_owned(),
-        )
-    } else if evidence.external {
-        (
-            "send_as_user",
-            "run a command through a coding CLI that reaches outside this computer".to_owned(),
         )
     } else {
         return None;
@@ -4105,11 +4105,11 @@ mod tests {
         for (command, category) in [
             ("rm -rf target", "delete"),
             ("git reset --hard", "delete"),
-            ("git push --force", "irreversible"),
-            ("git push origin main", "irreversible"),
+            ("git push --force", "send_as_user"),
+            ("git push origin main", "send_as_user"),
             ("git merge feature", "irreversible"),
             ("git push origin feature", "send_as_user"),
-            ("gh pr merge 123", "irreversible"),
+            ("gh pr merge 123", "send_as_user"),
             ("gh repo delete owner/repo", "delete"),
             ("gh api repos/owner/repo -X DELETE", "delete"),
             ("gh api repos/owner/repo -X POST", "send_as_user"),

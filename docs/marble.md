@@ -1004,11 +1004,53 @@ reply. Provider responses that offer only a remote image URL are rejected as
 unsupported rather than turning the host into an SSRF client; base64 image
 bytes are required.
 
-Image generation is a write/expensive action and is removed in read-only
-posture. The tool result returns the durable attachment `id`, `/api/attachments/…`
-URL, actual dimensions, media type, and provider-reported token/cost fields.
-When a provider does not report authoritative image cost, `costMicros` remains
-zero and `costUnknown` is true rather than pretending the generation was free.
+Image generation is a write-visible expensive action. Observe posture denies
+it, Workspace posture asks, and even Unattended always asks because the host
+classifies it as mandatory `payment` review: generation can spend provider
+quota or money. Payment review is never rememberable. The tool result returns
+the durable attachment `id`, `/api/attachments/…` URL, actual dimensions,
+media type, and provider-reported token/cost fields. When a provider does not
+report authoritative image cost, `costMicros` remains zero and `costUnknown`
+is true rather than pretending the generation was free.
+
+## Drive upload
+
+`glass.media.upload_drive` uploads exactly one visible attachment or one
+workspace file to Google Drive through a host-managed OAuth connector. The
+connector must belong to the calling Marble, be enabled, have the exact
+`googleDrive` kind and OAuth transport, and hold the connector `send` grant.
+Workspace paths are canonicalized inside the Marble workspace; traversal,
+symlink components, directories, missing files, and files over 512 MiB are
+rejected. Attachments are opened from the host attachment store by durable id
+and are never substituted by model-supplied bytes.
+
+The tool is governed as an external connector write rather than an internal
+Marble-state helper: it never uses the Marble-owned fast path, Observe denies
+it, Workspace asks, and connector authorization is scoped to that Drive
+connector's `send` capability. Because it sends owner content to an external
+service, it also carries mandatory fresh `send_as_user` review even in
+Unattended posture. It is
+not a payment action merely because it uploads. OAuth access tokens and
+resumable session URIs stay host-side and are never written
+to product state, progress events, transcripts, errors, or logs.
+
+Uploads use Drive resumable sessions. The host initiates the session with file
+metadata, streams bounded 2 MiB chunks from disk, sends exact inclusive
+`Content-Range` headers, treats server `Range` responses as the only progress
+authority, queries `bytes */<total>` after retryable interruption, restarts an
+expired session only a bounded number of times, and uses the exact empty
+`bytes */0` request for zero-byte files. Every request has a bounded timeout
+and the whole upload has a bounded deadline, so a stuck provider cannot hang a
+turn or HTTP worker indefinitely. Non-final chunks are multiples of 256 KiB.
+
+`POST /api/media/uploads` is the owner-initiated form of the same upload. It
+validates the same connector/source input, returns `202` immediately with an
+upload id and queued byte totals, and performs the provider work on a bounded
+background worker (at most four concurrent owner uploads). Progress is emitted
+as `media.upload` events with `id`, `connectorId`, `name`, `receivedBytes`,
+`totalBytes`, `status`, final `file`, or a safe redacted `error`; no signed
+URL or token is included. Agent-initiated uploads emit the same event shape in
+the calling conversation/task.
 
 ## Reaching you
 

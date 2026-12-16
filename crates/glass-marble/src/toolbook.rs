@@ -7,8 +7,8 @@
 use crate::tools::{
     AgentTools, CHART_CREATE, CLI_LIST, CLI_READ, CLI_SEND, CLI_START, CLI_STATUS, CLI_STOP,
     CORE_TOOLS, LEAD_TOOLS, MARBLE_ASK, MARBLE_DELEGATE, MARBLE_HANDOFF, MARBLE_LIST, MARBLE_TOOLS,
-    MEDIA_GENERATE_IMAGE, PAGE_CREATE, PAGE_LIST, PAGE_UPDATE, REPLY_ATTACH, SCREEN_CAPTURE,
-    TOOLS_DESCRIBE, TOOLS_LIST, TOOLS_TIP, ToolRouter,
+    MEDIA_GENERATE_IMAGE, MEDIA_UPLOAD_DRIVE, PAGE_CREATE, PAGE_LIST, PAGE_UPDATE, REPLY_ATTACH,
+    SCREEN_CAPTURE, TOOLS_DESCRIBE, TOOLS_LIST, TOOLS_TIP, ToolRouter,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -523,6 +523,14 @@ pub fn describe(name: &str) -> Option<ToolInfo> {
             "When the person asks you to create an image, diagram, illustration or visual asset. If the configured provider cannot generate images, say so truthfully.",
             json!({"prompt":"clean architecture diagram, blue lines on white","size":"1024x1024","purpose":"page illustration"}),
             "The image is attached to your reply automatically and the result includes its durable attachment URL plus provider-reported usage. Do not paste a local path.",
+        ),
+        MEDIA_UPLOAD_DRIVE => info(
+            name,
+            "Upload to Drive",
+            "Upload one large attachment or workspace file to Google Drive with resumable chunks.",
+            "When the person asks you to put a build artifact, IPA, archive, or other large file in Drive. Use an attachment id when you already have one; otherwise use a workspace-relative path.",
+            json!({"path":"dist/GlassMarble.ipa","name":"GlassMarble.ipa","connector":"google-drive-connector"}),
+            "Returns the Drive file id, size and web link. Upload progress appears as media.upload events; never ask for or print OAuth tokens.",
         ),
         TOOLS_LIST => info(
             name,

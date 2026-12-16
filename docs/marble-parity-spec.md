@@ -717,8 +717,17 @@ Generation uses Core's configured provider credentials through a host-internal b
 ```
 
 Large uploads use the Google Drive connector and resumable upload. Credentials
-never pass through the model. `POST /api/media/uploads` exposes the same upload
-to the owner client and returns progress events as `media.upload`.
+never pass through the model. The host validates connector ownership/kind and
+the connector `send` grant, canonicalizes workspace paths without symlinks,
+streams bounded chunks, treats the provider `Range` as authoritative progress,
+uses exact zero-byte and final-chunk `Content-Range` semantics, and bounds
+retries plus total upload time. `POST /api/media/uploads` exposes the same
+upload to the owner client, returning `202` with an upload id while progress
+events are emitted as `media.upload` with byte counts/status/safe error and no
+tokens or session URLs. Image generation is mandatory payment review even in
+Unattended posture; Drive upload is a connector-scoped write but is not payment
+review merely because it uploads, but it is mandatory `send_as_user` review
+because owner content leaves the host.
 
 ## Channels
 

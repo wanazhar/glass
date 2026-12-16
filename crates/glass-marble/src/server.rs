@@ -538,6 +538,16 @@ impl LoginThrottle {
     }
 }
 
+struct ActiveMediaUpload {
+    active: Arc<AtomicUsize>,
+}
+
+impl Drop for ActiveMediaUpload {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 struct ChannelSendPermit<'a> {
     sends: &'a Mutex<BTreeSet<String>>,
     id: String,
@@ -556,6 +566,7 @@ impl Drop for ChannelSendPermit<'_> {
 pub struct MarbleServer {
     client_send_lock: Mutex<()>,
     channel_sends: Mutex<BTreeSet<String>>,
+    media_uploads_active: Arc<AtomicUsize>,
     listener: TcpListener,
     state: Arc<Mutex<ProductState>>,
     state_cache: Arc<RwLock<(u64, Arc<ProductState>)>>,
@@ -1102,6 +1113,7 @@ impl MarbleServer {
         Self {
             client_send_lock: Mutex::new(()),
             channel_sends: Mutex::new(BTreeSet::new()),
+            media_uploads_active: Arc::new(AtomicUsize::new(0)),
             listener: parts.listener,
             state: parts.state,
             state_cache: Arc::new(RwLock::new((initial_revision, initial_snapshot))),
@@ -2007,6 +2019,9 @@ impl MarbleServer {
                 "rotate" => return self.rotate_credential(&id, body),
                 _ => {}
             }
+        }
+        if head.method == "POST" && path == "/api/media/uploads" {
+            return self.start_media_upload(body);
         }
         if head.method == "GET" && path == "/api/pages" {
             return self.pages_response(head);
@@ -3333,6 +3348,93 @@ impl MarbleServer {
         self.events
             .publish("", "", "connector.updated", json!({"connector": outcome}));
         Response::json(200, json!({"ok":true,"connector":outcome}))
+    }
+
+    /// `POST /api/media/uploads` — owner-initiated Drive upload. The request
+    /// carries only metadata; bytes stream from validated local storage on a
+    /// background thread so one large upload does not hold the HTTP connection.
+    fn start_media_upload(&self, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        if !parsed.is_object() {
+            return Response::json(
+                400,
+                json!({"error":"invalid_upload","message":"upload body must be an object"}),
+            );
+        }
+        let Some(store) = self.store.clone() else {
+            return Response::json(503, json!({"error":"storage_unavailable"}));
+        };
+        let connector_id = parsed["connector"].as_str().unwrap_or_default().trim();
+        if connector_id.is_empty() {
+            return Response::json(
+                400,
+                json!({"error":"invalid_upload","message":"connector is required"}),
+            );
+        }
+        let workspace = self.terminals.workspace().to_path_buf();
+        let prepared = {
+            let state = self.lock_state();
+            let Some(connector) = state
+                .connectors
+                .iter()
+                .find(|connector| connector.id == connector_id)
+            else {
+                return Response::error(404, "unknown_connector");
+            };
+            let marble_id = connector.marble_id.clone();
+            crate::media::prepare_drive_upload(
+                &state, &store, &workspace, None, &marble_id, &parsed,
+            )
+        };
+        let prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                return Response::json(400, json!({"error":"invalid_upload","message":error}));
+            }
+        };
+
+        loop {
+            let active = self.media_uploads_active.load(Ordering::SeqCst);
+            if active >= crate::media::owner_upload_limit() {
+                return Response::json(429, json!({"error":"too_many_uploads"}));
+            }
+            if self
+                .media_uploads_active
+                .compare_exchange_weak(active, active + 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                break;
+            }
+        }
+        let guard = ActiveMediaUpload {
+            active: self.media_uploads_active.clone(),
+        };
+        let upload_id = format!("upload-{}", crate::next_request_id());
+        let upload = json!({
+            "id": upload_id,
+            "connectorId": prepared.connector.id.clone(),
+            "name": prepared.name.clone(),
+            "receivedBytes": 0,
+            "totalBytes": prepared.size_bytes,
+            "status": "queued",
+        });
+        let events = self.events.clone();
+        let thread_upload_id = upload_id.clone();
+        std::thread::spawn(move || {
+            let _guard = guard;
+            let _ = crate::media::run_drive_upload(
+                &store,
+                prepared,
+                &events,
+                "",
+                &thread_upload_id,
+                &thread_upload_id,
+            );
+        });
+        Response::json(202, json!({"ok":true,"upload":upload}))
     }
 
     /// `GET /api/pages` — owner-visible summaries with optional marble and
@@ -14857,6 +14959,114 @@ mod tests {
                 .any(|connector| connector.id == connector_id)
         );
         let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn media_upload_route_validates_connector_and_workspace_path() {
+        let data_dir = std::env::temp_dir().join(format!(
+            "marble-media-route-invalid-{}",
+            crate::next_request_id()
+        ));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let server = test_server_with_store_and_policy(&data_dir, None);
+        let (status, body) = server.handle(
+            "POST",
+            "/api/media/uploads",
+            &json!({"connector":"missing","path":"artifact.bin"}).to_string(),
+        );
+        assert_eq!(status, 404, "{body}");
+
+        let connector = crate::connectors::new_connector(
+            "marble",
+            "googleDrive",
+            "Drive",
+            crate::connectors::ConnectorTransport {
+                kind: "oauth".into(),
+                ..Default::default()
+            },
+            None,
+            None,
+        );
+        let connector_id = connector.id.clone();
+        server.lock_state().connectors.push(connector);
+        let (status, body) = server.handle(
+            "POST",
+            "/api/media/uploads",
+            &json!({"connector":connector_id,"path":"../outside.bin"}).to_string(),
+        );
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains("workspace"), "{body}");
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[test]
+    fn media_upload_route_returns_an_upload_id_before_provider_work_finishes() {
+        let root =
+            std::env::temp_dir().join(format!("marble-media-route-{}", crate::next_request_id()));
+        let data_dir = root.join("data");
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("artifact.bin"), b"artifact").unwrap();
+        let server = test_server_with_store_and_policy(&data_dir, None);
+        let bus = server.events.clone();
+        let server =
+            server.with_terminal_manager(crate::terminal::TerminalManager::new(bus, workspace));
+        let connector = crate::connectors::new_connector(
+            "marble",
+            "googleDrive",
+            "Drive",
+            crate::connectors::ConnectorTransport {
+                kind: "oauth".into(),
+                ..Default::default()
+            },
+            None,
+            None,
+        );
+        let connector_id = connector.id.clone();
+        server.lock_state().connectors.push(connector);
+        let events = server.events.clone();
+
+        let (status, body) = server.handle(
+            "POST",
+            "/api/media/uploads",
+            &json!({
+                "connector": connector_id,
+                "path": "artifact.bin",
+                "name": "Artifact.bin"
+            })
+            .to_string(),
+        );
+        assert_eq!(status, 202, "{body}");
+        let response: Value = serde_json::from_str(&body).unwrap();
+        let upload_id = response["upload"]["id"].as_str().unwrap().to_string();
+        assert!(upload_id.starts_with("upload-"));
+        assert_eq!(response["upload"]["status"], "queued");
+        assert_eq!(response["upload"]["totalBytes"], 8);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let upload_events: Vec<_> = events
+                .since(0)
+                .into_iter()
+                .filter(|event| event.kind == "media.upload" && event.task_id == upload_id)
+                .collect();
+            if upload_events
+                .iter()
+                .any(|event| event.data["status"] == "failed")
+            {
+                assert_eq!(upload_events[0].data["status"], "running");
+                let serialized = serde_json::to_string(&upload_events).unwrap();
+                assert!(!serialized.contains("artifact.bin"), "{serialized}");
+                assert!(!serialized.contains("access_token"), "{serialized}");
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                panic!("the background upload never emitted a safe failure event");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

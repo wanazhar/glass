@@ -74,6 +74,8 @@ pub const PAGE_UPDATE: &str = "glass.page.update";
 pub const PAGE_LIST: &str = "glass.page.list";
 /// Generate one provider-backed image and attach it to the reply.
 pub const MEDIA_GENERATE_IMAGE: &str = "glass.media.generate_image";
+/// Upload one workspace file or attachment to Google Drive with resumable upload.
+pub const MEDIA_UPLOAD_DRIVE: &str = "glass.media.upload_drive";
 /// Recall durable memories relevant to one query.
 pub const MEMORY_RECALL: &str = "glass.memory.recall";
 /// Save one durable memory explicitly.
@@ -142,6 +144,7 @@ pub const MARBLE_TOOLS: &[&str] = &[
     PAGE_UPDATE,
     PAGE_LIST,
     MEDIA_GENERATE_IMAGE,
+    MEDIA_UPLOAD_DRIVE,
     CONNECTOR_OAUTH_START,
     BROWSER_SIGN_IN_HANDOFF,
     MEMORY_RECALL,
@@ -358,6 +361,7 @@ pub fn is_write_tool(name: &str) -> bool {
                 | PAGE_CREATE
                 | PAGE_UPDATE
                 | MEDIA_GENERATE_IMAGE
+                | MEDIA_UPLOAD_DRIVE
                 | MEMORY_REMEMBER
                 | TASK_CREATE
                 | TASK_UPDATE
@@ -1359,6 +1363,23 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
                     "purpose":{"type":"string","maxLength":500,"description":"Short host-use purpose such as page illustration."}
                 },
                 "required":["prompt"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: MEDIA_UPLOAD_DRIVE.into(),
+            description: "Upload one attachment or workspace file to Google Drive through the host-managed Drive OAuth connector using a resumable chunked upload. The OAuth token never enters the model context. Use this for durable large-file handoff such as build artifacts; progress is emitted as media.upload events."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "attachmentId":{"type":"string","maxLength":200,"description":"Existing attachment id visible in this conversation."},
+                    "path":{"type":"string","maxLength":4096,"description":"Workspace-relative file path when no attachmentId is used."},
+                    "name":{"type":"string","maxLength":256,"description":"Optional Drive file name."},
+                    "folder":{"type":"string","maxLength":256,"description":"Optional Google Drive folder id."},
+                    "connector":{"type":"string","maxLength":200,"description":"Google Drive connector id."}
+                },
+                "required":["connector"],
                 "additionalProperties":false
             }),
         },

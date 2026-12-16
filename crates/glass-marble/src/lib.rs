@@ -37,6 +37,7 @@ pub mod human;
 pub mod link_preview;
 pub mod live;
 pub mod lock;
+pub(crate) mod media;
 pub mod memory;
 pub mod normalize;
 pub mod notify;

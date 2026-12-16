@@ -14,10 +14,11 @@ use crate::tools::{
     BOARD_UPDATE, BROWSER_SIGN_IN_HANDOFF, CHANNEL_DRAFT, CHANNEL_LIST, CHANNEL_SEND, CHART_CREATE,
     CLI_LIST, CLI_READ, CLI_SEND, CLI_START, CLI_STATUS, CLI_STOP, CONNECTOR_CALL, CONNECTOR_LIST,
     CONNECTOR_OAUTH_START, MARBLE_ASK, MARBLE_DELEGATE, MARBLE_HANDOFF, MARBLE_LIST,
-    MEDIA_GENERATE_IMAGE, MEMORY_RECALL, MEMORY_REMEMBER, PAGE_CREATE, PAGE_LIST, PAGE_UPDATE,
-    REPLY_ATTACH, ROUTINE_CREATE, ROUTINE_DELETE, ROUTINE_LIST, ROUTINE_UPDATE, SCREEN_CAPTURE,
-    SKILL_RUN, SKILL_SAVE, TASK_CREATE, TASK_LIST, TASK_UPDATE, TOOLS_DESCRIBE, TOOLS_LIST,
-    TOOLS_TIP, TRANSCRIPT_SEARCH, ToolOutcome, ToolScope, WORKER_LIST, WORKER_STEER, WORKER_STOP,
+    MEDIA_GENERATE_IMAGE, MEDIA_UPLOAD_DRIVE, MEMORY_RECALL, MEMORY_REMEMBER, PAGE_CREATE,
+    PAGE_LIST, PAGE_UPDATE, REPLY_ATTACH, ROUTINE_CREATE, ROUTINE_DELETE, ROUTINE_LIST,
+    ROUTINE_UPDATE, SCREEN_CAPTURE, SKILL_RUN, SKILL_SAVE, TASK_CREATE, TASK_LIST, TASK_UPDATE,
+    TOOLS_DESCRIBE, TOOLS_LIST, TOOLS_TIP, TRANSCRIPT_SEARCH, ToolOutcome, ToolScope, WORKER_LIST,
+    WORKER_STEER, WORKER_STOP,
 };
 use crate::worker::now_millis;
 use serde_json::{Value, json};
@@ -601,6 +602,7 @@ impl PrismPool {
             PAGE_UPDATE => self.page_update(&marble, arguments),
             PAGE_LIST => self.page_list(&marble),
             MEDIA_GENERATE_IMAGE => self.media_generate_image(root, scope, arguments),
+            MEDIA_UPLOAD_DRIVE => self.media_upload_drive(&marble, root, scope, arguments),
             CONNECTOR_OAUTH_START => self.connector_oauth_start(&marble, scope, arguments),
             BROWSER_SIGN_IN_HANDOFF => {
                 self.browser_sign_in_handoff(&marble, root, scope, arguments)
@@ -3034,6 +3036,103 @@ Task:
             })
             .to_string(),
         )
+    }
+
+    fn media_upload_drive(
+        &self,
+        marble: &PrismMarble,
+        root: &Path,
+        scope: &ToolScope,
+        arguments: &Value,
+    ) -> ToolOutcome {
+        let Some(store) = self.store.clone() else {
+            return ToolOutcome::error("connector storage is unavailable");
+        };
+        let workspace_root = {
+            let state = self.lock_state();
+            desktop_workspace(&state, self.store.as_deref(), scope, root)
+        };
+        let workspace = match workspace_root.canonicalize() {
+            Ok(workspace) => workspace,
+            Err(_) => return ToolOutcome::error("the Marble workspace is unavailable"),
+        };
+        let prepared = {
+            let state = self.lock_state();
+            crate::media::prepare_drive_upload(
+                &state,
+                &store,
+                &workspace,
+                Some(scope),
+                &marble.id,
+                arguments,
+            )
+        };
+        let prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => return ToolOutcome::error(error),
+        };
+        let grant_index = crate::connectors::grant_allows(&prepared.connector, "send");
+        let snapshot = {
+            let mut state = self.lock_state();
+            if let Some(stored) = state
+                .connectors
+                .iter_mut()
+                .find(|stored| stored.id == prepared.connector.id)
+            {
+                if let Some(grant_index) = grant_index
+                    && let Some(grant) = stored.grants.get_mut(grant_index)
+                {
+                    grant.uses = grant.uses.saturating_add(1);
+                }
+                stored.updated_at = now_millis();
+                state.bump();
+            }
+            state.clone()
+        };
+        self.persist(&snapshot);
+
+        let upload_id = format!("upload-{}", crate::next_request_id());
+        let result = crate::media::run_drive_upload(
+            &store,
+            prepared.clone(),
+            &self.events,
+            &scope.conversation_id,
+            &scope.task_id,
+            &upload_id,
+        );
+        let snapshot = {
+            let mut state = self.lock_state();
+            if let Some(stored) = state
+                .connectors
+                .iter_mut()
+                .find(|stored| stored.id == prepared.connector.id)
+            {
+                stored.last_sync_at = Some(now_millis());
+                stored.updated_at = now_millis();
+                match &result {
+                    Ok(_) => {
+                        stored.last_error.clear();
+                        stored.auth.status = "connected".into();
+                        stored.auth.message.clear();
+                    }
+                    Err(error) => {
+                        stored.last_error = glass_redaction::redact_text(error)
+                            .chars()
+                            .take(500)
+                            .collect();
+                        stored.auth.status = "error".into();
+                        stored.auth.message = stored.last_error.clone();
+                    }
+                }
+                state.bump();
+            }
+            state.clone()
+        };
+        self.persist(&snapshot);
+        match result {
+            Ok(file) => ToolOutcome::ok(json!({"ok":true,"file":file}).to_string()),
+            Err(error) => ToolOutcome::error(error),
+        }
     }
 
     fn connector_list(&self, marble: &PrismMarble) -> ToolOutcome {

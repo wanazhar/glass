@@ -581,6 +581,25 @@ pub struct BrowserActionRisk {
     pub sign_in_mode: Option<BrowserSignInMode>,
 }
 
+/// Mandatory risk carried by Marble-hosted media actions. Most Marble tools
+/// only reshape product state, but image generation reaches a paid provider;
+/// that fact must reach the approval layer even though the tool is not a
+/// browser or desktop action.
+pub(crate) fn media_host_action_risk(tool: &str) -> Option<BrowserActionRisk> {
+    if tool == crate::tools::MEDIA_GENERATE_IMAGE {
+        return Some(BrowserActionRisk {
+            category: "payment".into(),
+            detail: "Image generation can spend provider quota or money.".into(),
+            sign_in_mode: None,
+        });
+    }
+    (tool == crate::tools::MEDIA_UPLOAD_DRIVE).then(|| BrowserActionRisk {
+        category: "send_as_user".into(),
+        detail: "Drive upload sends local file content to an external service as the owner.".into(),
+        sign_in_mode: None,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserSignInMode {
@@ -2942,9 +2961,11 @@ impl ControlState {
         // Asking another Marble for help is governed internally — refusal,
         // depth, and count live in the pool, not on an approval card. Skills
         // and connector calls are deliberately absent here: saving or running
-        // a skill executes code, and a connector call reaches an external
-        // service, so all three answer to the same profile and grant policy as
-        // any other write instead of bypassing every posture.
+        // a skill executes code, a connector call reaches an external service,
+        // image generation can spend provider quota or money, and Drive upload
+        // moves local bytes to an external service. Those all answer to the
+        // same profile and grant policy as any other write instead of bypassing
+        // every posture.
         if crate::tools::MARBLE_TOOLS.contains(&tool)
             && !crate::desktop::DESKTOP_TOOLS.contains(&tool)
             && !matches!(
@@ -2955,6 +2976,8 @@ impl ControlState {
                     | crate::tools::SKILL_SAVE
                     | crate::tools::SKILL_RUN
                     | crate::tools::CONNECTOR_CALL
+                    | crate::tools::MEDIA_GENERATE_IMAGE
+                    | crate::tools::MEDIA_UPLOAD_DRIVE
             )
         {
             return Verdict::Allow {
@@ -3164,7 +3187,8 @@ impl ControlState {
                 scope.to_string()
             }
             GrantScopeKind::Connector => {
-                if !tool.starts_with("glass.connector.") {
+                if !tool.starts_with("glass.connector.") && tool != crate::tools::MEDIA_UPLOAD_DRIVE
+                {
                     return Err("connector grants are only valid for connector tools".into());
                 }
                 let scope = scope_value.trim();
@@ -3499,6 +3523,66 @@ mod tests {
             control.classify(crate::tools::ROUTINE_LIST, ""),
             Verdict::Allow { .. }
         ));
+    }
+
+    #[test]
+    fn media_write_tools_never_use_the_internal_fast_path() {
+        for profile in [
+            ControlProfile::Observe,
+            ControlProfile::Workspace,
+            ControlProfile::Unattended,
+        ] {
+            let control = ControlState {
+                profile,
+                ..ControlState::default()
+            };
+            for tool in [
+                crate::tools::MEDIA_GENERATE_IMAGE,
+                crate::tools::MEDIA_UPLOAD_DRIVE,
+            ] {
+                let verdict = control.classify(tool, "connector-1:send");
+                match profile {
+                    ControlProfile::Observe => assert!(
+                        matches!(verdict, Verdict::Deny { .. }),
+                        "Observe must deny {tool}: {verdict:?}"
+                    ),
+                    ControlProfile::Workspace => assert!(
+                        matches!(verdict, Verdict::Ask),
+                        "Workspace must ask for {tool}: {verdict:?}"
+                    ),
+                    ControlProfile::Unattended => assert!(
+                        matches!(verdict, Verdict::Allow { .. }),
+                        "Unattended can govern {tool} as an ordinary write: {verdict:?}"
+                    ),
+                }
+            }
+        }
+        let risk = media_host_action_risk(crate::tools::MEDIA_GENERATE_IMAGE).unwrap();
+        assert_eq!(risk.category, "payment");
+        assert!(AutonomySettings::default().asks_for(&risk.category));
+        let upload_risk = media_host_action_risk(crate::tools::MEDIA_UPLOAD_DRIVE).unwrap();
+        assert_eq!(upload_risk.category, "send_as_user");
+        assert!(AutonomySettings::default().asks_for(&upload_risk.category));
+
+        let mut control = ControlState {
+            profile: ControlProfile::Workspace,
+            ..ControlState::default()
+        };
+        control
+            .grant_scoped(
+                crate::tools::MEDIA_UPLOAD_DRIVE,
+                GrantScopeKind::Connector,
+                "connector-1:send",
+            )
+            .unwrap();
+        assert!(matches!(
+            control.classify(crate::tools::MEDIA_UPLOAD_DRIVE, "connector-1:send"),
+            Verdict::Allow { .. }
+        ));
+        assert_eq!(
+            control.classify(crate::tools::MEDIA_UPLOAD_DRIVE, "connector-2:send"),
+            Verdict::Ask
+        );
     }
 
     #[test]

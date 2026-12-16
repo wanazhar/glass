@@ -860,6 +860,17 @@ fn call_path(call: &ToolRequest, browser_origin: Option<&str>) -> String {
             .unwrap_or_default()
             .to_owned();
     }
+    // Drive upload is connector-scoped even though it is a Marble media
+    // tool: the owner is authorizing one Drive connector's external write,
+    // not a workspace path.
+    if call.name == crate::tools::MEDIA_UPLOAD_DRIVE {
+        return call
+            .arguments
+            .get("connector")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+    }
     // Routine and connector grants are scoped by their object, not by a
     // workspace path. The caller-specific Marble is applied in `decide`.
     if call.name.starts_with("glass.connector.") {
@@ -908,7 +919,7 @@ fn approval_scope_kind(tool: &str) -> crate::control::GrantScopeKind {
         crate::control::GrantScopeKind::App
     } else if tool.starts_with("glass.routine.") {
         crate::control::GrantScopeKind::Routine
-    } else if tool.starts_with("glass.connector.") {
+    } else if tool.starts_with("glass.connector.") || tool == crate::tools::MEDIA_UPLOAD_DRIVE {
         crate::control::GrantScopeKind::Connector
     } else if tool.starts_with("glass.skill.") {
         crate::control::GrantScopeKind::Skill
@@ -4674,6 +4685,9 @@ impl Conversation {
                 connector_scope = Some(scope);
             }
         }
+        if call.name == crate::tools::MEDIA_UPLOAD_DRIVE && !path.trim().is_empty() {
+            path = format!("{}:send", path.trim());
+        }
         if matches!(
             call.name.as_str(),
             crate::tools::SKILL_RUN | crate::tools::SKILL_SAVE
@@ -4792,6 +4806,10 @@ impl Conversation {
             }),
             _ => risk,
         };
+        // Image generation is a host tool, but it is also a paid provider
+        // action. Payment review is mandatory even when the active posture is
+        // otherwise autonomous.
+        let risk = risk.or_else(|| crate::control::media_host_action_risk(&call.name));
         let verdict = if browser_snapshot_failed {
             Verdict::Ask
         } else {
@@ -7401,6 +7419,47 @@ mod tests {
             instructions_fn: None,
             scoped_runtimes: HashMap::new(),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn media_payment_and_upload_risks_ask_even_in_unattended() {
+        let root = std::env::temp_dir().join(format!(
+            "marble-media-control-test-{}",
+            crate::next_request_id()
+        ));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let conversation = control_test_conversation(
+            &root,
+            &workspace,
+            ApprovalInbox::default(),
+            EventBus::default(),
+        );
+        {
+            let product = conversation.product.as_ref().unwrap();
+            let mut state = product.lock().unwrap_or_else(|error| error.into_inner());
+            state.control.profile = crate::control::ControlProfile::Unattended;
+        }
+        for (tool, path, category) in [
+            (crate::tools::MEDIA_GENERATE_IMAGE, "", "payment"),
+            (
+                crate::tools::MEDIA_UPLOAD_DRIVE,
+                "connector-1:send",
+                "send_as_user",
+            ),
+        ] {
+            let risk = crate::control::media_host_action_risk(tool).unwrap();
+            assert_eq!(risk.category, category);
+            assert!(
+                matches!(
+                    conversation.verdict(tool, path, &json!({}), Some(&risk)),
+                    Verdict::Ask
+                ),
+                "Unattended must still ask for {tool}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// Mandatory-review categories always reach the owner; remembered exact

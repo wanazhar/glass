@@ -350,15 +350,40 @@ impl AttachmentStore {
         })
     }
 
-    /// Read raw attachment bytes from canonical storage.
-    pub fn read_bytes(&self, scope_id: &str, id: &str) -> std::io::Result<Vec<u8>> {
+    /// Open raw attachment bytes from canonical storage without following a
+    /// final symlink. Large host-side consumers stream from this handle rather
+    /// than loading the whole attachment into memory.
+    pub fn open_read(&self, scope_id: &str, id: &str) -> std::io::Result<fs::File> {
         if !valid_scope_id(scope_id) || !valid_attachment_id(id) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "invalid attachment id",
             ));
         }
-        fs::read(self.scope_dir(scope_id).join(id))
+        let path = self.scope_dir(scope_id).join(id);
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "attachment is not a regular file",
+            ));
+        }
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        options.open(path)
+    }
+
+    /// Read raw attachment bytes from canonical storage.
+    pub fn read_bytes(&self, scope_id: &str, id: &str) -> std::io::Result<Vec<u8>> {
+        use std::io::Read as _;
+        let mut bytes = Vec::new();
+        self.open_read(scope_id, id)?.read_to_end(&mut bytes)?;
+        Ok(bytes)
     }
 
     /// Resolve a workspace-relative attachment path safely inside `self.workspace_root`,

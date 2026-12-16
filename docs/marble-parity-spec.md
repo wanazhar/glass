@@ -556,11 +556,23 @@ person memories carry structured metadata such as repositories, current state,
 names, roles, and contact-safe identifiers. Memory limits are raised to 1000
 facts and 2000 characters per fact; skills count separately.
 
+Owner-stated imperative corrections are captured before turn admission as
+explicit active `behaviorRule` memories, including corrections sent through
+`/api/turns/steer`. The capture is deliberately conservative and covers
+assistant-behavior or tool-use corrections rather than every imperative work
+instruction. Metadata carries `source:"ownerStated"`, `status:"active"`, high
+confidence, scope, and provenance with a redacted quote of at most 200
+characters. Accepted owner-message responses and `memory.correction` events
+include the correction and its undo route; undo removes the memory application.
+Inferred-rule extraction remains part of the learning store rather than this
+memory capture path.
+
 Routes:
 
 - `GET /api/memory` → existing full document plus `{"kinds":[…],"limits":{"facts":1000,"factChars":2000}}`
 - `GET /api/memory/search?q=…&kind=…&owner=…&limit=20` → `{"hits":[{"memory":Memory,"score":0.0,"snippet":"safe snippet"}]}`
 - `POST /api/memory` remains the explicit-save route and accepts `kind` and `metadata`
+- `POST /api/memory/{id}/undo` → undo one active owner-stated behavior correction; other memories return `400 not_an_owner_correction`
 - Existing update/forget/suggestion routes keep their shape.
 
 ### Agent tools

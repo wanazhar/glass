@@ -563,6 +563,13 @@ impl Drop for ChannelSendPermit<'_> {
     }
 }
 
+struct OwnerCorrectionCapture {
+    fact: crate::memory::MemoryFact,
+    document: Value,
+    conversation_id: String,
+    created: bool,
+}
+
 /// Local server owning product state, events, and explicit host decisions.
 pub struct MarbleServer {
     client_send_lock: Mutex<()>,
@@ -2314,6 +2321,9 @@ impl MarbleServer {
         {
             if let Some(id) = rest.strip_suffix("/forget") {
                 return self.forget_memory(&decode_path_segment(id));
+            }
+            if let Some(id) = rest.strip_suffix("/undo") {
+                return self.undo_memory_correction(&decode_path_segment(id));
             }
             if let Some(id) = rest.strip_suffix("/update") {
                 return self.update_memory(&decode_path_segment(id), body);
@@ -5466,6 +5476,186 @@ impl MarbleServer {
         )
     }
 
+    fn capture_owner_correction(
+        &self,
+        path: &str,
+        parsed: &Value,
+        client: Option<&crate::state::ClientMessage>,
+    ) -> Option<OwnerCorrectionCapture> {
+        let text = parsed.get("text").and_then(Value::as_str)?.trim();
+        let correction = crate::memory::detect_correction(text)?;
+        let thread_id = parsed
+            .get("thread_id")
+            .or_else(|| parsed.get("threadId"))
+            .and_then(Value::as_str);
+        let marbles = parsed
+            .get("marbles")
+            .and_then(Value::as_array)
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let explicit_marble = parsed
+            .get("marbleId")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| marbles.first().cloned());
+        let (conversation_id, team_scope) = {
+            let state = self.lock_state();
+            let thread =
+                thread_id.and_then(|id| state.threads.iter().find(|thread| thread.id == id));
+            let team_scope = path == "/api/everyone"
+                || marbles.len() > 1
+                || thread.is_some_and(|thread| thread.group.is_some());
+            let conversation_id = if path == "/api/everyone" {
+                crate::everyone::EVERYONE_CONVERSATION.to_string()
+            } else if let Some(conversation) = parsed
+                .get("conversationId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+            {
+                conversation.to_string()
+            } else if let Some(thread) = thread {
+                thread.conversation_id.clone()
+            } else if let Some(marble) = explicit_marble.as_deref() {
+                state
+                    .prism
+                    .get(marble)
+                    .map(|marble| marble.conversation_id.clone())
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            (conversation_id, team_scope)
+        };
+        let owner = if team_scope {
+            String::new()
+        } else {
+            self.memory_owner(&conversation_id, explicit_marble.as_deref())
+        };
+        let quote = glass_redaction::redact_text(&correction.quote)
+            .chars()
+            .take(200)
+            .collect::<String>();
+        let rule = glass_redaction::redact_text(&correction.rule)
+            .chars()
+            .take(crate::memory::MAX_FACT_CHARS)
+            .collect::<String>();
+        if rule.trim().is_empty() {
+            return None;
+        }
+        let scope = if team_scope {
+            "team".to_string()
+        } else {
+            format!("marble:{owner}")
+        };
+        let entry_id = client
+            .map(|client| client.entry_id.clone())
+            .unwrap_or_default();
+        let metadata = json!({
+            "source":"ownerStated",
+            "status":"active",
+            "confidence":"high",
+            "scope":scope,
+            "provenance":[{
+                "conversationId":conversation_id,
+                "entryId":entry_id,
+                "quote":quote,
+                "at":now_millis(),
+            }],
+        });
+        let (fact, created) = {
+            let mut state = self.lock_state();
+            let candidate = rule
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase();
+            let already_active = state.memory.facts.iter().any(|fact| {
+                fact.owner == owner
+                    && fact
+                        .text
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .to_ascii_lowercase()
+                        == candidate
+            });
+            let fact = state
+                .memory
+                .remember_with_metadata(
+                    &rule,
+                    "behaviorRule",
+                    &conversation_id,
+                    true,
+                    &owner,
+                    Some(metadata),
+                )
+                .ok()?;
+            state.bump();
+            (fact, !already_active)
+        };
+        self.save_state();
+        let document = json!({
+            "memoryId":fact.id,
+            "text":fact.text,
+            "kind":fact.kind,
+            "owner":fact.owner,
+            "scope":if team_scope { json!("team") } else { json!(format!("marble:{owner}")) },
+            "source":"ownerStated",
+            "status":"active",
+            "quote":quote,
+            "conversationId":conversation_id,
+            "undoRoute":format!("/api/memory/{}/undo", fact.id),
+        });
+        Some(OwnerCorrectionCapture {
+            fact,
+            document,
+            conversation_id,
+            created,
+        })
+    }
+
+    fn settle_owner_correction_capture(
+        &self,
+        capture: Option<OwnerCorrectionCapture>,
+        response: &mut Response,
+    ) {
+        let Some(capture) = capture else {
+            return;
+        };
+        if response.status < 400 {
+            if let Ok(Value::Object(mut document)) = serde_json::from_str::<Value>(&response.body) {
+                document.insert("correction".into(), capture.document.clone());
+                response.body = Value::Object(document).to_string();
+            }
+            self.events.publish(
+                &capture.conversation_id,
+                "",
+                "memory.correction",
+                json!({"correction":capture.document}),
+            );
+            return;
+        }
+        if capture.created {
+            let removed = {
+                let mut state = self.lock_state();
+                let removed = state.memory.delete(&capture.fact.id);
+                if removed {
+                    state.bump();
+                }
+                removed
+            };
+            if removed {
+                self.save_state();
+            }
+        }
+    }
+
     fn client_send(&self, path: &str, body: &str, device_time_zone: Option<&str>) -> Response {
         if let Some(desktop) = &self.desktop {
             desktop.ensure_background();
@@ -5482,11 +5672,17 @@ impl MarbleServer {
             Ok(value) => value,
             Err(_) => return Response::error(400, "invalid_json"),
         };
+        let send_corrected = |client: Option<crate::state::ClientMessage>| {
+            let capture = self.capture_owner_correction(path, &parsed, client.as_ref());
+            let mut response = send(client);
+            self.settle_owner_correction_capture(capture, &mut response);
+            response
+        };
         let Some(value) = parsed
             .get("client_message_id")
             .or_else(|| parsed.get("clientMessageId"))
         else {
-            return send(None);
+            return send_corrected(None);
         };
         let Some(id) = value.as_str().filter(|id| {
             !id.is_empty() && id.len() <= 128 && id.bytes().all(|byte| (32..=126).contains(&byte))
@@ -5629,7 +5825,7 @@ impl MarbleServer {
             state.bump();
             return Response::error(503, "state_save_failed");
         }
-        let mut response = send(Some(client.clone()));
+        let mut response = send_corrected(Some(client.clone()));
         if response.status >= 400 {
             self.lock_state()
                 .client_sends
@@ -8409,6 +8605,63 @@ impl MarbleServer {
         Response::json(
             if forgotten { 200 } else { 404 },
             json!({"ok": forgotten, "memory": self.memory_document()}),
+        )
+    }
+
+    /// Undo the application of one owner-stated correction. Behavior memory is
+    /// prompt context rather than executable control state, so removing the
+    /// fact fully reverses the application while the ordinary recently-deleted
+    /// restore path remains available.
+    fn undo_memory_correction(&self, id: &str) -> Response {
+        let fact = {
+            let guard = self.lock_state();
+            guard
+                .memory
+                .facts
+                .iter()
+                .find(|fact| fact.id == id)
+                .cloned()
+        };
+        let Some(fact) = fact else {
+            return Response::error(404, "unknown_memory");
+        };
+        let owner_stated_correction = fact.kind == "behaviorRule"
+            && fact.metadata.get("source").and_then(Value::as_str) == Some("ownerStated")
+            && fact.metadata.get("status").and_then(Value::as_str) == Some("active");
+        if !owner_stated_correction {
+            return Response::error(400, "not_an_owner_correction");
+        }
+        let undone = {
+            let mut guard = self.lock_state();
+            let undone = guard.memory.forget(id);
+            if undone {
+                guard.bump();
+            }
+            undone
+        };
+        if !undone {
+            return Response::error(404, "unknown_memory");
+        }
+        self.save_state();
+        self.events.publish(
+            "",
+            "",
+            "memory.correction",
+            json!({"undone": id, "memoryId": id}),
+        );
+        Response::json(
+            200,
+            json!({
+                "ok":true,
+                "undone":id,
+                "correction":{
+                    "memoryId":fact.id,
+                    "text":fact.text,
+                    "kind":fact.kind,
+                    "status":"undone",
+                },
+                "memory":self.memory_document(),
+            }),
         )
     }
 
@@ -11681,7 +11934,7 @@ This turn retries stopped work. Use every captured teammate result below instead
     /// the worker, so a correction can never land on a different turn than the
     /// one the person was looking at.
     fn steer_turn(&self, body: &str) -> Response {
-        let parsed: Value = match serde_json::from_str(body) {
+        let mut parsed: Value = match serde_json::from_str(body) {
             Ok(value) => value,
             Err(_) => return Response::error(400, "invalid_json"),
         };
@@ -11739,6 +11992,14 @@ This turn retries stopped work. Use every captured teammate result below instead
                 }),
             );
         };
+        if let Value::Object(ref mut map) = parsed {
+            map.entry("conversationId")
+                .or_insert_with(|| json!(conversation_id));
+            if let Some(marble_id) = marble_id.as_deref() {
+                map.entry("marbleId").or_insert_with(|| json!(marble_id));
+            }
+        }
+        let correction_capture = self.capture_owner_correction("/api/turns/steer", &parsed, None);
         let request = SteerRequest {
             conversation_id: conversation_id.clone(),
             task_id: task_id.clone(),
@@ -11754,7 +12015,9 @@ This turn retries stopped work. Use every captured teammate result below instead
             self.steer.send(lane, request)
         };
         if !queued {
-            return Response::error(503, "turn_worker_unavailable");
+            let mut response = Response::error(503, "turn_worker_unavailable");
+            self.settle_owner_correction_capture(correction_capture, &mut response);
+            return response;
         }
         {
             let mut guard = self.lock_state();
@@ -11769,7 +12032,7 @@ This turn retries stopped work. Use every captured teammate result below instead
             "steer_queued",
             json!({"text": text, "taskId": task_id}),
         );
-        Response::json(
+        let mut response = Response::json(
             202,
             json!({
                 "steered": true,
@@ -11777,7 +12040,9 @@ This turn retries stopped work. Use every captured teammate result below instead
                 "taskId": task_id,
                 "text": text,
             }),
-        )
+        );
+        self.settle_owner_correction_capture(correction_capture, &mut response);
+        response
     }
 
     /// `POST /api/tasks/{id}/cancel` — stop one running turn.
@@ -13211,6 +13476,99 @@ mod tests {
             policy: AccessPolicy::new(token.map(str::to_owned)),
             cancels: crate::worker::CancelRegistry::default(),
         })
+    }
+
+    fn test_server_with_live_turns() -> (MarbleServer, crate::worker::TurnInbox) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (steer_tx, _steer_rx) = mpsc::channel();
+        let (turn_tx, inbox) = crate::worker::TurnInbox::channel();
+        (
+            MarbleServer::new(MarbleServerParts {
+                listener,
+                state: Arc::new(Mutex::new(ProductState::default())),
+                store: None,
+                approvals: ApprovalInbox::default(),
+                events: EventBus::default(),
+                turn_tx,
+                steer_tx,
+                policy: AccessPolicy::new(None),
+                cancels: crate::worker::CancelRegistry::default(),
+            }),
+            inbox,
+        )
+    }
+
+    #[test]
+    fn owner_corrections_apply_immediately_and_can_be_undone() {
+        let (server, _inbox) = test_server_with_live_turns();
+        let (status, body) = server.handle(
+            "POST",
+            "/api/turns",
+            r#"{"text":"stop using tmux","clientMessageId":"correction-1"}"#,
+        );
+        assert_eq!(status, 202, "{body}");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["correction"]["kind"], "behaviorRule");
+        assert_eq!(body["correction"]["status"], "active");
+        assert_eq!(body["correction"]["quote"], "stop using tmux");
+        let memory_id = body["correction"]["memoryId"].as_str().unwrap().to_owned();
+        assert_eq!(
+            body["correction"]["undoRoute"],
+            json!(format!("/api/memory/{memory_id}/undo"))
+        );
+        let state = server.lock_state();
+        let fact = state
+            .memory
+            .facts
+            .iter()
+            .find(|fact| fact.id == memory_id)
+            .expect("the correction is active memory before the turn runs");
+        assert_eq!(fact.text, "stop using tmux");
+        assert_eq!(fact.kind, "behaviorRule");
+        assert!(fact.explicit);
+        assert_eq!(fact.owner, "marble");
+        assert_eq!(fact.metadata["source"], "ownerStated");
+        assert_eq!(fact.metadata["provenance"][0]["quote"], "stop using tmux");
+        let instructions = state
+            .memory
+            .turn_instructions("marble", None, false, "continue");
+        assert!(instructions.contains("stop using tmux"));
+        drop(state);
+
+        let (status, body) = server.handle("POST", &format!("/api/memory/{memory_id}/undo"), "");
+        assert_eq!(status, 200, "{body}");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["correction"]["status"], "undone");
+        let state = server.lock_state();
+        assert!(!state.memory.facts.iter().any(|fact| fact.id == memory_id));
+    }
+
+    #[test]
+    fn failed_owner_messages_roll_back_their_correction_capture() {
+        let (server, _inbox) = test_server_with_live_turns();
+        let (status, _) = server.handle(
+            "POST",
+            "/api/turns",
+            r#"{"text":"stop using tmux","marbleId":"missing","clientMessageId":"correction-2"}"#,
+        );
+        assert!(status >= 400);
+        let state = server.lock_state();
+        assert!(state.memory.facts.is_empty());
+    }
+
+    #[test]
+    fn undo_rejects_memory_that_is_not_an_owner_correction() {
+        let server = test_server(None);
+        let (status, body) = server.handle(
+            "POST",
+            "/api/memory",
+            r#"{"text":"use rg","kind":"behaviorRule"}"#,
+        );
+        assert_eq!(status, 200, "{body}");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        let id = body["remembered"]["id"].as_str().unwrap().to_owned();
+        let (status, _) = server.handle("POST", &format!("/api/memory/{id}/undo"), "");
+        assert_eq!(status, 400);
     }
 
     #[test]

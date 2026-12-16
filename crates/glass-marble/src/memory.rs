@@ -1272,7 +1272,7 @@ impl MemoryState {
             return None;
         }
         Some(format!(
-            "What the person asked you to remember about them (durable memory, keep using it):\n{}",
+            "Durable memory and active owner corrections (keep using them; behaviorRule entries are owner instructions about how you work):\n{}",
             lines.join("\n")
         ))
     }
@@ -1477,6 +1477,190 @@ pub fn infer_kind(text: &str) -> &'static str {
     } else {
         "fact"
     }
+}
+
+/// One owner-stated behavior correction. `rule` is the durable instruction;
+/// `quote` is the owner wording that proves where it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnerCorrection {
+    pub rule: String,
+    pub quote: String,
+}
+
+fn correction_token_match(lowered: &str) -> bool {
+    lowered
+        .split(|character: char| !character.is_alphanumeric())
+        .any(|word| {
+            matches!(
+                word,
+                "ask"
+                    | "asks"
+                    | "asked"
+                    | "asking"
+                    | "question"
+                    | "questions"
+                    | "approval"
+                    | "approvals"
+                    | "permission"
+                    | "permissions"
+                    | "decide"
+                    | "decides"
+                    | "tmux"
+                    | "grep"
+                    | "rg"
+                    | "git"
+                    | "merge"
+                    | "merging"
+                    | "deploy"
+                    | "deploying"
+                    | "tool"
+                    | "tools"
+                    | "shell"
+                    | "browser"
+                    | "desktop"
+                    | "wait"
+                    | "waiting"
+                    | "apologize"
+                    | "apologise"
+                    | "assume"
+                    | "assuming"
+                    | "guess"
+                    | "guessing"
+                    | "verify"
+                    | "test"
+                    | "tests"
+                    | "reply"
+                    | "replies"
+                    | "respond"
+                    | "response"
+                    | "responses"
+                    | "commit"
+                    | "commits"
+                    | "push"
+                    | "pushes"
+                    | "slack"
+                    | "email"
+                    | "delegate"
+                    | "delegates"
+                    | "council"
+                    | "skim"
+                    | "skimming"
+                    | "polish"
+                    | "polishing"
+                    | "ship"
+                    | "shipping"
+            )
+        })
+}
+
+fn correction_is_timeboxed(lowered: &str) -> bool {
+    lowered.contains("for now")
+        || lowered.contains("this time")
+        || lowered
+            .split(|character: char| !character.is_alphanumeric())
+            .any(|word| {
+                matches!(
+                    word,
+                    "yet" | "today" | "tonight" | "temporary" | "temporarily"
+                )
+            })
+}
+
+fn trim_correction_rule(text: &str) -> String {
+    text.trim()
+        .trim_end_matches(['.', '!', '?'])
+        .trim()
+        .to_string()
+}
+
+/// Detect one explicit owner-stated behavior correction. This is deliberately
+/// conservative: durable frames such as "from now on" always count, while bare
+/// imperatives count only when they concern assistant behavior or tool use.
+/// Ordinary work instructions ("delete this file", "navigate to …") are not
+/// memory just because they are imperative.
+pub fn detect_correction(text: &str) -> Option<OwnerCorrection> {
+    if parse_command(text).is_some() {
+        return None;
+    }
+    let quote = normalize(text);
+    if quote.is_empty() {
+        return None;
+    }
+    const DURABLE_PREFIXES: [&str; 7] = [
+        "from now on",
+        "going forward",
+        "in the future",
+        "in future",
+        "correction:",
+        "new rule:",
+        "rule:",
+    ];
+    const IMPERATIVE_PREFIXES: [&str; 8] = [
+        "stop ",
+        "don't ",
+        "don’t ",
+        "dont ",
+        "do not ",
+        "never ",
+        "always ",
+        "please stop ",
+    ];
+    for sentence in text.split(['.', '!', '?', '\n']) {
+        let candidate = normalize(sentence);
+        if candidate.is_empty() || candidate.chars().count() > MAX_FACT_CHARS {
+            continue;
+        }
+        let lowered = candidate.to_ascii_lowercase();
+        if let Some(prefix) = DURABLE_PREFIXES
+            .iter()
+            .find(|prefix| lowered.starts_with(**prefix))
+        {
+            let rest = candidate[prefix.len()..]
+                .trim_start_matches([':', ',', ' '])
+                .trim();
+            if !rest.is_empty() {
+                return Some(OwnerCorrection {
+                    rule: bounded(&trim_correction_rule(rest), MAX_FACT_CHARS),
+                    quote: bounded(&quote, 200),
+                });
+            }
+        }
+        if correction_is_timeboxed(&lowered) {
+            continue;
+        }
+        if IMPERATIVE_PREFIXES
+            .iter()
+            .any(|prefix| lowered.starts_with(prefix))
+            && correction_token_match(&lowered)
+        {
+            return Some(OwnerCorrection {
+                rule: bounded(&trim_correction_rule(&candidate), MAX_FACT_CHARS),
+                quote: bounded(&quote, 200),
+            });
+        }
+        if (lowered.starts_with("you don't need to ")
+            || lowered.starts_with("you dont need to ")
+            || lowered.starts_with("you do not need to ")
+            || lowered.starts_with("u don't need to ")
+            || lowered.starts_with("u dont need to ")
+            || lowered.starts_with("no need to "))
+            && correction_token_match(&lowered)
+        {
+            return Some(OwnerCorrection {
+                rule: bounded(&trim_correction_rule(&candidate), MAX_FACT_CHARS),
+                quote: bounded(&quote, 200),
+            });
+        }
+        if lowered.starts_with("decide ")
+            && (lowered.contains("best") || lowered.contains("yourself"))
+        {
+            return Some(OwnerCorrection {
+                rule: bounded(&trim_correction_rule(&candidate), MAX_FACT_CHARS),
+                quote: bounded(&quote, 200),
+            });
+        }
+    }
+    None
 }
 
 /// Sentences worth offering to keep. Only durable first-person statements are
@@ -1808,6 +1992,27 @@ mod tests {
         assert_eq!(memory.facts.len(), 1);
         assert!(memory.forget(&fact.id));
         assert!(memory.facts.is_empty());
+    }
+
+    #[test]
+    fn owner_corrections_are_detected_without_hijacking_work_instructions() {
+        let correction = detect_correction("dont ask stupid questions").unwrap();
+        assert_eq!(correction.rule, "dont ask stupid questions");
+        let correction = detect_correction("stop using tmux").unwrap();
+        assert_eq!(correction.rule, "stop using tmux");
+        let correction = detect_correction("why the fuck u ask me. decide whats best").unwrap();
+        assert_eq!(correction.rule, "decide whats best");
+        assert!(correction.quote.contains("why the fuck u ask me"));
+        let correction = detect_correction("never fucking skim").unwrap();
+        assert_eq!(correction.rule, "never fucking skim");
+        let correction = detect_correction("from now on, use rg instead of grep").unwrap();
+        assert_eq!(correction.rule, "use rg instead of grep");
+        assert!(detect_correction("never use tmux").is_some());
+        assert!(detect_correction("delete this file").is_none());
+        assert!(detect_correction("navigate to the settings page").is_none());
+        assert!(detect_correction("do not use the red button in this UI").is_none());
+        assert!(detect_correction("don't forget the meeting tomorrow").is_none());
+        assert!(detect_correction("remember: do not commit secrets").is_none());
     }
 
     #[test]

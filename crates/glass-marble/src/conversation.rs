@@ -7681,7 +7681,7 @@ mod tests {
             (
                 crate::tools::CLI_START,
                 value!({"cli":"git","workspace":"/workspace","prompt":"push --force"}),
-                "irreversible",
+                "send_as_user",
             ),
             (
                 crate::tools::CLI_START,

@@ -233,6 +233,29 @@ struct CliManagerInner {
     recovery_started: bool,
 }
 
+fn recovered_agent_target(
+    cli: &str,
+    profile: Option<&str>,
+    session_id: &str,
+    pane_id: &str,
+) -> String {
+    if !is_agent_cli(cli) {
+        return String::new();
+    }
+    if profile.is_some_and(|profile| !profile.is_empty()) {
+        return pane_id.to_string();
+    }
+    format!("marble-{}", short_id(session_id))
+}
+
+fn agent_status_mapping(status: &str) -> (&'static str, &'static str) {
+    match status {
+        "working" => ("running", "none"),
+        "blocked" | "idle" | "done" => ("waitingForInput", "input"),
+        _ => ("running", "none"),
+    }
+}
+
 /// Durable CLI session registry backed by Herdr workspaces and panes.
 #[derive(Debug, Clone)]
 pub struct CliManager {
@@ -258,8 +281,18 @@ impl CliManager {
             .iter()
         {
             let mut runtime = record.runtime.clone();
-            if runtime.agent_name.is_empty() && is_agent_cli(&record.session.cli) {
-                runtime.agent_name = format!("marble-{}", short_id(&record.session.id));
+            if runtime.herdr_pane_id.is_empty()
+                && let Some(pane_id) = record.session.pane_id.as_deref()
+            {
+                runtime.herdr_pane_id = pane_id.to_string();
+            }
+            if runtime.agent_name.is_empty() {
+                runtime.agent_name = recovered_agent_target(
+                    &record.session.cli,
+                    record.session.profile.as_deref(),
+                    &record.session.id,
+                    &runtime.herdr_pane_id,
+                );
             }
             let mut session = record.session.clone();
             if session.active() {
@@ -1323,12 +1356,7 @@ impl CliManager {
         if status == "unknown" {
             return;
         }
-        let (next_status, waiting) = match status {
-            "working" => ("running", "none"),
-            "blocked" => ("waitingForInput", "approval"),
-            "idle" | "done" => ("waitingForInput", "input"),
-            _ => ("running", "none"),
-        };
+        let (next_status, waiting) = agent_status_mapping(status);
         if matches!(status, "working" | "blocked") {
             self.update_runtime_ephemeral(id, |runtime| {
                 runtime.result_collected = false;
@@ -3890,6 +3918,32 @@ mod tests {
         assert!(split_sw_profile("codex", "../backup").is_err());
         assert!(split_sw_profile("codex", "backup/../other").is_err());
         assert!(split_sw_profile("codex", "backup\\other").is_err());
+    }
+
+    #[test]
+    fn recovery_targets_match_managed_and_profile_backed_launch_shapes() {
+        assert_eq!(
+            recovered_agent_target("codex", Some("codex/work"), "cli-abcdef123456", "pane-7"),
+            "pane-7"
+        );
+        assert_eq!(
+            recovered_agent_target("codex", None, "cli-abcdef123456", "pane-7"),
+            "marble-cliabcdef123"
+        );
+        assert_eq!(
+            recovered_agent_target("shell", None, "cli-abcdef123456", "pane-7"),
+            ""
+        );
+    }
+
+    #[test]
+    fn blocked_agent_status_waits_for_input_without_claiming_approval() {
+        assert_eq!(
+            agent_status_mapping("blocked"),
+            ("waitingForInput", "input")
+        );
+        assert_eq!(agent_status_mapping("working"), ("running", "none"));
+        assert_eq!(agent_status_mapping("idle"), ("waitingForInput", "input"));
     }
 
     #[test]

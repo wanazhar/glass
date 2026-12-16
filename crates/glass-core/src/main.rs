@@ -167,7 +167,7 @@ fn main() {
         eprintln!("glass-core: {hardening_line}");
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     if args.as_slice() == ["marble-auth-broker"] {
         if let Err(error) = auth::broker::run() {
             cli::error("glass-core credential broker", &error);
@@ -175,7 +175,7 @@ fn main() {
         }
         return;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     if args.as_slice() == ["runtime"]
         && let Err(error) = auth::broker::install()
     {

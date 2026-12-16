@@ -87,11 +87,11 @@ pub struct Store {
     #[serde(default)]
     pub credentials: BTreeMap<String, Credential>,
 }
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(unix, test))]
 pub(crate) mod broker;
 
 pub fn load() -> Result<Store, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     if let Some(response) = broker::request(broker::Request::Load) {
         return response;
     }
@@ -137,7 +137,7 @@ fn save_to(path: &Path, store: &Store) -> Result<(), String> {
 }
 /// Update the store under an OS lock; a crashed process releases it automatically.
 pub fn edit<T>(update: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     if broker::connected() {
         return Err("Sign in from the host to update saved connections".into());
     }
@@ -269,7 +269,7 @@ pub fn resolve(cfg: &config::Config) -> Result<Option<String>, String> {
     }
 }
 pub fn resolve_credential(id: &str) -> Result<String, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     if let Some(response) = broker::request(broker::Request::Resolve(id.into())) {
         return response;
     }

@@ -1251,7 +1251,7 @@ fn apply_linux_engine_env(command: &mut Command, root: &Path, confinement: bool)
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 fn connect_core_auth_broker(
     core: &Command,
     scoped: &mut Command,
@@ -2141,6 +2141,7 @@ impl Conversation {
                     .unwrap_or(confinement);
                 *stamp.lock().unwrap_or_else(|error| error.into_inner()) = Some(confinement);
                 let config = scoped_core_config(&source, &root, &cli_tools, confinement)?;
+                let engine = factory()?;
                 let mut command = factory()?;
                 {
                     let ScopedCoreConfig(path) = &config;
@@ -2156,6 +2157,11 @@ impl Conversation {
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .push(config);
+                match std::fs::metadata(source.join("auth.json")) {
+                    Ok(_) => connect_core_auth_broker(&engine, &mut command, &host_cwd)?,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
                 Ok(command)
             })
         };

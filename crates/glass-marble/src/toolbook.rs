@@ -643,7 +643,7 @@ pub fn describe(name: &str) -> Option<ToolInfo> {
             name,
             "Start coding CLI",
             "Start devin, codex or claude as a durable interactive coding agent in a real terminal, or run gh, git or shell through its terminal pane.",
-            "Use for coding work that needs a persistent CLI session, follow-up input, or provider/model selection; use bash for a simple one-off local command.",
+            "Use for coding work that needs a persistent CLI session, follow-up input, or provider/model selection. Check glass.cli.list first and prefer a free or cheaper suitable CLI when one can do the task; use bash for a simple one-off local command.",
             json!({"cli":"codex","workspace":"/home/azhar/project","prompt":"Implement the requested fix and validate it."}),
             "Returns the session object immediately; use its id with glass.cli.read, send, status or stop.",
         ),
@@ -683,9 +683,9 @@ pub fn describe(name: &str) -> Option<ToolInfo> {
             name,
             "List coding CLIs",
             "List coding CLI sessions and honest provider availability or quota.",
-            "Before choosing codex, claude or devin, or when checking which sessions already exist.",
+            "Before choosing codex, claude or devin, or when checking which sessions already exist. Check quota before dispatch and prefer a free or cheaper suitable CLI when one can do the task.",
             json!({}),
-            "Returns sessions plus cli quota entries; do not treat unknown quota as available quota.",
+            "Returns sessions plus cli quota entries; use them to prefer a free or cheaper suitable CLI, and never treat unknown quota as available quota.",
         ),
         crate::tools::WORKSPACE_LIST => info(
             name,
@@ -1356,6 +1356,32 @@ mod tests {
         assert!(text.contains("Other Marbles you can ask: Finance"));
         assert!(text.contains("cannot hand off"));
         assert!(!text.contains("glass_tool_"));
+    }
+
+    #[test]
+    fn cli_manual_requires_quota_aware_low_cost_dispatch() {
+        let tools = effective_tools(&card(&[], &[CLI_START, CLI_LIST]), false, &[]);
+        let start = tools
+            .iter()
+            .find(|tool| tool.name == CLI_START)
+            .expect("cli.start manual entry");
+        assert!(start.when.contains("glass.cli.list"), "{}", start.when);
+        assert!(start.when.contains("free or cheaper"), "{}", start.when);
+        let list = tools
+            .iter()
+            .find(|tool| tool.name == CLI_LIST)
+            .expect("cli.list manual entry");
+        assert!(
+            list.when.contains("prefer a free or cheaper suitable CLI"),
+            "{}",
+            list.when
+        );
+        assert!(
+            list.output
+                .contains("never treat unknown quota as available quota"),
+            "{}",
+            list.output
+        );
     }
 
     #[test]

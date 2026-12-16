@@ -845,11 +845,14 @@ discard resolves it `denied`. Editing a draft returns it to `draft` and
 invalidates a stale pending confirmation, so changed content needs a fresh
 owner decision. Sent history cannot be discarded as if it had never happened.
 
-Channel bodies and recipients must remain exact so the owner can review and the
-host can send what was approved. Credential-shaped material is still scrubbed
-before a draft enters product state; ordinary recipient addresses are routing
-metadata, not secrets. Transcript display text continues to use the stricter
-privacy redaction used by every other chat row.
+Channel bodies and recipients remain exact so the owner can review and the host
+can send what was approved. Product-state drafts are the message contract, not
+a log: validation rejects header-significant control characters, NUL bytes, and
+over-limit content but does not redact or trim the body. Transcript display
+text continues to use the stricter privacy redaction used by every other chat
+row. An agent-authored draft can be approved only while a pending confirmation
+hash matches the exact durable content; owner-authored drafts may approve
+directly because the owner already authored or edited those bytes.
 
 Inbound email provider webhooks are intentionally rejected in this slice rather
 than exposed as a dead switch; the Slack/provider inbound endpoint arrives with

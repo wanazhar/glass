@@ -118,36 +118,25 @@ impl ChannelDraft {
     }
 }
 
-fn clean_inline(value: &str, max: usize) -> String {
-    value
+/// Normalize only validate-only routing text. Credential-shaped or personal
+/// words are contractual content here, not secrets in a log, so they are never
+/// rewritten. Header-significant control characters are rejected rather than
+/// silently removed because the stored value is what the owner approved.
+fn clean_inline(value: &str, max: usize) -> Result<String, String> {
+    if value.chars().count() > max {
+        return Err("value is too long".into());
+    }
+    if value
         .chars()
-        .filter(|character| !matches!(character, '\r' | '\n' | '\0'))
-        .take(max)
-        .collect::<String>()
-        .trim()
-        .to_string()
-}
-
-fn clean_body(value: &str, max: usize) -> String {
-    value
-        .chars()
-        .filter(|character| *character != '\0')
-        .take(max)
-        .collect::<String>()
-        .trim()
-        .to_string()
-}
-
-fn redacted_inline(value: &str, max: usize) -> String {
-    clean_inline(&glass_redaction::redact_credential_text(value), max)
-}
-
-fn redacted_body(value: &str, max: usize) -> String {
-    clean_body(&glass_redaction::redact_credential_text(value), max)
+        .any(|character| matches!(character, '\r' | '\n' | '\0'))
+    {
+        return Err("value contains an unsafe control character".into());
+    }
+    Ok(value.trim().to_string())
 }
 
 pub fn validate_channel_name(name: &str) -> Result<String, String> {
-    let name = redacted_inline(name, MAX_CHANNEL_NAME);
+    let name = clean_inline(name, MAX_CHANNEL_NAME)?;
     if name.is_empty() {
         return Err("channel name is required".into());
     }
@@ -155,13 +144,13 @@ pub fn validate_channel_name(name: &str) -> Result<String, String> {
 }
 
 pub fn validate_optional_address(value: &str) -> Result<String, String> {
-    Ok(redacted_inline(value, MAX_CHANNEL_TARGET))
+    clean_inline(value, MAX_CHANNEL_TARGET)
 }
 
 /// Validate one email recipient or recipient list closely enough to keep it
 /// safe as metadata. Gmail performs the final header validation before send.
 pub fn validate_email_target(target: &str) -> Result<String, String> {
-    let target = redacted_inline(target, MAX_CHANNEL_TARGET);
+    let target = clean_inline(target, MAX_CHANNEL_TARGET)?;
     if target.is_empty() {
         return Err("target is required".into());
     }
@@ -180,19 +169,24 @@ pub fn validate_email_subject(subject: Option<&str>) -> Result<Option<String>, S
     let Some(subject) = subject else {
         return Ok(None);
     };
-    let subject = redacted_inline(subject, MAX_CHANNEL_SUBJECT);
+    let subject = clean_inline(subject, MAX_CHANNEL_SUBJECT)?;
     Ok((!subject.is_empty()).then_some(subject))
 }
 
+/// Validate one exact message body without normalizing it. Whitespace and
+/// final newlines are part of the owner-approved bytes; only NUL, the size
+/// bound, and true emptiness make the body invalid.
 pub fn validate_draft_body(body: &str) -> Result<String, String> {
     if body.len() > MAX_DRAFT_BODY {
         return Err("draft body is too large".into());
     }
-    let body = redacted_body(body, MAX_DRAFT_BODY);
+    if body.contains('\0') {
+        return Err("draft body contains NUL".into());
+    }
     if body.is_empty() {
         return Err("draft body is required".into());
     }
-    Ok(body)
+    Ok(body.to_string())
 }
 
 pub fn valid_marble_id(state: &ProductState, marble_id: &str) -> bool {
@@ -386,6 +380,42 @@ pub fn has_pending_confirmation(state: &ProductState, draft_id: &str) -> bool {
             && (entry.payload["draftId"].as_str() == Some(draft_id)
                 || entry.payload["channelDraftId"].as_str() == Some(draft_id))
     })
+}
+
+/// Whether the live inline confirmation is bound to the exact durable draft
+/// bytes currently stored. A cancelled stale card or a card created before an
+/// edit does not satisfy owner approval for an agent-authored draft.
+pub fn has_pending_exact_confirmation(state: &ProductState, draft: &ChannelDraft) -> bool {
+    let expected = content_hash(draft);
+    state.transcript.iter().any(|entry| {
+        entry.kind == "sendConfirmation"
+            && entry.status.as_deref() == Some("pending")
+            && (entry.payload["draftId"].as_str() == Some(draft.id.as_str())
+                || entry.payload["channelDraftId"].as_str() == Some(draft.id.as_str()))
+            && entry.payload["contentHash"].as_str() == Some(expected.as_str())
+    })
+}
+
+/// Resolve live confirmation rows when one exact draft is approved. Matching
+/// rows become the owner's approval; any inconsistent still-pending stale row
+/// is invalidated rather than being rewritten into approval for bytes it did
+/// not name.
+pub fn resolve_pending_confirmations_for_approval(state: &mut ProductState, draft: &ChannelDraft) {
+    let expected = content_hash(draft);
+    let now = now_millis();
+    for entry in &mut state.transcript {
+        if entry.kind != "sendConfirmation"
+            || entry.status.as_deref() != Some("pending")
+            || (entry.payload["draftId"].as_str() != Some(draft.id.as_str())
+                && entry.payload["channelDraftId"].as_str() != Some(draft.id.as_str()))
+        {
+            continue;
+        }
+        let exact = draft.created_by != "agent"
+            || entry.payload["contentHash"].as_str() == Some(expected.as_str());
+        entry.status = Some(if exact { "approved" } else { "cancelled" }.into());
+        entry.resolved_at = Some(now);
+    }
 }
 
 /// Resolve only the live confirmation rows for one draft. Prior cancelled or

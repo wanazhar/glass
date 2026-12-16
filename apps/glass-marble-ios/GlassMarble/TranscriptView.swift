@@ -1263,9 +1263,9 @@ struct ComposerBar: View {
                             ))
                     }
                 }
-                .background(MarbleTheme.card, in: RoundedRectangle(cornerRadius: expanded && !dictation.isRecording ? 24 : 28))
+                .background(MarbleTheme.card, in: RoundedRectangle(cornerRadius: 22))
                 .overlay {
-                    RoundedRectangle(cornerRadius: expanded && !dictation.isRecording ? 24 : 28)
+                    RoundedRectangle(cornerRadius: 22)
                         .strokeBorder(MarbleTheme.line, lineWidth: 0.5)
                         .allowsHitTesting(false)
                 }
@@ -1381,8 +1381,7 @@ struct ComposerBar: View {
             if !expanded { addMenu }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { fieldWidth = $0 }
-        .padding(.horizontal, 6)
-        .padding(.bottom, expanded ? 4 : 0)
+        .padding(.horizontal, 0)
     }
 
     private var addMenu: some View {
@@ -2706,19 +2705,10 @@ private struct MarbleAttachmentPreviewItem: View {
 
 private struct MagnifiableAttachmentImage: View {
     let image: UIImage
-    @State private var scale: CGFloat = 1
-    @State private var previousScale: CGFloat = 1
 
     var body: some View {
-        Image(uiImage: image)
-            .resizable()
-            .scaledToFit()
-            .scaleEffect(scale)
-            .gesture(MagnificationGesture()
-                .onChanged { scale = min(max(previousScale * $0, 1), 5) }
-                .onEnded { _ in previousScale = scale })
+        MarbleZoomableImageView(image: image)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .accessibilityLabel("Zoomable attachment")
     }
 }
 

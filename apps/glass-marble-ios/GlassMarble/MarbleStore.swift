@@ -146,6 +146,8 @@ final class MarbleStore: ObservableObject {
     }
 
     private var client: MarbleClient?
+    /// Authenticated host client for contract surfaces whose state is local to one screen.
+    var api: MarbleClient? { client }
     private let speaker = MarbleSpeaker()
     private var streamTask: Task<Void, Never>?
     private var sequence: UInt64 = 0

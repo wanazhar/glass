@@ -69,6 +69,42 @@ pub(crate) fn reserve_routed_reply(
     });
 }
 
+pub(crate) struct ReleasedReservation {
+    pub changed: bool,
+    pub removed: Vec<(String, Option<String>)>,
+}
+
+/// Drop a round placeholder whose turn never reached acceptance. Parallel
+/// waves reserve their visible order before engines start; a member that is
+/// cancelled or removed before acceptance must not keep later replies blocked
+/// behind that placeholder forever.
+pub(crate) fn release_reservation(state: &mut ProductState, source: &str) -> ReleasedReservation {
+    let mut changed = state.everyone_pending.remove(source).is_some();
+    for order in state.everyone_orders.values_mut() {
+        let before = order.len();
+        order.retain(|key| key != source);
+        changed |= order.len() != before;
+    }
+    state.everyone_orders.retain(|_, order| !order.is_empty());
+    let mut removed = Vec::new();
+    state.transcript.retain(|entry| {
+        if entry.conversation_id == EVERYONE_CONVERSATION
+            && entry.kind == "pending"
+            && entry.task_id == source
+        {
+            removed.push((entry.id.clone(), entry.thread_id.clone()));
+            false
+        } else {
+            true
+        }
+    });
+    changed |= !removed.is_empty();
+    if changed {
+        state.flush_everyone();
+    }
+    ReleasedReservation { changed, removed }
+}
+
 pub(crate) fn rekey(state: &mut ProductState, source: &str, target: &str) {
     if let Some(speaker) = state.everyone_pending.remove(source) {
         state.everyone_pending.insert(target.into(), speaker);
@@ -865,6 +901,54 @@ pub fn record_handoff(
 mod tests {
     use super::*;
     use crate::prism::PrismState;
+
+    #[test]
+    fn releasing_an_unstarted_round_reservation_unblocks_the_next_reply() {
+        let mut state = ProductState::default();
+        reserve(
+            &mut state,
+            "entry-one",
+            "round:one:first",
+            "researcher",
+            "Researcher",
+            Some("thread-one"),
+        );
+        reserve(
+            &mut state,
+            "entry-one",
+            "round:one:second",
+            "engineer",
+            "Engineer",
+            Some("thread-one"),
+        );
+
+        let released = release_reservation(&mut state, "round:one:first");
+        assert!(released.changed);
+        assert_eq!(released.removed.len(), 1);
+        assert!(!state.everyone_pending.contains_key("round:one:first"));
+        assert!(state.everyone_pending.contains_key("round:one:second"));
+        assert_eq!(
+            state
+                .everyone_orders
+                .get("entry-one")
+                .and_then(|order| order.front())
+                .map(String::as_str),
+            Some("round:one:second")
+        );
+        assert!(
+            !state
+                .transcript
+                .iter()
+                .any(|entry| entry.kind == "pending" && entry.task_id == "round:one:first")
+        );
+        assert!(
+            state
+                .transcript
+                .iter()
+                .any(|entry| entry.kind == "pending" && entry.task_id == "round:one:second")
+        );
+        assert!(!release_reservation(&mut state, "round:one:first").changed);
+    }
 
     #[test]
     fn group_round_sessions_cover_everyone_and_group_threads_but_not_private_tickets() {

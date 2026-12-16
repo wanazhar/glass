@@ -204,7 +204,7 @@ code disagree, so this table cannot drift.
 | Models, auth and validation | `models/list`, `auth/status`, `session/validate` | `GET /api/models`, `GET /api/auth/status`, chat stats use Core validation | Settings → Models, model picker, host status |
 | Commands | `commands/list`, `commands/execute` | `GET /api/commands`, `POST /api/commands/execute` | Chat options → Commands sheet, or type an offered command such as `/stats` in the composer |
 | Asking the person a question or for a secret | answers `human/input/request`, honours `human/input/cancel`; every Marble keeps Core's `ask_user_question` whatever its native tool list | Holds the request in memory, publishes `human_input` and `human_input_closed`, `GET`/`POST /api/human-input`; the secret is never saved or published; when served with `--tls-cert` it tells Core `secureTransport` and refuses a secret answer that arrives over plain HTTP | Native question sheet with the Marble's choices and a free-text answer, with Send and Skip; native masked prompt naming the purpose and destination host, with Send and Decline |
-| Marble-to-Marble routing | — | `glass.marble.ask` for every Marble; `glass.marble.handoff` and `glass.marble.delegate` for Lead only; depth, cycle and busy guards | Plain routing lines in the transcript |
+| Marble-to-Marble routing | — | `glass.marble.ask` for every Marble; `glass.marble.delegate` for every Marble inside group rounds and for Lead outside them; `glass.marble.handoff` for Lead outside group rounds; depth, cycle, count and busy guards | Plain routing lines in the transcript |
 | Pebbles (Core subagents) | — | Core's `subagent` tool, limited per agent card (default 3 at once, no pebbles of pebbles); pebbles inherit the parent's tools and prompt | Attributed to the parent Marble |
 | Inline FIM completion | — | Not used in chat | — |
 
@@ -327,9 +327,19 @@ it to someone else. The default Marble owns turn tasks whose stored
 Inside an Everyone or group round, a member may use `glass.marble.ask` or
 `glass.marble.delegate` with another teammate. The request is written inline as
 a handoff row, the work still runs in its isolated ticket session, and the
-existing chain, depth, and per-turn count guards refuse loops.
-`glass.marble.handoff` remains refused inside a round; outside one, handoff and orchestration
-remain Lead-only.
+routing guards refuse loops: upstream-cycle checks apply to every mode, one
+routed request may be passed along at most twice, one turn may make three asks,
+and one delegation may brief at most four Marbles. The two-deep chain plus
+four-way fanout bounds nested delegation to twenty tickets. `glass.marble.handoff`
+remains refused inside a round; outside one, handoff and orchestration remain
+Lead-only.
+
+Independent member turns in a round run in parallel waves of at most four, the
+same engine-pool size used elsewhere in Prism. Every member in one wave reads
+the same settled earlier-round context; mentions or handoffs in a finished wave
+select the next wave. In Everyone the host reserves each wave's order before
+the engines start, so mirrored replies still appear in selection order rather
+than completion order.
 
 ## Tooling
 

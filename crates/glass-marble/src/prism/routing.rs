@@ -24,8 +24,10 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Ask chains stop here: A may ask B and B may ask C, but C answers.
-pub(crate) const MAX_ASK_DEPTH: usize = 2;
+/// Routed chains stop here: A may route to B and B may route to C, but C answers.
+/// With the four-target delegation fanout this bounds one nested delegation
+/// tree to 20 tickets instead of letting every nested turn fan out forever.
+pub(crate) const MAX_ROUTE_DEPTH: usize = 2;
 /// Asks one turn may start.
 const MAX_ASKS: usize = 3;
 /// Marbles one delegation may brief.
@@ -3292,8 +3294,10 @@ Task:
                     ),
                 );
             }
-            if mode == RouteMode::Ask && chain.len() + 1 > MAX_ASK_DEPTH {
-                return self.refuse(asker, scope, mode, &target.name, text, "this question has already been passed along twice; answer directly with what you know".into());
+            if matches!(mode, RouteMode::Ask | RouteMode::Delegate)
+                && chain.len() + 1 > MAX_ROUTE_DEPTH
+            {
+                return self.refuse(asker, scope, mode, &target.name, text, "this request has already been passed along twice; answer directly with what you know".into());
             }
             targets.push((target, text.clone()));
         }
@@ -5480,6 +5484,46 @@ mod tests {
         );
         assert!(depth.is_error);
         assert!(depth.text.contains("already been passed along twice"));
+
+        let (delegate_depth_scope, _) =
+            group_scope(&pool, "researcher", "task-group-delegate-depth");
+        pool.task_chains
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(
+                delegate_depth_scope.task_id.clone(),
+                vec!["lead".into(), "engineer".into()],
+            );
+        let delegate_depth = pool.marble_tool(
+            "researcher",
+            &root,
+            &delegate_depth_scope,
+            MARBLE_DELEGATE,
+            &json!({"tasks":[{"to":"Reviewer","brief":"review one nested slice"}]}),
+        );
+        assert!(delegate_depth.is_error);
+        assert!(
+            delegate_depth
+                .text
+                .contains("already been passed along twice")
+        );
+
+        let (fanout_scope, _) = group_scope(&pool, "researcher", "task-group-delegate-fanout");
+        let fanout = pool.marble_tool(
+            "researcher",
+            &root,
+            &fanout_scope,
+            MARBLE_DELEGATE,
+            &json!({"tasks":[
+                {"to":"Lead","brief":"one"},
+                {"to":"Engineer","brief":"two"},
+                {"to":"Reviewer","brief":"three"},
+                {"to":"Designer","brief":"four"},
+                {"to":"Finance","brief":"five"}
+            ]}),
+        );
+        assert!(fanout.is_error);
+        assert!(fanout.text.contains("at most 4 Marbles at once"));
 
         let (count_scope, _) = group_scope(&pool, "researcher", "task-group-count");
         pool.ask_counts

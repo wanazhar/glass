@@ -35,7 +35,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -1479,7 +1479,23 @@ struct GroupTurn<'a> {
     context: &'a str,
     cancel: &'a Arc<AtomicBool>,
     everyone_entry: Option<&'a str>,
+    round_reservation: Option<&'a str>,
     retry_task_id: Option<&'a str>,
+}
+
+#[derive(Clone, Copy)]
+struct RoundFailure<'a> {
+    entry: &'a str,
+    reservation: Option<&'a str>,
+}
+
+impl GroupTurn<'_> {
+    fn failure(&self) -> Option<RoundFailure<'_>> {
+        self.everyone_entry.map(|entry| RoundFailure {
+            entry,
+            reservation: self.round_reservation,
+        })
+    }
 }
 
 fn reserve_round_reply(
@@ -1488,6 +1504,7 @@ fn reserve_round_reply(
     task_id: &str,
     agent: &PrismMarble,
     thread: Option<&str>,
+    reservation: Option<&str>,
 ) {
     if state
         .everyone_pending
@@ -1495,8 +1512,15 @@ fn reserve_round_reply(
     {
         return;
     }
-    let source = format!("round:{task_id}");
-    crate::everyone::reserve(state, entry_id, &source, &agent.id, &agent.name, thread);
+    let source = reservation
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("round:{task_id}"));
+    // Parallel waves reserve their order before any engine accepts. Accepting
+    // or failing then claims that existing placeholder instead of appending a
+    // second row in completion order.
+    if !state.everyone_pending.contains_key(&source) {
+        crate::everyone::reserve(state, entry_id, &source, &agent.id, &agent.name, thread);
+    }
     crate::everyone::claim(state, &source, task_id);
 }
 
@@ -1566,6 +1590,181 @@ impl RoundScope {
         }
         Ok(record)
     }
+}
+
+struct RoundCandidate {
+    agent: PrismMarble,
+    handoff_source: String,
+}
+
+struct RoundTurn {
+    agent: PrismMarble,
+    context: String,
+    round_reservation: Option<String>,
+}
+
+fn push_round_candidate(
+    agent: &PrismMarble,
+    handoff_source: String,
+    visited: &mut Vec<String>,
+    selected: &mut Vec<RoundCandidate>,
+    capacity: usize,
+) {
+    if selected.len() >= capacity || visited.iter().any(|id| id == &agent.id) {
+        return;
+    }
+    visited.push(agent.id.clone());
+    selected.push(RoundCandidate {
+        agent: agent.clone(),
+        handoff_source,
+    });
+}
+
+fn ordered_round_mentions<'a>(text: &str, agents: &'a [PrismMarble]) -> Vec<&'a PrismMarble> {
+    let text = text.to_lowercase();
+    let mut mentioned: Vec<_> = agents
+        .iter()
+        .enumerate()
+        .filter_map(|(index, agent)| {
+            crate::everyone::mention_position(&text, &agent.id)
+                .or_else(|| crate::everyone::mention_position(&text, &agent.name.to_lowercase()))
+                .map(|position| (position, index, agent))
+        })
+        .collect();
+    mentioned.sort_by_key(|(position, index, _)| (*position, *index));
+    mentioned.into_iter().map(|(_, _, agent)| agent).collect()
+}
+
+/// Choose one wave of member turns whose input does not depend on another
+/// reply in the same wave. Routed responders are independent by construction;
+/// later handoff targets depend only on the wave that named them. The wave is
+/// capped by the same per-marble engine-pool size the rest of Prism uses.
+#[allow(clippy::too_many_arguments)]
+fn select_round_wave(
+    state: &ProductState,
+    group: &GroupThread,
+    everyone: bool,
+    retry: Option<&TaskRecord>,
+    pending_route: &mut VecDeque<String>,
+    pending_handoffs: &mut VecDeque<(String, String)>,
+    message: &str,
+    visited: &mut Vec<String>,
+    previous_replies: &[(String, String)],
+    first_wave: bool,
+    capacity: usize,
+) -> Vec<RoundCandidate> {
+    if capacity == 0 {
+        return Vec::new();
+    }
+    let roster = |id: &str| {
+        if id == "marble" {
+            Some(state.prism.default_marble())
+        } else {
+            state.prism.get(id).cloned()
+        }
+    };
+    let agents: Vec<_> = group
+        .members
+        .iter()
+        .filter_map(|id| roster(id))
+        .filter(|agent| !visited.contains(&agent.id))
+        .collect();
+    let mut selected = Vec::new();
+
+    if let Some(task) = retry {
+        if first_wave && let Some(agent) = agents.iter().find(|agent| agent.id == task.marble_id) {
+            push_round_candidate(agent, String::new(), visited, &mut selected, capacity);
+        }
+        return selected;
+    }
+
+    // A handoff in one completed wave names work for the next wave. One reply
+    // names at most one handoff, matching the serial relay, but separate
+    // replies can name independent targets that run together.
+    if !first_wave {
+        while selected.len() < capacity {
+            let Some((id, source)) = pending_handoffs.pop_front() else {
+                break;
+            };
+            if let Some(agent) = agents
+                .iter()
+                .find(|agent| agent.id == id && !visited.contains(&agent.id))
+            {
+                push_round_candidate(agent, source, visited, &mut selected, capacity);
+            }
+        }
+        for (_, text) in previous_replies {
+            if let Some(agent) = ordered_round_mentions(text, &agents)
+                .into_iter()
+                .find(|agent| !visited.contains(&agent.id))
+            {
+                if selected.len() < capacity {
+                    push_round_candidate(agent, text.clone(), visited, &mut selected, capacity);
+                } else if !pending_handoffs.iter().any(|(id, _)| id == &agent.id) {
+                    // A parallel wave can fan out to more independent targets
+                    // than the engine pool fits at once. Keep the overflow in
+                    // mention order for the next wave instead of dropping the
+                    // handoff silently when the round still has turn budget.
+                    pending_handoffs.push_back((agent.id.clone(), text.clone()));
+                }
+            }
+        }
+    }
+
+    if everyone {
+        while selected.len() < capacity {
+            let Some(id) = pending_route.pop_front() else {
+                break;
+            };
+            if let Some(agent) = agents.iter().find(|agent| agent.id == id) {
+                push_round_candidate(agent, String::new(), visited, &mut selected, capacity);
+            }
+        }
+        return selected;
+    }
+
+    if first_wave {
+        // Automatic group-thread routing still opens with Lead alone. Other
+        // members depend on Lead's routing or on the phase that just settled;
+        // they are not independent proposals merely because their cards say
+        // they can speak when relevant.
+        if let Some(lead) = agents.iter().find(|agent| agent.id == "lead") {
+            push_round_candidate(lead, String::new(), visited, &mut selected, capacity);
+        }
+        return selected;
+    }
+
+    // Without a handoff the serial relay falls back to one owner-mentioned or
+    // willing member. Those fallback turns depend on the replies that came
+    // before them, so they deliberately remain one-member waves.
+    if selected.is_empty()
+        && let Some(agent) = ordered_round_mentions(message, &agents)
+            .into_iter()
+            .find(|agent| !visited.contains(&agent.id))
+    {
+        push_round_candidate(agent, String::new(), visited, &mut selected, capacity);
+    }
+    if selected.is_empty()
+        && let Some(agent) = agents.iter().find(|agent| {
+            agent
+                .card
+                .as_ref()
+                .is_some_and(|card| card.when_to_speak == WhenToSpeak::Always)
+        })
+    {
+        push_round_candidate(agent, String::new(), visited, &mut selected, capacity);
+    }
+    if selected.is_empty()
+        && let Some(agent) = agents.iter().find(|agent| {
+            agent
+                .card
+                .as_ref()
+                .is_none_or(|card| card.when_to_speak == WhenToSpeak::Relevant)
+        })
+    {
+        push_round_candidate(agent, String::new(), visited, &mut selected, capacity);
+    }
+    selected
 }
 
 /// Owns one engine process and one conversation per marble.
@@ -2158,19 +2357,29 @@ impl PrismPool {
         let retry = everyone_round.and_then(|round| round.retry.as_deref());
         let mut visited = Vec::new();
         let mut replies = Vec::<(String, String)>::new();
-        let mut handoff = String::new();
-        let mut planned = route.into_iter().flat_map(|route| &route.ids);
+        let mut pending_route: VecDeque<String> = route
+            .map(|route| route.ids.iter().cloned().collect())
+            .unwrap_or_default();
+        let mut pending_handoffs = VecDeque::new();
         // Explicitly selected responders keep their places. Handoffs can fill
         // the rest of the same four-turn budget used by ordinary group chats.
-        let mut handoffs_left = route.map_or(0, |route| 4_usize.saturating_sub(route.ids.len()));
+        let turn_budget = route.map_or(4, |route| route.ids.len().max(4));
         let recovered_batch = retry
             .map(|task| self.stopped_retry_context(&task.id))
             .filter(|context| !context.is_empty());
-        for _ in 0..route.map_or(4, |route| route.ids.len() + handoffs_left) {
+        let mut first_wave = true;
+        let mut previous_replies = Vec::<(String, String)>::new();
+        let mut turns_attempted = 0_usize;
+        let everyone_entry = everyone.then_some(entry_id);
+        let retry_task_id = retry.map(|task| task.id.as_str());
+        let round_run_id = crate::next_request_id();
+
+        while turns_attempted < turn_budget {
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
-            let (agent, context) = {
+            let capacity = MARBLE_ENGINES.min(turn_budget - turns_attempted);
+            let wave = {
                 let state = self.lock_state();
                 let Ok(record) = scope.record(&state) else {
                     return;
@@ -2194,226 +2403,265 @@ impl PrismPool {
                 } else {
                     record.group.as_ref().expect("validated group")
                 };
-                let roster = |id: &str| {
-                    if id == "marble" {
-                        Some(state.prism.default_marble())
-                    } else {
-                        state.prism.get(id).cloned()
-                    }
-                };
-                let mentioned = |text: &str, agent: &PrismMarble| {
-                    let text = text.to_lowercase();
-                    crate::everyone::mention_position(&text, &agent.id).or_else(|| {
-                        crate::everyone::mention_position(&text, &agent.name.to_lowercase())
-                    })
-                };
-                let mut agents: Vec<_> = group.members.iter().filter_map(|id| roster(id)).collect();
-                agents.retain(|agent| !visited.contains(&agent.id));
-                let first_mentioned = |text: &str, exclude: &[String]| {
-                    agents
-                        .iter()
-                        .filter(|agent| !exclude.contains(&agent.id))
-                        .filter_map(|agent| {
-                            mentioned(text, agent).map(|position| (position, agent))
-                        })
-                        .min_by_key(|(position, _)| *position)
-                        .map(|(_, agent)| agent)
-                };
-                let lead = || agents.iter().find(|agent| agent.id == "lead");
-                let agent = if let Some(task) = retry {
-                    agents.iter().find(|agent| agent.id == task.marble_id)
-                } else if let Some(route) = route {
-                    let handoff_agent = (handoffs_left > 0)
-                        .then(|| first_mentioned(&handoff, &route.ids))
-                        .flatten();
-                    if handoff_agent.is_some() {
-                        handoffs_left -= 1;
-                    }
-                    handoff_agent.or_else(|| {
-                        planned.find_map(|id| agents.iter().find(|agent| agent.id == *id))
-                    })
-                } else if visited.is_empty() {
-                    lead()
-                } else {
-                    first_mentioned(&handoff, &[])
-                        .or_else(|| first_mentioned(message, &[]))
-                        .or_else(|| {
-                            visited
-                                .is_empty()
-                                .then(lead)
-                                .flatten()
-                                .or_else(|| {
-                                    agents.iter().find(|agent| {
-                                        agent.card.as_ref().is_some_and(|card| {
-                                            card.when_to_speak == WhenToSpeak::Always
-                                        })
-                                    })
-                                })
-                                .or_else(|| {
-                                    agents.iter().find(|agent| {
-                                        agent.card.as_ref().is_none_or(|card| {
-                                            card.when_to_speak == WhenToSpeak::Relevant
-                                        })
-                                    })
-                                })
-                        })
-                };
-                let Some(agent) = agent.cloned() else {
-                    return;
-                };
-                let available = state
-                    .prism
-                    .marbles
-                    .iter()
-                    .filter(|agent| !group.members.contains(&agent.id))
-                    .map(|agent| agent.id.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let history = state
-                    .thread_entry_refs(record)
-                    .into_iter()
-                    .rev()
-                    .filter(|entry| matches!(entry.kind.as_str(), "user" | "assistant"))
-                    .take(16)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .map(|entry| {
-                        (
-                            state.entry_sender(entry),
-                            entry.text.chars().take(1800).collect::<String>(),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                let explicit_handoff = mentioned(&handoff, &agent).is_some();
-                let mut context = format!(
-                    "You're {} in the group chat {}. Speak only for yourself; be brief and do not repeat earlier contributions. If you have nothing new to add, reply with exactly [[PASS]]. Use @agent-id to hand off to an existing member. If an outside specialist would help, start your reply with [[SUGGEST: agent-id]] on its own line; do not claim they joined. Only Lead may close a task after its Done when is met: start with [[CLOSE]] on its own line, then give a short summary.\nMembers: {}\nAvailable specialists: {}\nGoal: {}\nDone when: {}\nRecent thread messages (quoted): {}\nEarlier replies this round (quoted, in order): {}",
-                    agent.name,
-                    record.title,
-                    group.members.join(", "),
-                    available,
-                    group.goal,
-                    group.done_when,
-                    json!(history),
-                    json!(replies),
+                let candidates = select_round_wave(
+                    &state,
+                    group,
+                    everyone,
+                    retry,
+                    &mut pending_route,
+                    &mut pending_handoffs,
+                    message,
+                    &mut visited,
+                    &previous_replies,
+                    first_wave,
+                    capacity,
                 );
-                if explicit_handoff {
-                    context.push_str("\nThe previous speaker asked you to take over. Address their request when you can add something; pass if you have nothing new to contribute.");
-                }
-                if let Some(parent) = state.thread_preamble(thread) {
-                    context.push('\n');
-                    context.push_str(&parent);
-                }
-                if let Some(task) = retry {
-                    let mut recovered = Vec::new();
-                    if let Some(followup) = followup_recovery_context(&state, task) {
-                        recovered.push(format!(
-                            "A follow-up answer had already been prepared before the stop. Its captured ticket context and teammate replies are:\n{followup}"
-                        ));
+                if candidates.is_empty() {
+                    Vec::new()
+                } else {
+                    let available = state
+                        .prism
+                        .marbles
+                        .iter()
+                        .filter(|agent| !group.members.contains(&agent.id))
+                        .map(|agent| agent.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let history = state
+                        .thread_entry_refs(record)
+                        .into_iter()
+                        .rev()
+                        .filter(|entry| matches!(entry.kind.as_str(), "user" | "assistant"))
+                        .take(16)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .map(|entry| {
+                            (
+                                state.entry_sender(entry),
+                                entry.text.chars().take(1800).collect::<String>(),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    let parent = state.thread_preamble(thread);
+                    let mut recovered_context = String::new();
+                    if let Some(task) = retry {
+                        let mut recovered = Vec::new();
+                        if let Some(followup) = followup_recovery_context(&state, task) {
+                            recovered.push(format!(
+                                "A follow-up answer had already been prepared before the stop. Its captured ticket context and teammate replies are:\n{followup}"
+                            ));
+                        }
+                        if let Some(batch) = recovered_batch.as_ref() {
+                            recovered.push(batch.clone());
+                        }
+                        if !recovered.is_empty() {
+                            recovered_context.push_str(
+                                "\nRecovered stopped-work context: use every captured teammate result below instead of repeating finished investigation; only redo work that has no captured result.\n",
+                            );
+                            recovered_context.push_str(&recovered.join("\n\n"));
+                        }
                     }
-                    if let Some(batch) = recovered_batch.as_ref() {
-                        recovered.push(batch.clone());
-                    }
-                    if !recovered.is_empty() {
-                        context.push_str(
-                            "\nRecovered stopped-work context: use every captured teammate result below instead of repeating finished investigation; only redo work that has no captured result.\n",
-                        );
-                        context.push_str(&recovered.join("\n\n"));
-                    }
+                    candidates
+                        .into_iter()
+                        .map(|candidate| {
+                            let explicit_handoff = !candidate.handoff_source.is_empty();
+                            let mut context = format!(
+                                "You're {} in the group chat {}. Speak only for yourself; be brief and do not repeat earlier contributions. If you have nothing new to add, reply with exactly [[PASS]]. Use @agent-id to hand off to an existing member. If an outside specialist would help, start your reply with [[SUGGEST: agent-id]] on its own line; do not claim they joined. Only Lead may close a task after its Done when is met: start with [[CLOSE]] on its own line, then give a short summary.\nMembers: {}\nAvailable specialists: {}\nGoal: {}\nDone when: {}\nRecent thread messages (quoted): {}\nEarlier replies this round (quoted, in order): {}",
+                                candidate.agent.name,
+                                record.title,
+                                group.members.join(", "),
+                                available,
+                                group.goal,
+                                group.done_when,
+                                json!(&history),
+                                json!(&replies),
+                            );
+                            if explicit_handoff {
+                                context.push_str("\nThe previous speaker asked you to take over. Address their request when you can add something; pass if you have nothing new to contribute.");
+                            }
+                            if let Some(parent) = parent.as_ref() {
+                                context.push('\n');
+                                context.push_str(parent);
+                            }
+                            context.push_str(&recovered_context);
+                            let round_reservation = everyone.then(|| {
+                                format!("round:{round_run_id}:{}", candidate.agent.id)
+                            });
+                            RoundTurn {
+                                agent: candidate.agent,
+                                context,
+                                round_reservation,
+                            }
+                        })
+                        .collect::<Vec<_>>()
                 }
-                (agent, context)
             };
-            if everyone {
-                handoff.clear();
-            }
-            visited.push(agent.id.clone());
-            let root = match self.workspace_root(&agent) {
-                Ok(root) => root,
-                Err(error) => {
-                    self.fail_before_acceptance(
-                        &agent,
-                        message,
-                        &error,
-                        Some(thread),
-                        None,
-                        everyone.then_some(entry_id),
-                    );
-                    continue;
-                }
-            };
-            let Some(reply) = self.run_marble(
-                &agent,
-                root,
-                message,
-                Some(thread.into()),
-                None,
-                zone.map(str::to_owned),
-                Some(GroupTurn {
-                    context: &context,
-                    cancel,
-                    everyone_entry: everyone.then_some(entry_id),
-                    retry_task_id: retry.map(|task| task.id.as_str()),
-                }),
-                attachments,
-                None,
-            ) else {
-                continue;
-            };
-            if cancel.load(Ordering::Relaxed) {
+            if wave.is_empty() {
                 break;
             }
-            if reply.cancelled {
-                continue;
+            turns_attempted += wave.len();
+            first_wave = false;
+
+            if everyone {
+                let snapshot = {
+                    let mut state = self.lock_state();
+                    for turn in &wave {
+                        if let Some(source) = turn.round_reservation.as_deref() {
+                            crate::everyone::reserve(
+                                &mut state,
+                                entry_id,
+                                source,
+                                &turn.agent.id,
+                                &turn.agent.name,
+                                Some(thread),
+                            );
+                        }
+                    }
+                    state.bump();
+                    state.clone()
+                };
+                self.persist(&snapshot);
             }
-            handoff.clone_from(&reply.text);
-            if !reply.text.is_empty() {
-                replies.push((agent.name.clone(), reply.text));
+
+            let results = std::thread::scope(|threads| {
+                let mut handles = Vec::new();
+                for turn in &wave {
+                    handles.push(threads.spawn(move || {
+                        let root = match self.workspace_root(&turn.agent) {
+                            Ok(root) => root,
+                            Err(error) => {
+                                self.fail_before_acceptance(
+                                    &turn.agent,
+                                    message,
+                                    &error,
+                                    Some(thread),
+                                    None,
+                                    everyone_entry.map(|entry| RoundFailure {
+                                        entry,
+                                        reservation: turn.round_reservation.as_deref(),
+                                    }),
+                                );
+                                return None;
+                            }
+                        };
+                        self.run_marble(
+                            &turn.agent,
+                            root,
+                            message,
+                            Some(thread.into()),
+                            None,
+                            zone.map(str::to_owned),
+                            Some(GroupTurn {
+                                context: &turn.context,
+                                cancel,
+                                everyone_entry,
+                                round_reservation: turn.round_reservation.as_deref(),
+                                retry_task_id,
+                            }),
+                            attachments,
+                            None,
+                        )
+                    }));
+                }
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().unwrap())
+                    .collect::<Vec<_>>()
+            });
+
+            if everyone {
+                let (snapshot, removed, changed) = {
+                    let mut state = self.lock_state();
+                    let mut removed = Vec::new();
+                    let mut changed = false;
+                    for turn in &wave {
+                        if let Some(source) = turn.round_reservation.as_deref() {
+                            let released = crate::everyone::release_reservation(&mut state, source);
+                            changed |= released.changed;
+                            removed.extend(released.removed);
+                        }
+                    }
+                    if changed {
+                        state.refresh_thread(thread);
+                        state.bump();
+                    }
+                    (state.clone(), removed, changed)
+                };
+                if changed {
+                    self.persist(&snapshot);
+                    for (id, thread) in removed {
+                        self.events.publish(
+                            crate::everyone::EVERYONE_CONVERSATION,
+                            "",
+                            "entry_removed",
+                            json!({"id": id, "thread_id": thread}),
+                        );
+                    }
+                }
             }
-            let RoundScope::Group(thread) = scope else {
-                continue;
-            };
-            let snapshot = {
-                let mut state = self.lock_state();
+
+            previous_replies.clear();
+            for (turn, reply) in wave.iter().zip(results) {
                 if cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                let valid_suggestion = match &reply.group_action {
-                    Some(GroupAction::Suggest(id)) => {
-                        id == "marble" || state.prism.get(id).is_some()
-                    }
-                    _ => false,
+                let Some(reply) = reply else {
+                    continue;
                 };
-                let Some(group) = state
-                    .threads
-                    .iter_mut()
-                    .find(|item| item.id == *thread)
-                    .and_then(|item| item.group.as_mut())
-                else {
-                    return;
-                };
-                match reply.group_action {
-                    Some(GroupAction::Close)
-                        if agent.id == "lead" && !group.done_when.is_empty() =>
-                    {
-                        group.closed = true
-                    }
-                    Some(GroupAction::Suggest(id))
-                        if valid_suggestion
-                            && !group.members.contains(&id)
-                            && !group.suggestions.iter().any(|item| item.agent_id == id) =>
-                    {
-                        group.suggestions.push(MemberSuggestion {
-                            agent_id: id,
-                            suggested_by: agent.id,
-                        });
-                    }
-                    _ => continue,
+                if reply.cancelled {
+                    continue;
                 }
-                state.refresh_thread(thread);
-                state.bump();
-                state.clone()
-            };
-            self.persist(&snapshot);
+                if !reply.text.is_empty() {
+                    replies.push((turn.agent.name.clone(), reply.text.clone()));
+                    previous_replies.push((turn.agent.name.clone(), reply.text.clone()));
+                }
+                let RoundScope::Group(thread) = scope else {
+                    continue;
+                };
+                let snapshot = {
+                    let mut state = self.lock_state();
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let valid_suggestion = match &reply.group_action {
+                        Some(GroupAction::Suggest(id)) => {
+                            id == "marble" || state.prism.get(id).is_some()
+                        }
+                        _ => false,
+                    };
+                    let Some(group) = state
+                        .threads
+                        .iter_mut()
+                        .find(|item| item.id == *thread)
+                        .and_then(|item| item.group.as_mut())
+                    else {
+                        return;
+                    };
+                    match reply.group_action {
+                        Some(GroupAction::Close)
+                            if turn.agent.id == "lead" && !group.done_when.is_empty() =>
+                        {
+                            group.closed = true
+                        }
+                        Some(GroupAction::Suggest(id))
+                            if valid_suggestion
+                                && !group.members.contains(&id)
+                                && !group.suggestions.iter().any(|item| item.agent_id == id) =>
+                        {
+                            group.suggestions.push(MemberSuggestion {
+                                agent_id: id,
+                                suggested_by: turn.agent.id.clone(),
+                            });
+                        }
+                        _ => continue,
+                    }
+                    state.refresh_thread(thread);
+                    state.bump();
+                    state.clone()
+                };
+                self.persist(&snapshot);
+            }
         }
         if cancel.load(Ordering::Relaxed) {
             self.note_stopped_round(scope, entry_id);
@@ -3240,7 +3488,7 @@ impl PrismPool {
                     &error,
                     thread_id.as_deref(),
                     client.as_ref(),
-                    group.as_ref().and_then(|group| group.everyone_entry),
+                    group.as_ref().and_then(GroupTurn::failure),
                 );
                 self.resume_held();
                 return None;
@@ -3535,6 +3783,7 @@ impl PrismPool {
                         task_id,
                         marble,
                         thread_id.as_deref(),
+                        group.as_ref().and_then(|group| group.round_reservation),
                     );
                 } else if let Some(ticket) = ticket.as_ref().filter(|ticket| ticket.everyone) {
                     crate::everyone::reserve_routed_reply(
@@ -3810,7 +4059,7 @@ impl PrismPool {
                             &error.to_string(),
                             thread_id.as_deref(),
                             client.as_ref(),
-                            group.as_ref().and_then(|group| group.everyone_entry),
+                            group.as_ref().and_then(GroupTurn::failure),
                         );
                     }
                     drop(guard);
@@ -3900,7 +4149,7 @@ impl PrismPool {
         error: &str,
         thread_id: Option<&str>,
         client: Option<&crate::state::ClientMessage>,
-        everyone_entry: Option<&str>,
+        round_failure: Option<RoundFailure<'_>>,
     ) {
         let task_id = format!("failed-{}", crate::next_request_id());
         let conversation_id = self.turn_conversation(marble, thread_id);
@@ -3962,8 +4211,15 @@ impl PrismPool {
                 });
             }
             state.record_failure(&conversation_id, &task_id, error);
-            if let Some(entry_id) = everyone_entry {
-                reserve_round_reply(&mut state, entry_id, &task_id, marble, thread_id);
+            if let Some(round) = round_failure {
+                reserve_round_reply(
+                    &mut state,
+                    round.entry,
+                    &task_id,
+                    marble,
+                    thread_id,
+                    round.reservation,
+                );
             } else if !crate::everyone::is_group_session(&conversation_id) {
                 crate::everyone::claim(&mut state, &format!("marble:{}", marble.id), &task_id);
             }
@@ -4551,6 +4807,297 @@ mod tests {
             .unwrap();
         assert!(!researcher.tools.browser_read());
         assert!(!researcher.tools.allows_host_tool("glass.browser.snapshot"));
+    }
+
+    #[test]
+    fn automatic_group_round_first_wave_remains_lead_only() {
+        let mut state = ProductState::default();
+        state.prism.install_template();
+        let group = GroupThread {
+            members: vec![
+                "lead".into(),
+                "researcher".into(),
+                "engineer".into(),
+                "reviewer".into(),
+                "finance".into(),
+            ],
+            ..GroupThread::default()
+        };
+        let mut visited = Vec::new();
+        let mut pending_route = VecDeque::new();
+
+        let wave = select_round_wave(
+            &state,
+            &group,
+            false,
+            None,
+            &mut pending_route,
+            &mut VecDeque::new(),
+            "compare the implementation options",
+            &mut visited,
+            &[],
+            true,
+            MARBLE_ENGINES,
+        );
+        let ids: Vec<&str> = wave
+            .iter()
+            .map(|candidate| candidate.agent.id.as_str())
+            .collect();
+        assert_eq!(ids, ["lead"]);
+        assert!(
+            wave.iter()
+                .all(|candidate| candidate.handoff_source.is_empty())
+        );
+        assert_eq!(visited, ["lead"]);
+    }
+
+    #[test]
+    fn everyone_round_route_fill_is_capped_by_the_engine_pool() {
+        let mut state = ProductState::default();
+        state.prism.install_template();
+        let group = GroupThread {
+            members: vec![
+                "marble".into(),
+                "lead".into(),
+                "researcher".into(),
+                "engineer".into(),
+                "designer".into(),
+                "reviewer".into(),
+            ],
+            ..GroupThread::default()
+        };
+        let mut visited = Vec::new();
+        let mut pending_route: VecDeque<String> =
+            ["researcher", "engineer", "designer", "reviewer", "lead"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+
+        let first = select_round_wave(
+            &state,
+            &group,
+            true,
+            None,
+            &mut pending_route,
+            &mut VecDeque::new(),
+            "everyone compare the options",
+            &mut visited,
+            &[],
+            true,
+            MARBLE_ENGINES,
+        );
+        let ids: Vec<&str> = first
+            .iter()
+            .map(|candidate| candidate.agent.id.as_str())
+            .collect();
+        assert_eq!(ids, ["researcher", "engineer", "designer", "reviewer"]);
+
+        let second = select_round_wave(
+            &state,
+            &group,
+            true,
+            None,
+            &mut pending_route,
+            &mut VecDeque::new(),
+            "everyone compare the options",
+            &mut visited,
+            &[],
+            false,
+            MARBLE_ENGINES,
+        );
+        let ids: Vec<&str> = second
+            .iter()
+            .map(|candidate| candidate.agent.id.as_str())
+            .collect();
+        assert_eq!(ids, ["lead"]);
+    }
+
+    #[test]
+    fn round_handoffs_precede_pending_route_members_without_losing_them() {
+        let mut state = ProductState::default();
+        state.prism.install_template();
+        let group = GroupThread {
+            members: vec!["lead".into(), "researcher".into(), "engineer".into()],
+            ..GroupThread::default()
+        };
+        let mut visited = vec!["lead".to_owned()];
+        let mut pending_route: VecDeque<String> = vec!["engineer".into()].into_iter().collect();
+        let reply = "@researcher please check the source before we answer".to_owned();
+
+        let wave = select_round_wave(
+            &state,
+            &group,
+            true,
+            None,
+            &mut pending_route,
+            &mut VecDeque::new(),
+            "check this together",
+            &mut visited,
+            &[("Lead".into(), reply.clone())],
+            false,
+            MARBLE_ENGINES,
+        );
+        let ids: Vec<&str> = wave
+            .iter()
+            .map(|candidate| candidate.agent.id.as_str())
+            .collect();
+        assert_eq!(ids, ["researcher", "engineer"]);
+        assert_eq!(wave[0].handoff_source, reply);
+    }
+
+    #[test]
+    fn handoff_overflow_waits_for_the_next_wave_instead_of_being_dropped() {
+        let mut state = ProductState::default();
+        state.prism.install_template();
+        let group = GroupThread {
+            members: vec![
+                "lead".into(),
+                "researcher".into(),
+                "engineer".into(),
+                "designer".into(),
+            ],
+            ..GroupThread::default()
+        };
+        let mut visited = vec!["lead".to_owned()];
+        let mut pending_route: VecDeque<String> = vec!["designer".into()].into_iter().collect();
+        let mut pending_handoffs = VecDeque::new();
+        let replies = [
+            ("Lead".into(), "@researcher check the source".into()),
+            (
+                "Reviewer".into(),
+                "@engineer check the implementation".into(),
+            ),
+        ];
+
+        let first = select_round_wave(
+            &state,
+            &group,
+            true,
+            None,
+            &mut pending_route,
+            &mut pending_handoffs,
+            "check this together",
+            &mut visited,
+            &replies,
+            false,
+            1,
+        );
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].agent.id, "researcher");
+        assert_eq!(pending_handoffs.len(), 1);
+
+        let second = select_round_wave(
+            &state,
+            &group,
+            true,
+            None,
+            &mut pending_route,
+            &mut pending_handoffs,
+            "check this together",
+            &mut visited,
+            &[],
+            false,
+            MARBLE_ENGINES,
+        );
+        let ids: Vec<&str> = second
+            .iter()
+            .map(|candidate| candidate.agent.id.as_str())
+            .collect();
+        assert_eq!(ids, ["engineer", "designer"]);
+    }
+
+    #[test]
+    fn retry_round_selects_only_the_interrupted_member() {
+        let mut state = ProductState::default();
+        state.prism.install_template();
+        let group = GroupThread {
+            members: vec!["lead".into(), "researcher".into(), "engineer".into()],
+            ..GroupThread::default()
+        };
+        let retry = TaskRecord {
+            marble_id: "engineer".into(),
+            ..TaskRecord::default()
+        };
+        let mut visited = Vec::new();
+        let mut pending_route: VecDeque<String> = vec!["researcher".into()].into_iter().collect();
+
+        let wave = select_round_wave(
+            &state,
+            &group,
+            true,
+            Some(&retry),
+            &mut pending_route,
+            &mut VecDeque::new(),
+            "continue the round",
+            &mut visited,
+            &[],
+            true,
+            MARBLE_ENGINES,
+        );
+        let ids: Vec<&str> = wave
+            .iter()
+            .map(|candidate| candidate.agent.id.as_str())
+            .collect();
+        assert_eq!(ids, ["engineer"]);
+        assert_eq!(pending_route.len(), 1);
+
+        let next = select_round_wave(
+            &state,
+            &group,
+            true,
+            Some(&retry),
+            &mut pending_route,
+            &mut VecDeque::new(),
+            "continue the round",
+            &mut visited,
+            &[],
+            false,
+            MARBLE_ENGINES,
+        );
+        assert!(next.is_empty());
+    }
+
+    #[test]
+    fn accepting_a_parallel_round_turn_claims_its_reserved_order_once() {
+        let mut state = ProductState::default();
+        state.prism.install_template();
+        let marble = state.prism.get("researcher").unwrap().clone();
+        let source = "round:round-one:researcher";
+        crate::everyone::reserve(
+            &mut state,
+            "entry-one",
+            source,
+            "researcher",
+            "Researcher",
+            Some("thread-one"),
+        );
+
+        reserve_round_reply(
+            &mut state,
+            "entry-one",
+            "task-one",
+            &marble,
+            Some("thread-one"),
+            Some(source),
+        );
+        assert!(!state.everyone_pending.contains_key(source));
+        assert!(state.everyone_pending.contains_key("task:task-one"));
+        let order = state.everyone_orders.get("entry-one").unwrap();
+        assert_eq!(
+            order
+                .iter()
+                .filter(|key| key.as_str() == "task:task-one")
+                .count(),
+            1
+        );
+        assert_eq!(
+            state
+                .transcript
+                .iter()
+                .filter(|entry| entry.kind == "pending" && entry.task_id == "task-one")
+                .count(),
+            1
+        );
     }
 
     #[test]

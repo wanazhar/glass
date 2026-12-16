@@ -1140,7 +1140,7 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: CLI_START.into(),
-            description: "Start one coding CLI in a real Herdr terminal on this host. Use devin, codex or claude for interactive agent work; use gh, git or shell for one command. Returns immediately with a session id."
+            description: "Start one coding CLI in a real Herdr terminal on this host. Use devin, codex or claude for interactive agent work; use gh, git or shell for one command. Check glass.cli.list before dispatch, prefer a free or cheaper suitable CLI when one can do the task, and never treat unknown quota as available. Returns immediately with a session id."
                 .into(),
             input_schema: json!({
                 "type":"object",
@@ -1212,7 +1212,7 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: CLI_LIST.into(),
-            description: "List coding CLI sessions together with honest CLI availability and quota status."
+            description: "List coding CLI sessions together with honest CLI availability and quota status. Check quota before dispatch, prefer a free or cheaper suitable CLI when one can do the task, and never treat unknown quota as available."
                 .into(),
             input_schema: json!({"type":"object","properties":{},"additionalProperties":false}),
         },
@@ -3124,6 +3124,29 @@ for line in sys.stdin:
         assert!(missing.is_error, "{}", missing.text);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cli_catalog_guidance_requires_quota_aware_low_cost_dispatch() {
+        let catalog = ToolRouter::catalog();
+        for name in [CLI_START, CLI_LIST] {
+            let tool = catalog
+                .iter()
+                .find(|tool| tool.name == name)
+                .expect("CLI tool in catalog");
+            assert!(
+                tool.description
+                    .contains("prefer a free or cheaper suitable CLI"),
+                "{}",
+                tool.description
+            );
+            assert!(
+                tool.description
+                    .contains("never treat unknown quota as available"),
+                "{}",
+                tool.description
+            );
+        }
     }
 
     #[test]

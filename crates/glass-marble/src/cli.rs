@@ -2849,10 +2849,14 @@ fn profile_quota_unavailable(cli: &str) -> CliQuotaReport {
     }
 }
 
+fn cli_catalog_probe_model(cli: &str) -> Option<&'static str> {
+    (cli == "devin").then_some("swe-2-1-max")
+}
+
 pub fn probe_all_cli_quota() -> Vec<CliQuotaReport> {
     ["devin", "codex", "claude", "gh", "git", "shell"]
         .iter()
-        .map(|cli| probe_cli_quota(cli, None, None))
+        .map(|cli| probe_cli_quota(cli, cli_catalog_probe_model(cli), None))
         .collect()
 }
 
@@ -4223,6 +4227,13 @@ mod tests {
     fn resume_arguments_match_cli() {
         assert_eq!(resume_args("codex", "abc"), vec!["resume", "abc"]);
         assert_eq!(resume_args("devin", "abc"), vec!["--resume", "abc"]);
+    }
+
+    #[test]
+    fn cli_catalog_probe_uses_the_known_free_devin_model() {
+        assert_eq!(cli_catalog_probe_model("devin"), Some("swe-2-1-max"));
+        assert_eq!(cli_catalog_probe_model("codex"), None);
+        assert_eq!(cli_catalog_probe_model("claude"), None);
     }
 
     #[test]

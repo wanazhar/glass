@@ -11,7 +11,7 @@ use super::runtime::BrowserRuntimeSession;
 use crate::browser::policy::{BrowserPolicy, PolicyCapability};
 use crate::browser::session::{
     BatchMode, BatchOutcome, BatchStep, BatchStepOutcome, BrowserResult, MAX_BATCH_STEPS,
-    WaitCondition, WaitTimeout,
+    TextInputMode, WaitCondition, WaitTimeout,
 };
 use crate::browser_backend::{PromptDecision, SemanticAction};
 use base64::Engine as _;
@@ -267,7 +267,10 @@ async fn execute_step(
             )
             .await
         }
-        BatchStep::Type { text, target } => {
+        BatchStep::Type { text, target, mode } => {
+            if *mode != TextInputMode::Insert {
+                return Err("keystrokes input mode requires the Chromium CDP runtime".into());
+            }
             let target = target.clone().ok_or("native batch type requires target")?;
             execute_action(
                 session,

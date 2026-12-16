@@ -266,9 +266,14 @@ async fn execute_batch_step(
                 Some(outcome.execution_id),
             ))
         }
-        BatchStep::Type { text, target } => {
+        BatchStep::Type { text, target, mode } => {
             let outcome = session
-                .type_text_with_expected_revision(text, target.as_deref(), expected_revision)
+                .type_text_with_mode_and_expected_revision(
+                    text,
+                    target.as_deref(),
+                    *mode,
+                    expected_revision,
+                )
                 .await?;
             Ok((
                 serde_json::to_string(&outcome).ok().map(|s| s.len()),

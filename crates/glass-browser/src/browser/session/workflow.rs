@@ -3,7 +3,7 @@
 //! This module contains the validated workflow contract, execution evidence,
 //! bounded checkpointing, and resume reconciliation.
 
-use super::types::{BatchMode, BatchStep, BrowserResult, VerificationPredicate};
+use super::types::{BatchMode, BatchStep, BrowserResult, TextInputMode, VerificationPredicate};
 use super::{
     INTENT_RESOLUTION_SCHEMA_VERSION, IntentConfidence, IntentConstraints, IntentPolicyDecision,
     IntentScope, SemanticIntentAction, SemanticIntentExecutionRequest, SemanticIntentRequest,
@@ -2315,12 +2315,13 @@ fn resolve_batch_step(
                 .map(|value| resolve("nameEquals", value, MAX_TARGET_BYTES))
                 .transpose()?,
         },
-        BatchStep::Type { text, target } => BatchStep::Type {
+        BatchStep::Type { text, target, mode } => BatchStep::Type {
             text: resolve("text", text, MAX_TEXT_BYTES)?,
             target: target
                 .as_deref()
                 .map(|value| resolve("target", value, MAX_TARGET_BYTES))
                 .transpose()?,
+            mode: *mode,
         },
         BatchStep::Check { target } => BatchStep::Check {
             target: resolve("target", target, MAX_TARGET_BYTES)?,
@@ -2878,7 +2879,7 @@ fn validate_batch_step(action: &BatchStep, path: &str) -> Result<(), WorkflowVal
                 validate_bytes(&format!("{path}.nameEquals"), name, 1, MAX_TARGET_BYTES)?;
             }
         }
-        BatchStep::Type { text, target } => {
+        BatchStep::Type { text, target, .. } => {
             validate_bytes(&format!("{path}.text"), text, 0, MAX_TEXT_BYTES)?;
             if let Some(target) = target {
                 validate_target(&format!("{path}.target"), target)?;

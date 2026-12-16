@@ -34,6 +34,52 @@ tokio::task_local! {
     static CDP_WAIT_SCOPE: Arc<AtomicU64>;
 }
 
+fn windows_virtual_key_code(key: &str, code: &str) -> i64 {
+    match key {
+        "Backspace" => return 8,
+        "Tab" => return 9,
+        "Enter" => return 13,
+        "Shift" => return 16,
+        "Escape" => return 27,
+        " " => return 32,
+        "ArrowLeft" => return 37,
+        "ArrowUp" => return 38,
+        "ArrowRight" => return 39,
+        "ArrowDown" => return 40,
+        "Delete" => return 46,
+        _ => {}
+    }
+    if let Some(letter) = code.strip_prefix("Key")
+        && letter.len() == 1
+        && letter.is_ascii()
+        && letter.as_bytes()[0].is_ascii_uppercase()
+    {
+        return letter.as_bytes()[0] as i64;
+    }
+    if let Some(digit) = code.strip_prefix("Digit")
+        && digit.len() == 1
+        && digit.as_bytes()[0].is_ascii_digit()
+    {
+        return digit.as_bytes()[0] as i64;
+    }
+    match code {
+        "Space" => 32,
+        "Semicolon" => 186,
+        "Equal" => 187,
+        "Comma" => 188,
+        "Minus" => 189,
+        "Period" => 190,
+        "Slash" => 191,
+        "Backquote" => 192,
+        "BracketLeft" => 219,
+        "Backslash" => 220,
+        "BracketRight" => 221,
+        "Quote" => 222,
+        _ if key.len() == 1 && key.is_ascii() => key.as_bytes()[0].to_ascii_uppercase() as i64,
+        _ => 0,
+    }
+}
+
 /// A CDP method call request.
 #[derive(Debug, Serialize)]
 pub struct CdpRequest {
@@ -1243,15 +1289,7 @@ impl CdpClient {
         text: &str,
         modifiers: i64,
     ) -> Result<Value, CdpError> {
-        let virtual_key_code = match key {
-            "Backspace" => 8,
-            "Tab" => 9,
-            "Enter" => 13,
-            "Escape" => 27,
-            "Delete" => 46,
-            _ if key.len() == 1 => key.as_bytes()[0].to_ascii_uppercase() as i64,
-            _ => 0,
-        };
+        let virtual_key_code = windows_virtual_key_code(key, code);
         self.send(
             "Input.dispatchKeyEvent",
             Some(serde_json::json!({

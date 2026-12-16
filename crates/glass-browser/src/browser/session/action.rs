@@ -116,6 +116,104 @@ fn file_chooser_cleanup_error<T>(result: BrowserResult<T>, detail: String) -> Br
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TextKeystroke {
+    key: String,
+    code: String,
+    text: Option<String>,
+}
+
+fn punctuation_key_code(character: char) -> Option<&'static str> {
+    match character {
+        '!' => Some("Digit1"),
+        '@' => Some("Digit2"),
+        '#' => Some("Digit3"),
+        '$' => Some("Digit4"),
+        '%' => Some("Digit5"),
+        '^' => Some("Digit6"),
+        '&' => Some("Digit7"),
+        '*' => Some("Digit8"),
+        '(' => Some("Digit9"),
+        ')' => Some("Digit0"),
+        '-' | '_' => Some("Minus"),
+        '=' | '+' => Some("Equal"),
+        '[' | '{' => Some("BracketLeft"),
+        ']' | '}' => Some("BracketRight"),
+        '\\' | '|' => Some("Backslash"),
+        ';' | ':' => Some("Semicolon"),
+        '\'' | '"' => Some("Quote"),
+        ',' | '<' => Some("Comma"),
+        '.' | '>' => Some("Period"),
+        '/' | '?' => Some("Slash"),
+        '`' | '~' => Some("Backquote"),
+        _ => None,
+    }
+}
+
+pub(crate) fn validate_type_text(
+    text: &str,
+    mode: TextInputMode,
+) -> BrowserResult<Option<Vec<TextKeystroke>>> {
+    if text.len() > MAX_TYPE_TEXT_BYTES {
+        return Err(format!("text exceeds max {MAX_TYPE_TEXT_BYTES} bytes").into());
+    }
+    if mode == TextInputMode::Insert {
+        return Ok(None);
+    }
+    Ok(Some(keystroke_text_events(text).map_err(|_| {
+        "keystrokes mode supports Unicode scalar text, but control characters other than newline, carriage return, and tab are unsupported"
+            .to_string()
+    })?))
+}
+
+fn keystroke_text_events(text: &str) -> Result<Vec<TextKeystroke>, ()> {
+    let mut events = Vec::new();
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        let keystroke = match character {
+            '\r' => {
+                if characters.peek() == Some(&'\n') {
+                    characters.next();
+                }
+                TextKeystroke {
+                    key: "Enter".into(),
+                    code: "Enter".into(),
+                    text: None,
+                }
+            }
+            '\n' => TextKeystroke {
+                key: "Enter".into(),
+                code: "Enter".into(),
+                text: None,
+            },
+            '\t' => TextKeystroke {
+                key: "Tab".into(),
+                code: "Tab".into(),
+                text: None,
+            },
+            character if character.is_control() => return Err(()),
+            character => {
+                let code = if character.is_ascii_alphabetic() {
+                    format!("Key{}", character.to_ascii_uppercase())
+                } else if character.is_ascii_digit() {
+                    format!("Digit{character}")
+                } else if character == ' ' {
+                    "Space".into()
+                } else {
+                    punctuation_key_code(character).unwrap_or_default().into()
+                };
+                TextKeystroke {
+                    key: character.to_string(),
+                    code,
+                    text: Some(character.to_string()),
+                }
+            }
+        };
+        events.push(keystroke);
+    }
+    Ok(events)
+}
+
 impl CdpBrowserSession {
     /// Click exact frame-local viewport coordinates. This is an explicit,
     /// policy-gated escape hatch for canvas and map surfaces where no DOM
@@ -1241,7 +1339,7 @@ impl CdpBrowserSession {
         Ok(())
     }
 
-    /// Type text into the page.
+    /// Type text into the page using the fast insertion default.
     ///
     /// If `target` is provided, clicks the target element first to focus it,
     /// then inserts the text via CDP `Input.insertText`. Otherwise types at
@@ -1255,6 +1353,17 @@ impl CdpBrowserSession {
             .await
     }
 
+    /// Type text with an explicit input mode.
+    pub async fn type_text_with_mode(
+        &self,
+        text: &str,
+        target: Option<&str>,
+        mode: TextInputMode,
+    ) -> BrowserResult<ActionOutcome> {
+        self.type_text_with_mode_and_expected_revision(text, target, mode, None)
+            .await
+    }
+
     /// Type text while enforcing an optional observation revision.
     pub async fn type_text_with_expected_revision(
         &self,
@@ -1262,9 +1371,29 @@ impl CdpBrowserSession {
         target: Option<&str>,
         expected_revision: Option<u64>,
     ) -> BrowserResult<ActionOutcome> {
+        self.type_text_with_mode_and_expected_revision(
+            text,
+            target,
+            TextInputMode::Insert,
+            expected_revision,
+        )
+        .await
+    }
+
+    /// Type text with an explicit input mode while enforcing an optional
+    /// observation revision. Validation happens before any target click so
+    /// unsupported keystroke input cannot partially type after changing focus.
+    pub async fn type_text_with_mode_and_expected_revision(
+        &self,
+        text: &str,
+        target: Option<&str>,
+        mode: TextInputMode,
+        expected_revision: Option<u64>,
+    ) -> BrowserResult<ActionOutcome> {
         self.cdp
             .with_current_route(async {
                 self.require_expected_revision(expected_revision)?;
+                let keystrokes = validate_type_text(text, mode)?;
                 let previous_revision = self.page_revision.load(Ordering::Relaxed);
                 let target = match target {
                     Some(target) => {
@@ -1278,7 +1407,15 @@ impl CdpBrowserSession {
                     }
                     None => None,
                 };
-                self.cdp.insert_text(text).await?;
+                match mode {
+                    TextInputMode::Insert => {
+                        self.cdp.insert_text(text).await?;
+                    }
+                    TextInputMode::Keystrokes => {
+                        self.dispatch_text_keystrokes(keystrokes.as_deref().unwrap_or_default())
+                            .await?;
+                    }
+                }
                 let (target_id, frame_id) = self.route_identity().await?;
                 let current_revision = self.invalidate_observation().await;
                 self.mark_lifecycle_phase(LifecyclePhase::ActionVerified);
@@ -1300,6 +1437,40 @@ impl CdpBrowserSession {
                 })
             })
             .await
+    }
+
+    async fn dispatch_text_keystrokes(&self, keystrokes: &[TextKeystroke]) -> Result<(), CdpError> {
+        for keystroke in keystrokes {
+            let (down_type, down_text) = if keystroke.key == "Enter" {
+                ("keyDown", "\r")
+            } else {
+                ("rawKeyDown", "")
+            };
+            self.cdp
+                .dispatch_key_event_with_modifiers(
+                    down_type,
+                    &keystroke.key,
+                    &keystroke.code,
+                    down_text,
+                    0,
+                )
+                .await?;
+            if let Some(text) = keystroke.text.as_deref() {
+                self.cdp
+                    .dispatch_key_event_with_modifiers(
+                        "char",
+                        &keystroke.key,
+                        &keystroke.code,
+                        text,
+                        0,
+                    )
+                    .await?;
+            }
+            self.cdp
+                .dispatch_key_event_with_modifiers("keyUp", &keystroke.key, &keystroke.code, "", 0)
+                .await?;
+        }
+        Ok(())
     }
 
     async fn move_pointer(&self, destination: Point) -> BrowserResult<()> {
@@ -1692,5 +1863,47 @@ impl CdpBrowserSession {
             .as_f64()
             .ok_or("verified target y was not numeric")?;
         Ok(Point { x, y })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keystroke_validation_maps_unicode_scalars_and_special_whitespace() {
+        let events = validate_type_text("Aé🙂\r\n\t!", TextInputMode::Keystrokes)
+            .unwrap()
+            .expect("keystroke events");
+        assert_eq!(events.len(), 6);
+        assert_eq!(events[0].key, "A");
+        assert_eq!(events[0].code, "KeyA");
+        assert_eq!(events[0].text.as_deref(), Some("A"));
+        assert_eq!(events[1].key, "é");
+        assert_eq!(events[1].code, "");
+        assert_eq!(events[1].text.as_deref(), Some("é"));
+        assert_eq!(events[2].key, "🙂");
+        assert_eq!(events[2].code, "");
+        assert_eq!(events[3].key, "Enter");
+        assert_eq!(events[3].text, None);
+        assert_eq!(events[4].key, "Tab");
+        assert_eq!(events[4].text, None);
+        assert_eq!(events[5].code, "Digit1");
+    }
+
+    #[test]
+    fn keystroke_validation_rejects_control_text_without_echoing_it() {
+        let control = "hidden\x07secret";
+        let error = validate_type_text(control, TextInputMode::Keystrokes).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("control characters"), "{message}");
+        assert!(
+            !message.contains("hidden") && !message.contains("secret"),
+            "{message}"
+        );
+
+        let oversized = "x".repeat(MAX_TYPE_TEXT_BYTES + 1);
+        let error = validate_type_text(&oversized, TextInputMode::Insert).unwrap_err();
+        assert!(error.to_string().contains("exceeds max"));
     }
 }

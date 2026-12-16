@@ -1756,10 +1756,26 @@ for line in sys.stdin:
         continue
     if method == "initialize":
         result = {{"protocolVersion":"2024-11-05","capabilities":{{}},"serverInfo":{{"name":"fake","version":"1"}}}}
+    elif method == "glass/browserEndpoint":
+        result = {{"port":47123,"attached":False}}
     elif method == "tools/list":
-        result = {{"tools":[{{"name":"browser_snapshot","description":"Snapshot.","inputSchema":{{"type":"object","properties":{{}}}}}}]}}
+        result = {{"tools":[
+            {{"name":"browser_snapshot","description":"Snapshot.","inputSchema":{{"type":"object","properties":{{}}}}}},
+            {{"name":"browser_tabs","description":"Tabs.","inputSchema":{{"type":"object","properties":{{}}}}}}
+        ]}}
     elif method == "tools/call":
-        result = {{"content":[{{"type":"text","text":"{{\"url\":\"https://example.test\"}}"}}]}}
+        name = request["params"]["name"]
+        if name == "browser_tabs":
+            action = request["params"]["arguments"]["action"]
+            if action == "new":
+                payload = {{"id":"target-main-1","url":"about:blank","title":"","active":False}}
+            elif action == "list":
+                payload = []
+            else:
+                payload = {{"ok":True}}
+            result = {{"content":[{{"type":"text","text":json.dumps(payload)}}]}}
+        else:
+            result = {{"content":[{{"type":"text","text":"{{\"url\":\"https://example.test\"}}"}}]}}
     else:
         continue
     print(json.dumps({{"jsonrpc":"2.0","id":request["id"],"result":result}}), flush=True)
@@ -1784,6 +1800,14 @@ for line in sys.stdin:
             .find(|line| line.contains(&format!("--profile {profile}")))
             .unwrap_or_else(|| panic!("no browser child used {profile}: {args:?}"));
         assert!(!profile_spawn.contains("--incognito"));
+        assert!(profile_spawn.contains("--target-control-only"));
+        let attached_spawn = args
+            .lines()
+            .find(|line| line.contains("--attach"))
+            .unwrap_or_else(|| panic!("no lane browser attached to the shared owner: {args:?}"));
+        assert!(attached_spawn.contains("--target-id target-main-1"));
+        assert!(attached_spawn.contains("--isolate-target"));
+        assert!(!attached_spawn.contains("--profile"));
         let _ = std::fs::remove_dir_all(root);
     }
 

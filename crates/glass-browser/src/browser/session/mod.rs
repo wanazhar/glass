@@ -209,6 +209,7 @@ pub use workflow::{
 pub struct CdpBrowserSession {
     pub(crate) cdp: CdpClient,
     pub(crate) chrome: Option<ChromeProcess>,
+    pub(crate) endpoint_port: u16,
     pub(crate) disposable_profile: Option<DisposableProfileDir>,
     pub(crate) launched_incognito_context_id: Option<String>,
     pub(crate) profile: String,
@@ -304,6 +305,7 @@ impl PolicyInterception {
         cdp: CdpClient,
         policy: BrowserPolicy,
         initial_session: String,
+        topology: Arc<Mutex<TopologyRegistry>>,
     ) -> BrowserResult<Self> {
         let mut events = cdp.subscribe_events_with_params();
         let sessions = Arc::new(Mutex::new(HashSet::from([initial_session.clone()])));
@@ -317,6 +319,7 @@ impl PolicyInterception {
         let worker_denial = Arc::clone(&last_denial);
         let worker_documents = Arc::clone(&document_denials);
         let worker_lagged_events = Arc::clone(&lagged_events);
+        let worker_topology = Arc::clone(&topology);
         let worker = tokio::spawn(async move {
             loop {
                 let event = match events.recv().await {
@@ -336,13 +339,24 @@ impl PolicyInterception {
                 };
                 if event.method == "Target.attachedToTarget" {
                     if let Some(session_id) = event.params["sessionId"].as_str() {
-                        arm_or_resume_policy_target(
-                            &worker_cdp,
-                            session_id,
-                            &worker_sessions,
-                            &worker_denial,
-                        )
-                        .await;
+                        let info = &event.params["targetInfo"];
+                        let in_scope = if info["type"].as_str() == Some("page") {
+                            let target_id = info["targetId"].as_str().unwrap_or_default();
+                            let opener_id = info["openerId"].as_str();
+                            let mut topology = worker_topology.lock().await;
+                            scoped_target_allowed(&mut topology, target_id, opener_id)
+                        } else {
+                            true
+                        };
+                        if in_scope {
+                            arm_or_resume_policy_target(
+                                &worker_cdp,
+                                session_id,
+                                &worker_sessions,
+                                &worker_denial,
+                            )
+                            .await;
+                        }
                     }
                     continue;
                 }
@@ -607,6 +621,13 @@ impl CdpBrowserSession {
     pub fn owned_chrome_pid(&self) -> Option<u32> {
         self.chrome.as_ref().map(|chrome| chrome.pid)
     }
+
+    /// Loopback CDP port this session is using. For an owned browser launched
+    /// with port 0 this is the port Chromium bound, not the requested value.
+    pub fn endpoint_port(&self) -> u16 {
+        self.endpoint_port
+    }
+
     /// Verified browser WebSocket URL for Chrome launched by this session.
     pub fn owned_browser_ws_url(&self) -> Option<&str> {
         self.chrome.as_ref().map(|chrome| chrome.browser_ws_url())
@@ -989,9 +1010,32 @@ impl CdpBrowserSession {
             return Err(Box::new(error));
         }
         let event_setup_ms = startup_elapsed_ms(event_setup_started);
+        let scoped_target_ids = if policy.isolate_attached_target() {
+            HashSet::from([target_id.clone()])
+        } else {
+            HashSet::default()
+        };
+        let topology = Arc::new(Mutex::new(TopologyRegistry {
+            active_target_id: Some(target_id.clone()),
+            active_target_session_id: Some(session_id.clone()),
+            active_session_id: Some(session_id.clone()),
+            scoped_root_target_id: policy
+                .isolate_attached_target()
+                .then_some(target_id.clone()),
+            scoped_target_ids,
+            ..TopologyRegistry::default()
+        }));
         let policy_arm_started = Instant::now();
         let policy_interception = if policy.requires_network_interception() {
-            Some(PolicyInterception::start(cdp.clone(), policy.clone(), session_id.clone()).await?)
+            Some(
+                PolicyInterception::start(
+                    cdp.clone(),
+                    policy.clone(),
+                    session_id.clone(),
+                    Arc::clone(&topology),
+                )
+                .await?,
+            )
         } else {
             None
         };
@@ -1013,12 +1057,6 @@ impl CdpBrowserSession {
             }
         });
 
-        let topology = Arc::new(Mutex::new(TopologyRegistry {
-            active_target_id: Some(target_id.clone()),
-            active_target_session_id: Some(session_id.clone()),
-            active_session_id: Some(session_id.clone()),
-            ..TopologyRegistry::default()
-        }));
         let mut topology_events = cdp.subscribe_events_with_params();
         let topology_for_events = Arc::clone(&topology);
         let cdp_for_events = cdp.clone();
@@ -1036,25 +1074,46 @@ impl CdpBrowserSession {
                         {
                             cdp_for_events.mark_foreground_stale();
                         }
-                        if resume_attached_targets
-                            && event.method == "Target.attachedToTarget"
+                        if event.method == "Target.attachedToTarget"
                             && let Some(attached) = event.params["sessionId"].as_str()
                         {
-                            let cdp = cdp_for_events.clone();
-                            let attached = attached.to_owned();
-                            let page = event.params["targetInfo"]["type"] == "page";
-                            tokio::spawn(async move {
-                                if page {
-                                    let _ = emulate_focus(&cdp, &attached).await;
-                                }
-                                let _ = cdp
-                                    .send_to_session(
-                                        &attached,
-                                        "Runtime.runIfWaitingForDebugger",
-                                        None,
-                                    )
-                                    .await;
-                            });
+                            let info = &event.params["targetInfo"];
+                            let page = info["type"].as_str() == Some("page");
+                            let in_scope = if page {
+                                let target_id = info["targetId"].as_str().unwrap_or_default();
+                                let opener_id = info["openerId"].as_str();
+                                let mut topology = topology_for_events.lock().await;
+                                scoped_target_allowed(&mut topology, target_id, opener_id)
+                            } else {
+                                true
+                            };
+                            if !in_scope {
+                                let cdp = cdp_for_events.clone();
+                                let attached = attached.to_owned();
+                                tokio::spawn(async move {
+                                    let _ = cdp
+                                        .send_browser(
+                                            "Target.detachFromTarget",
+                                            Some(serde_json::json!({"sessionId": attached})),
+                                        )
+                                        .await;
+                                });
+                            } else if resume_attached_targets {
+                                let cdp = cdp_for_events.clone();
+                                let attached = attached.to_owned();
+                                tokio::spawn(async move {
+                                    if page {
+                                        let _ = emulate_focus(&cdp, &attached).await;
+                                    }
+                                    let _ = cdp
+                                        .send_to_session(
+                                            &attached,
+                                            "Runtime.runIfWaitingForDebugger",
+                                            None,
+                                        )
+                                        .await;
+                                });
+                            }
                         }
                         let mut topology = topology_for_events.lock().await;
                         let selected_frame = topology.active_frame_id.clone();
@@ -1087,16 +1146,21 @@ impl CdpBrowserSession {
                 }
             }
         });
-        let _ = emulate_focus(&cdp, &session_id).await;
-        cdp.send_browser(
-            "Target.setAutoAttach",
-            Some(serde_json::json!({
+        if !policy.target_control_only() {
+            let _ = emulate_focus(&cdp, &session_id).await;
+            let auto_attach = Some(serde_json::json!({
                 "autoAttach": true,
                 "waitForDebuggerOnStart": policy.requires_network_interception(),
                 "flatten": true
-            })),
-        )
-        .await?;
+            }));
+            if policy.isolate_attached_target() {
+                cdp.send_to_session(&session_id, "Target.setAutoAttach", auto_attach)
+                    .await?;
+            } else {
+                cdp.send_browser("Target.setAutoAttach", auto_attach)
+                    .await?;
+            }
+        }
         let startup_diagnostics = StartupDiagnostics {
             launch_endpoint_ms,
             page_target_wait_ms,
@@ -1110,6 +1174,7 @@ impl CdpBrowserSession {
         let mut session = Self {
             cdp,
             chrome,
+            endpoint_port,
             disposable_profile,
             launched_incognito_context_id,
             profile: options.profile.clone(),

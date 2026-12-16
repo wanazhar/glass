@@ -83,6 +83,14 @@ pub struct Cli {
     #[arg(long = "frame-id", global = true)]
     pub frame_id: Option<String>,
 
+    /// Restrict target operations to the explicitly attached target and tabs it opens.
+    #[arg(long = "isolate-target", global = true, hide = true)]
+    pub isolate_target: bool,
+
+    /// Keep only the manually attached control target; do not auto-attach to other tabs.
+    #[arg(long = "target-control-only", global = true, hide = true)]
+    pub target_control_only: bool,
+
     /// Chrome remote debugging port.
     #[arg(long, global = true, default_value_t = 9222)]
     pub port: u16,

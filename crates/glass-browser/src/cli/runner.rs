@@ -4826,7 +4826,7 @@ fn read_extraction_request(path: Option<&std::path::PathBuf>) -> BrowserResult<E
 }
 
 pub fn policy_from_cli(cli: &Cli) -> BrowserResult<BrowserPolicy> {
-    Ok(BrowserPolicy::new(
+    let mut policy = BrowserPolicy::new(
         cli.policy,
         std::env::current_dir()?,
         cli.policy_allow.iter().copied(),
@@ -4836,7 +4836,9 @@ pub fn policy_from_cli(cli: &Cli) -> BrowserResult<BrowserPolicy> {
         cli.policy_allow_host.iter().cloned(),
         cli.policy_deny_host.iter().cloned(),
     )?
-    .with_confirmation_tokens(cli.policy_confirm_once.iter().copied())?)
+    .with_confirmation_tokens(cli.policy_confirm_once.iter().copied())?;
+    policy.set_target_session_mode(cli.isolate_target, cli.target_control_only);
+    Ok(policy)
 }
 
 async fn run_prompt(

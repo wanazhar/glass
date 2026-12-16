@@ -12,7 +12,23 @@ impl CdpBrowserSession {
     /// each target is currently active. Capped at 32 targets.
     pub async fn list_targets(&self) -> BrowserResult<Vec<PageTargetInfo>> {
         let raw = self.cdp.send_browser("Target.getTargets", None).await?;
-        let active = self.topology.lock().await.active_target_id.clone();
+        let (active, scoped, scoped_seed) = {
+            let topology = self.topology.lock().await;
+            (
+                topology.active_target_id.clone(),
+                topology.scoped_root_target_id.is_some(),
+                topology.scoped_target_ids.clone(),
+            )
+        };
+        let scoped_ids = scoped.then(|| {
+            expand_scoped_target_ids(
+                &scoped_seed,
+                raw["targetInfos"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]),
+            )
+        });
         let mut targets = Vec::new();
         for info in raw["targetInfos"].as_array().into_iter().flatten() {
             if info["type"].as_str() != Some("page") {
@@ -22,6 +38,12 @@ impl CdpBrowserSession {
                 continue;
             };
             validate_topology_id(id)?;
+            if scoped_ids
+                .as_ref()
+                .is_some_and(|scoped_ids| !scoped_ids.contains(id))
+            {
+                continue;
+            }
             if targets.len() == TOPOLOGY_MAX_TARGETS {
                 return Err("page target limit exceeded".into());
             }
@@ -33,8 +55,21 @@ impl CdpBrowserSession {
                 active: active.as_deref() == Some(id),
             });
         }
-        self.topology.lock().await.targets = targets.clone();
+        let mut topology = self.topology.lock().await;
+        if let Some(scoped_ids) = scoped_ids
+            && topology.scoped_root_target_id.is_some()
+        {
+            topology.scoped_target_ids = scoped_ids;
+        }
+        topology.targets = targets.clone();
         Ok(targets)
+    }
+
+    async fn adopt_scoped_target(&self, target_id: &str) {
+        let mut topology = self.topology.lock().await;
+        if topology.scoped_root_target_id.is_some() {
+            topology.scoped_target_ids.insert(target_id.to_string());
+        }
     }
 
     /// Return recent topology change events for diagnostic purposes.
@@ -127,6 +162,7 @@ impl CdpBrowserSession {
             .as_str()
             .ok_or("Target.createTarget returned no targetId")?;
         validate_topology_id(id)?;
+        self.adopt_scoped_target(id).await;
         let targets = self.list_targets().await?;
         let target = targets
             .into_iter()
@@ -345,6 +381,12 @@ impl CdpBrowserSession {
     /// target, session, and frame state are cleared.
     pub async fn close_target(&self, target_id: &str) -> BrowserResult<()> {
         validate_topology_id(target_id)?;
+        {
+            let mut topology = self.topology.lock().await;
+            if !scoped_target_allowed(&mut topology, target_id, None) {
+                return Err("page target was not found".into());
+            }
+        }
         let result = self
             .cdp
             .send_browser(
@@ -367,6 +409,7 @@ impl CdpBrowserSession {
             self.cdp.set_active_target_route(None, None, None, None);
         }
         topology.targets.retain(|target| target.id != target_id);
+        topology.scoped_target_ids.remove(target_id);
         Ok(())
     }
 }

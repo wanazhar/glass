@@ -1283,6 +1283,7 @@ pub struct ToolRouter {
     browser_profile: Option<String>,
     browser_profile_source: Option<BrowserProfileSource>,
     browser_headed: bool,
+    browser_context: Option<String>,
     browser_restricted: bool,
     browser_hosts: Vec<String>,
     browser_secrets: Option<Arc<dyn crate::browser_secrets::BrowserSecretAccess>>,
@@ -1312,6 +1313,7 @@ impl ToolRouter {
             browser_profile: None,
             browser_profile_source: None,
             browser_headed: false,
+            browser_context: None,
             browser_restricted: false,
             browser_hosts: Vec::new(),
             browser_secrets: None,
@@ -1345,6 +1347,11 @@ impl ToolRouter {
         self
     }
 
+    pub(crate) fn with_browser_context(mut self, context: impl Into<String>) -> Self {
+        self.browser_context = Some(context.into());
+        self
+    }
+
     pub(crate) fn browser_options(&self) -> crate::browser::BrowserSessionOptions {
         let profile = self
             .browser_profile_source
@@ -1354,6 +1361,7 @@ impl ToolRouter {
         let mut options = crate::browser::BrowserSessionOptions {
             profile,
             headed: self.browser_headed,
+            context: self.browser_context.clone(),
             ..Default::default()
         };
         if options.headed
@@ -1605,6 +1613,7 @@ impl ToolRouter {
         router.browser_profile = self.browser_profile.clone();
         router.browser_profile_source = self.browser_profile_source.clone();
         router.browser_headed = self.browser_headed;
+        router.browser_context = self.browser_context.clone();
         router.browser_restricted = self.browser_restricted;
         router.browser_hosts = self.browser_hosts.clone();
         router.browser_secrets = self.browser_secrets.clone();

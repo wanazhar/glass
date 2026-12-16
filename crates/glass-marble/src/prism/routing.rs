@@ -2068,6 +2068,7 @@ Task:
         let mut options = crate::browser::BrowserSessionOptions {
             profile: Some(profile),
             headed: true,
+            context: Some(flow.id.clone()),
             ..Default::default()
         };
         if let Some(desktop) = &self.desktop {
@@ -2225,6 +2226,7 @@ Task:
             headed: display.is_some(),
             display,
             xauthority,
+            context: Some(handoff.id.clone()),
         };
         let (restricted, hosts) = snapshot.control.browser_policy();
         let navigation = browser.execute_configured_with_options(

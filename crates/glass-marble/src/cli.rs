@@ -10,8 +10,8 @@ use crate::store::StateStore;
 use crate::terminal::{HerdrTerminalSpawn, TerminalManager};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
@@ -25,6 +25,9 @@ const MAX_CLI_READ_CHARS: usize = 64 * 1024;
 const HERDR_COMMAND_TIMEOUT: Duration = Duration::from_secs(35);
 const HERDR_QUICK_TIMEOUT: Duration = Duration::from_secs(8);
 const HERDR_MONITOR_INTERVAL: Duration = Duration::from_millis(900);
+const CLI_USAGE_SCAN_INTERVAL_MS: u64 = 5_000;
+const CLI_USAGE_SCAN_CHUNK_BYTES: usize = 1024 * 1024;
+const CLI_USAGE_FINAL_GRACE: Duration = Duration::from_millis(150);
 const MAX_HERDR_CAPTURE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy)]
@@ -65,6 +68,36 @@ pub struct CliUsage {
     pub reasoning_tokens: u64,
     pub total_tokens: u64,
     pub cost_micros: u64,
+}
+
+impl CliUsage {
+    fn is_zero(&self) -> bool {
+        self.input_tokens == 0
+            && self.output_tokens == 0
+            && self.cached_input_tokens == 0
+            && self.reasoning_tokens == 0
+            && self.total_tokens == 0
+            && self.cost_micros == 0
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliUsageScanState {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session_ref: String,
+    #[serde(default)]
+    pub path: PathBuf,
+    #[serde(default)]
+    pub offset: u64,
+    #[serde(default)]
+    pub next_scan_at: u64,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub codex_response_ids: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub claude_output_tokens: BTreeMap<String, u64>,
+    #[serde(skip)]
+    pub scanning: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,6 +249,10 @@ pub struct CliRuntime {
     /// Runtime-only exact input lines used to remove terminal echo before reads.
     #[serde(skip)]
     pub submitted_echo_lines: Vec<String>,
+    /// Durable exact-session usage cursor. It stores ids, offsets and numeric
+    /// dedupe state only, never transcript text.
+    #[serde(default)]
+    pub usage_scan: CliUsageScanState,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -923,6 +960,7 @@ impl CliManager {
                 self.update_runtime(id, |runtime| {
                     runtime.resume_session_id = Some(session_ref);
                 });
+                self.refresh_cli_usage(id, true);
             }
             if let Some(herdr_terminal_id) = find_herdr_terminal_id(&started) {
                 self.update_runtime_ephemeral(id, |runtime| {
@@ -1523,6 +1561,7 @@ impl CliManager {
                 return;
             }
             if is_agent_cli(&session.cli) {
+                self.refresh_cli_usage(&id, false);
                 if runtime.agent_name.is_empty() {
                     continue;
                 }
@@ -1539,6 +1578,7 @@ impl CliManager {
                             self.update_runtime(&id, |runtime| {
                                 runtime.resume_session_id = Some(session_ref);
                             });
+                            self.refresh_cli_usage(&id, false);
                         }
                         let mut status =
                             find_agent_status(&value).unwrap_or_else(|| "unknown".into());
@@ -1740,6 +1780,156 @@ impl CliManager {
         }
     }
 
+    fn refresh_cli_usage(&self, id: &str, final_scan: bool) {
+        let now = crate::worker::now_millis();
+        let Some((cli, profile, session_ref, mut scan)) = ({
+            let inner = self.lock_inner();
+            let Some(session) = inner.sessions.get(id) else {
+                return;
+            };
+            if !matches!(session.cli.as_str(), "codex" | "claude") {
+                return;
+            }
+            let runtime = inner.runtime.get(id).cloned().unwrap_or_default();
+            let Some(session_ref) = runtime
+                .resume_session_id
+                .filter(|session_ref| !session_ref.is_empty())
+            else {
+                return;
+            };
+            if runtime.usage_scan.scanning {
+                return;
+            }
+            Some((
+                session.cli.clone(),
+                session.profile.clone(),
+                session_ref,
+                runtime.usage_scan,
+            ))
+        }) else {
+            return;
+        };
+
+        if scan.session_ref != session_ref {
+            scan = CliUsageScanState {
+                session_ref: session_ref.clone(),
+                ..CliUsageScanState::default()
+            };
+            let replacement = scan.clone();
+            self.update_runtime(id, |runtime| {
+                if runtime.resume_session_id.as_deref() == Some(session_ref.as_str()) {
+                    runtime.usage_scan = replacement;
+                }
+            });
+        }
+        if !final_scan && scan.next_scan_at > now {
+            return;
+        }
+
+        if scan.path.as_os_str().is_empty() {
+            let resolved = cli_usage_home(&cli, profile.as_deref())
+                .and_then(|home| find_exact_usage_file(&cli, &home, &session_ref));
+            if let Some(path) = resolved
+                && let Ok(metadata) = std::fs::metadata(&path)
+                && metadata.is_file()
+            {
+                scan.path = path;
+                scan.offset = metadata.len();
+            }
+            scan.next_scan_at = now.saturating_add(CLI_USAGE_SCAN_INTERVAL_MS);
+            let replacement = scan.clone();
+            self.update_runtime(id, |runtime| {
+                if runtime.resume_session_id.as_deref() == Some(session_ref.as_str()) {
+                    runtime.usage_scan = replacement;
+                }
+            });
+            return;
+        }
+
+        let scan = {
+            let mut inner = self.lock_inner();
+            let Some(runtime) = inner.runtime.get_mut(id) else {
+                return;
+            };
+            if runtime.usage_scan.scanning
+                || runtime.resume_session_id.as_deref() != Some(session_ref.as_str())
+                || runtime.usage_scan.session_ref != session_ref
+                || runtime.usage_scan.path.as_os_str().is_empty()
+            {
+                return;
+            }
+            runtime.usage_scan.scanning = true;
+            runtime.usage_scan.clone()
+        };
+
+        let outcome = scan_usage_file(&cli, &scan);
+        let mut next_scan = scan;
+        let mut delta = CliUsage::default();
+        if let Some(outcome) = outcome {
+            next_scan.offset = outcome.end_offset;
+            next_scan.codex_response_ids = outcome.codex_response_ids;
+            next_scan.claude_output_tokens = outcome.claude_output_tokens;
+            delta = outcome.delta;
+        }
+        next_scan.scanning = false;
+        next_scan.next_scan_at = now.saturating_add(CLI_USAGE_SCAN_INTERVAL_MS);
+        self.apply_usage_scan_update(id, next_scan, delta);
+    }
+
+    fn apply_usage_scan_update(&self, id: &str, scan: CliUsageScanState, delta: CliUsage) {
+        let updated_session = {
+            let mut inner = self.lock_inner();
+            let scan_valid = if let Some(runtime) = inner.runtime.get_mut(id) {
+                runtime.usage_scan.scanning = false;
+                let valid = runtime.resume_session_id.as_deref() == Some(scan.session_ref.as_str())
+                    && runtime.usage_scan.session_ref == scan.session_ref
+                    && runtime.usage_scan.path == scan.path;
+                if valid {
+                    runtime.usage_scan = scan;
+                }
+                valid
+            } else {
+                false
+            };
+            if scan_valid && !delta.is_zero() {
+                inner.sessions.get_mut(id).map(|session| {
+                    add_cli_usage(&mut session.usage, &delta);
+                    session.updated_at = crate::worker::now_millis();
+                    session.clone()
+                })
+            } else {
+                None
+            }
+        };
+        self.sync_durable();
+        if let Some(session) = updated_session {
+            self.publish_session(&session);
+        }
+    }
+
+    fn scan_cli_usage_before_finish(&self, id: &str) {
+        let supported = {
+            let inner = self.lock_inner();
+            inner.sessions.get(id).is_some_and(|session| {
+                matches!(session.cli.as_str(), "codex" | "claude")
+                    && inner
+                        .runtime
+                        .get(id)
+                        .and_then(|runtime| runtime.resume_session_id.as_ref())
+                        .is_some_and(|session_ref| !session_ref.is_empty())
+            })
+        };
+        if !supported {
+            return;
+        }
+        for attempt in 0..2 {
+            self.refresh_cli_usage(id, true);
+            if attempt == 0 {
+                std::thread::sleep(CLI_USAGE_FINAL_GRACE);
+            }
+        }
+    }
+
     fn update_session(&self, id: &str, update: impl FnOnce(&mut CliSession)) -> Option<CliSession> {
         let session = {
             let mut inner = self.lock_inner();
@@ -1820,6 +2010,7 @@ impl CliManager {
             let read_needs_baseline = runtime.read_needs_baseline;
             let read_baseline_captured = runtime.read_baseline_captured;
             let read_baseline = runtime.read_baseline.clone();
+            let usage_scan = runtime.usage_scan.clone();
             *runtime = CliRuntime {
                 agent_name,
                 resume_session_id,
@@ -1827,6 +2018,7 @@ impl CliManager {
                 read_needs_baseline,
                 read_baseline_captured,
                 read_baseline,
+                usage_scan,
                 ..CliRuntime::default()
             };
         });
@@ -1838,6 +2030,7 @@ impl CliManager {
         status: &str,
         message: &str,
     ) -> Result<CliSession, CliError> {
+        self.scan_cli_usage_before_finish(id);
         let now = crate::worker::now_millis();
         let message = clean_message(message, 180);
         let session = self.update_session(id, |session| {
@@ -1885,6 +2078,295 @@ impl CliManager {
     fn herdr_json(&self, args: &[String], timeout: Duration) -> Result<Value, CliError> {
         herdr_json(args, timeout)
     }
+}
+
+fn add_cli_usage(total: &mut CliUsage, delta: &CliUsage) {
+    total.input_tokens = total.input_tokens.saturating_add(delta.input_tokens);
+    total.output_tokens = total.output_tokens.saturating_add(delta.output_tokens);
+    total.cached_input_tokens = total
+        .cached_input_tokens
+        .saturating_add(delta.cached_input_tokens);
+    total.reasoning_tokens = total
+        .reasoning_tokens
+        .saturating_add(delta.reasoning_tokens);
+    total.cost_micros = total.cost_micros.saturating_add(delta.cost_micros);
+    total.total_tokens = total.input_tokens.saturating_add(total.output_tokens);
+}
+
+fn expand_cli_home_path(path: PathBuf) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path;
+    };
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return path;
+    };
+    if text == "~" {
+        return home;
+    }
+    if let Some(rest) = text.strip_prefix("~/") {
+        return home.join(rest);
+    }
+    path
+}
+
+fn cli_usage_home(cli: &str, profile: Option<&str>) -> Option<PathBuf> {
+    if let Some(profile) = profile.filter(|profile| !profile.is_empty()) {
+        return sw_profile_dir(cli, profile).ok();
+    }
+    let (environment_key, default_directory) = match cli {
+        "codex" => ("CODEX_HOME", ".codex"),
+        "claude" => ("CLAUDE_CONFIG_DIR", ".claude"),
+        _ => return None,
+    };
+    if let Some(path) = std::env::var_os(environment_key)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+    {
+        return Some(expand_cli_home_path(path));
+    }
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|home| home.join(default_directory))
+}
+
+fn codex_rollout_file_matches(file_name: &str, thread_id: &str) -> bool {
+    if thread_id.is_empty() || !file_name.starts_with("rollout-") || !file_name.ends_with(".jsonl")
+    {
+        return false;
+    }
+    let stem = &file_name[..file_name.len() - ".jsonl".len()];
+    stem.ends_with(&format!("-{thread_id}")) || stem.contains(&format!("-{thread_id}_"))
+}
+
+fn usage_file_matches(cli: &str, path: &Path, session_ref: &str) -> bool {
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    match cli {
+        "codex" => codex_rollout_file_matches(file_name, session_ref),
+        "claude" => file_name == format!("{session_ref}.jsonl"),
+        _ => false,
+    }
+}
+
+fn collect_exact_usage_files(
+    cli: &str,
+    directory: &Path,
+    session_ref: &str,
+    depth: usize,
+    matches: &mut Vec<PathBuf>,
+) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            collect_exact_usage_files(cli, &path, session_ref, depth - 1, matches);
+        } else if file_type.is_file() && usage_file_matches(cli, &path, session_ref) {
+            matches.push(path);
+        }
+    }
+}
+
+fn find_exact_usage_file(cli: &str, home: &Path, session_ref: &str) -> Option<PathBuf> {
+    if session_ref.is_empty() {
+        return None;
+    }
+    let root = match cli {
+        "codex" => home.join("sessions"),
+        "claude" => home.join("projects"),
+        _ => return None,
+    };
+    let mut matches = Vec::new();
+    collect_exact_usage_files(cli, &root, session_ref, 4, &mut matches);
+    (matches.len() == 1).then(|| matches.remove(0))
+}
+
+struct CliUsageFileScan {
+    end_offset: u64,
+    delta: CliUsage,
+    codex_response_ids: BTreeSet<String>,
+    claude_output_tokens: BTreeMap<String, u64>,
+}
+
+fn scan_usage_file(cli: &str, scan: &CliUsageScanState) -> Option<CliUsageFileScan> {
+    let metadata = std::fs::metadata(&scan.path).ok()?;
+    if !metadata.is_file() || metadata.len() < scan.offset {
+        return None;
+    }
+    let mut end_offset = scan.offset;
+    let mut delta = CliUsage::default();
+    let mut codex_response_ids = scan.codex_response_ids.clone();
+    let mut claude_output_tokens = scan.claude_output_tokens.clone();
+    let available = metadata.len().saturating_sub(scan.offset);
+    if available > 0 {
+        let wanted = available.min(CLI_USAGE_SCAN_CHUNK_BYTES as u64) as usize;
+        let mut file = std::fs::File::open(&scan.path).ok()?;
+        file.seek(SeekFrom::Start(scan.offset)).ok()?;
+        let mut bytes = vec![0_u8; wanted];
+        file.read_exact(&mut bytes).ok()?;
+        let complete = bytes
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map(|position| position + 1)
+            .unwrap_or(0);
+        if complete > 0 {
+            parse_usage_lines(
+                cli,
+                &bytes[..complete],
+                &mut codex_response_ids,
+                &mut claude_output_tokens,
+                &mut delta,
+            );
+            end_offset = scan.offset.saturating_add(complete as u64);
+        }
+    }
+    Some(CliUsageFileScan {
+        end_offset,
+        delta,
+        codex_response_ids,
+        claude_output_tokens,
+    })
+}
+
+fn parse_usage_lines(
+    cli: &str,
+    bytes: &[u8],
+    codex_response_ids: &mut BTreeSet<String>,
+    claude_output_tokens: &mut BTreeMap<String, u64>,
+    delta: &mut CliUsage,
+) {
+    for line in bytes.split(|byte| *byte == b'\n') {
+        if line.iter().all(|byte| byte.is_ascii_whitespace()) {
+            continue;
+        }
+        match cli {
+            "codex" => parse_codex_usage_line(line, codex_response_ids, delta),
+            "claude" => parse_claude_usage_line(line, claude_output_tokens, delta),
+            _ => {}
+        }
+    }
+}
+
+fn usage_number(object: &Value, key: &str) -> u64 {
+    json_u64(object.get(key)).unwrap_or(0)
+}
+
+fn parse_codex_usage_line(line: &[u8], response_ids: &mut BTreeSet<String>, delta: &mut CliUsage) {
+    if !line
+        .windows(b"token_usage_record".len())
+        .any(|window| window == b"token_usage_record")
+    {
+        return;
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(line) else {
+        return;
+    };
+    if value.get("type").and_then(Value::as_str) != Some("token_usage_record") {
+        return;
+    }
+    let Some(payload) = value.get("payload") else {
+        return;
+    };
+    let Some(usage) = payload.get("usage") else {
+        return;
+    };
+    let Some(response_id) = payload
+        .get("response_id")
+        .and_then(Value::as_str)
+        .filter(|response_id| !response_id.is_empty())
+    else {
+        return;
+    };
+    if !response_ids.insert(response_id.to_string()) {
+        return;
+    }
+    delta.input_tokens = delta
+        .input_tokens
+        .saturating_add(usage_number(usage, "input_tokens"));
+    delta.cached_input_tokens = delta
+        .cached_input_tokens
+        .saturating_add(usage_number(usage, "cached_input_tokens"));
+    delta.output_tokens = delta
+        .output_tokens
+        .saturating_add(usage_number(usage, "output_tokens"));
+    delta.reasoning_tokens = delta
+        .reasoning_tokens
+        .saturating_add(usage_number(usage, "reasoning_output_tokens"));
+}
+
+fn parse_claude_usage_line(
+    line: &[u8],
+    output_tokens: &mut BTreeMap<String, u64>,
+    delta: &mut CliUsage,
+) {
+    if !line
+        .windows(b"usage".len())
+        .any(|window| window == b"usage")
+    {
+        return;
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(line) else {
+        return;
+    };
+    if value
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| kind != "assistant")
+    {
+        return;
+    }
+    let Some(message) = value.get("message") else {
+        return;
+    };
+    let Some(usage) = message.get("usage") else {
+        return;
+    };
+    let key = message
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|key| !key.is_empty())
+        .or_else(|| {
+            value
+                .get("requestId")
+                .and_then(Value::as_str)
+                .filter(|key| !key.is_empty())
+        })
+        .or_else(|| {
+            value
+                .get("uuid")
+                .and_then(Value::as_str)
+                .filter(|key| !key.is_empty())
+        });
+    let Some(key) = key else {
+        return;
+    };
+    let output = usage_number(usage, "output_tokens");
+    if let Some(previous) = output_tokens.get_mut(key) {
+        if output > *previous {
+            delta.output_tokens = delta.output_tokens.saturating_add(output - *previous);
+            *previous = output;
+        }
+        return;
+    }
+    output_tokens.insert(key.to_string(), output);
+    let input = usage_number(usage, "input_tokens");
+    let cache_creation = usage_number(usage, "cache_creation_input_tokens");
+    let cache_read = usage_number(usage, "cache_read_input_tokens");
+    delta.input_tokens = delta
+        .input_tokens
+        .saturating_add(input)
+        .saturating_add(cache_creation)
+        .saturating_add(cache_read);
+    delta.cached_input_tokens = delta.cached_input_tokens.saturating_add(cache_read);
+    delta.output_tokens = delta.output_tokens.saturating_add(output);
 }
 
 fn sw_json_command(executable: &Path, args: &[String], timeout: Duration) -> Option<Value> {
@@ -3944,6 +4426,153 @@ mod tests {
         );
         assert_eq!(agent_status_mapping("working"), ("running", "none"));
         assert_eq!(agent_status_mapping("idle"), ("waitingForInput", "input"));
+    }
+
+    fn usage_test_root(label: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "glass-cli-usage-{label}-{}-{}",
+            std::process::id(),
+            crate::next_request_id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn codex_usage_scan_deduplicates_responses_and_normalizes_cached_input() {
+        let root = usage_test_root("codex");
+        let day = root.join("sessions").join("2026").join("12").join("16");
+        std::fs::create_dir_all(&day).unwrap();
+        let thread = "11111111-2222-4333-8444-555555555555";
+        let path = day.join(format!("rollout-2026-12-16T00-00-00-{thread}.jsonl"));
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(
+            find_exact_usage_file("codex", &root, thread),
+            Some(path.clone())
+        );
+        let first = r#"{"type":"token_usage_record","payload":{"response_id":"resp-1","usage":{"input_tokens":100,"cached_input_tokens":30,"cache_write_input_tokens":20,"output_tokens":10,"reasoning_output_tokens":4,"total_tokens":110}}}"#;
+        let second = r#"{"type":"token_usage_record","payload":{"response_id":"resp-2","usage":{"input_tokens":50,"cached_input_tokens":0,"cache_write_input_tokens":7,"output_tokens":5,"reasoning_output_tokens":1,"total_tokens":55}}}"#;
+        std::fs::write(&path, format!("{first}\n{first}\n{second}\n")).unwrap();
+        let scan = CliUsageScanState {
+            session_ref: thread.into(),
+            path: path.clone(),
+            ..CliUsageScanState::default()
+        };
+        let outcome = scan_usage_file("codex", &scan).expect("codex usage scan");
+        assert_eq!(outcome.end_offset, std::fs::metadata(&path).unwrap().len());
+        assert_eq!(outcome.delta.input_tokens, 150);
+        assert_eq!(outcome.delta.cached_input_tokens, 30);
+        assert_eq!(outcome.delta.output_tokens, 15);
+        assert_eq!(outcome.delta.reasoning_tokens, 5);
+        assert_eq!(outcome.delta.cost_micros, 0);
+        assert!(outcome.codex_response_ids.contains("resp-1"));
+        assert!(outcome.codex_response_ids.contains("resp-2"));
+        let mut total = CliUsage::default();
+        add_cli_usage(&mut total, &outcome.delta);
+        assert_eq!(total.total_tokens, 165);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn claude_usage_scan_deduplicates_messages_and_adds_output_deltas() {
+        let root = usage_test_root("claude");
+        let project = root.join("projects").join("-tmp-workspace");
+        std::fs::create_dir_all(&project).unwrap();
+        let session = "claude-session-1";
+        let path = project.join(format!("{session}.jsonl"));
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(
+            find_exact_usage_file("claude", &root, session),
+            Some(path.clone())
+        );
+        let first = r#"{"type":"assistant","uuid":"row-1","requestId":"req-1","message":{"id":"msg-1","role":"assistant","usage":{"input_tokens":10,"cache_creation_input_tokens":2,"cache_read_input_tokens":3,"output_tokens":4}}}"#;
+        let duplicate = r#"{"type":"assistant","uuid":"row-2","requestId":"req-1","message":{"id":"msg-1","role":"assistant","usage":{"input_tokens":10,"cache_creation_input_tokens":2,"cache_read_input_tokens":3,"output_tokens":7}}}"#;
+        let second = r#"{"type":"assistant","uuid":"row-3","requestId":"req-2","message":{"id":"msg-2","role":"assistant","usage":{"input_tokens":5,"cache_creation_input_tokens":1,"cache_read_input_tokens":0,"output_tokens":2}}}"#;
+        std::fs::write(&path, format!("{first}\n{duplicate}\n{second}\n")).unwrap();
+        let scan = CliUsageScanState {
+            session_ref: session.into(),
+            path: path.clone(),
+            ..CliUsageScanState::default()
+        };
+        let outcome = scan_usage_file("claude", &scan).expect("claude usage scan");
+        assert_eq!(outcome.delta.input_tokens, 21);
+        assert_eq!(outcome.delta.cached_input_tokens, 3);
+        assert_eq!(outcome.delta.output_tokens, 9);
+        assert_eq!(outcome.delta.reasoning_tokens, 0);
+        assert_eq!(outcome.delta.cost_micros, 0);
+        assert_eq!(outcome.claude_output_tokens.get("msg-1"), Some(&7));
+        assert_eq!(outcome.claude_output_tokens.get("msg-2"), Some(&2));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn usage_scan_holds_partial_lines_and_persisted_offsets_survive_restart() {
+        let root = usage_test_root("restart");
+        let path = root.join("rollout-2026-12-16T00-00-00-thread-1.jsonl");
+        let first = r#"{"type":"token_usage_record","payload":{"response_id":"resp-1","usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0}}}"#;
+        let second = r#"{"type":"token_usage_record","payload":{"response_id":"resp-2","usage":{"input_tokens":2,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":3,"reasoning_output_tokens":0}}}"#;
+        let split = second.len() / 2;
+        std::fs::write(&path, format!("{first}\n{}", &second[..split])).unwrap();
+        let mut scan = CliUsageScanState {
+            session_ref: "thread-1".into(),
+            path: path.clone(),
+            ..CliUsageScanState::default()
+        };
+        let outcome = scan_usage_file("codex", &scan).expect("first partial scan");
+        assert_eq!(outcome.end_offset, first.len() as u64 + 1);
+        assert_eq!(outcome.delta.input_tokens, 1);
+        scan.offset = outcome.end_offset;
+        scan.codex_response_ids = outcome.codex_response_ids;
+
+        let persisted = serde_json::to_string(&scan).expect("serialize scan state");
+        let mut restored: CliUsageScanState =
+            serde_json::from_str(&persisted).expect("deserialize scan state");
+        assert_eq!(restored.offset, first.len() as u64 + 1);
+        assert!(restored.codex_response_ids.contains("resp-1"));
+
+        std::fs::write(&path, format!("{first}\n{second}\n")).unwrap();
+        let outcome = scan_usage_file("codex", &restored).expect("resumed scan");
+        assert_eq!(outcome.delta.input_tokens, 2);
+        assert_eq!(outcome.delta.output_tokens, 3);
+        assert_eq!(outcome.end_offset, std::fs::metadata(&path).unwrap().len());
+        restored.offset = outcome.end_offset;
+        assert!(!restored.scanning);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn exact_usage_file_matching_never_uses_newest_or_compressed_files() {
+        let root = usage_test_root("exact");
+        let day = root.join("sessions").join("2026").join("12").join("16");
+        std::fs::create_dir_all(&day).unwrap();
+        let thread = "thread-exact";
+        let exact = day.join(format!("rollout-2026-12-16T00-00-00-{thread}.jsonl"));
+        let other = day.join("rollout-2026-12-16T01-00-00-other-thread.jsonl");
+        let compressed = day.join(format!("rollout-2026-12-16T02-00-00-{thread}.jsonl.zst"));
+        std::fs::write(&exact, "").unwrap();
+        std::fs::write(&other, "").unwrap();
+        std::fs::write(&compressed, "").unwrap();
+        assert_eq!(find_exact_usage_file("codex", &root, thread), Some(exact));
+        assert_eq!(
+            find_exact_usage_file("codex", &root, "other-thread"),
+            Some(other)
+        );
+        assert_eq!(find_exact_usage_file("codex", &root, "missing"), None);
+        let _ = std::fs::remove_dir_all(root);
+
+        let root = usage_test_root("exact-suffixed");
+        let day = root.join("sessions").join("2026").join("12").join("16");
+        std::fs::create_dir_all(&day).unwrap();
+        let thread = "thread-exact";
+        let suffixed = day.join(format!(
+            "rollout-2026-12-16T00-00-00-{thread}_rollout-exact.jsonl"
+        ));
+        std::fs::write(&suffixed, "").unwrap();
+        assert_eq!(
+            find_exact_usage_file("codex", &root, thread),
+            Some(suffixed)
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

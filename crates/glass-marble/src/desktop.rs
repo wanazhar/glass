@@ -76,6 +76,40 @@ pub struct DesktopArbiter {
     state: Mutex<ArbiterState>,
 }
 
+fn socket_read_timeout_is_retryable(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
+}
+
+fn read_agent_response_line<R: std::io::BufRead>(
+    reader: &mut std::io::Take<R>,
+    response: &mut String,
+    timeout_retries: usize,
+) -> std::io::Result<()> {
+    use std::io::BufRead;
+
+    let mut timeouts = 0_usize;
+    loop {
+        match reader.read_line(response) {
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "desktop agent closed the connection without a response",
+                ));
+            }
+            Ok(_) => return Ok(()),
+            Err(error)
+                if socket_read_timeout_is_retryable(&error) && timeouts < timeout_retries =>
+            {
+                timeouts += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 struct UserOperationGuard<'a> {
     arbiter: &'a DesktopArbiter,
 }
@@ -1896,7 +1930,7 @@ impl DesktopProxy {
     ) -> Result<Value, String> {
         #[cfg(target_os = "linux")]
         {
-            use std::io::{BufRead, BufReader, Read, Write};
+            use std::io::{BufReader, Read, Write};
             use std::os::unix::net::UnixStream;
             let mut stream = UnixStream::connect(&self.socket)
                 .map_err(|error| format!("Desktop agent unavailable: {error}"))?;
@@ -1904,10 +1938,11 @@ impl DesktopProxy {
                 if matches!(action, "start" | "start_selected") {
                     Duration::from_secs(75)
                 } else if action == "launch_app" && value["action"].as_str() != Some("list") {
-                    // The desktop service can spend most of half a minute
-                    // verifying a cold browser window. Do not abandon that
-                    // healthy launch at the ordinary control-call deadline.
-                    Duration::from_secs(40)
+                    // The desktop service can spend a minute verifying a cold
+                    // Chromium window. One EAGAIN retry below extends the full
+                    // readiness wait without reissuing the launch or risking a
+                    // duplicate browser process.
+                    Duration::from_secs(45)
                 } else {
                     Duration::from_secs(15)
                 }
@@ -1944,11 +1979,19 @@ impl DesktopProxy {
             }
             serde_json::to_writer(&mut stream, &request).map_err(|error| error.to_string())?;
             stream.write_all(b"\n").map_err(|error| error.to_string())?;
+            let launch_response_retries =
+                usize::from(action == "launch_app" && value["action"].as_str() != Some("list"));
             let mut response = String::new();
-            BufReader::new(stream)
-                .take(16 * 1024 * 1024)
-                .read_line(&mut response)
-                .map_err(|error| error.to_string())?;
+            let mut reader = BufReader::new(stream).take(16 * 1024 * 1024);
+            read_agent_response_line(&mut reader, &mut response, launch_response_retries).map_err(
+                |error| {
+                    if launch_response_retries > 0 && socket_read_timeout_is_retryable(&error) {
+                        "The desktop application is still starting after ninety seconds; retry the launch or check glass.desktop.status before assuming it failed".to_owned()
+                    } else {
+                        format!("Desktop agent response failed while waiting for {action}: {error}")
+                    }
+                },
+            )?;
             let response: Value =
                 serde_json::from_str(&response).map_err(|error| error.to_string())?;
             if let Some(error) = response["error"].as_str() {
@@ -3644,6 +3687,28 @@ mod tests {
         assert_eq!(text["stepCount"], 3);
         assert!(text["attachPath"].as_str().is_some());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn launch_response_read_retries_socket_timeout_without_reissuing() {
+        use std::io::{BufReader, Read, Write};
+        use std::os::unix::net::UnixStream;
+
+        let (client, mut server) = UnixStream::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let writer = std::thread::spawn(move || {
+            server.write_all(b"{\"ok\":").unwrap();
+            std::thread::sleep(Duration::from_millis(40));
+            server.write_all(b"true}\n").unwrap();
+        });
+        let mut reader = BufReader::new(client).take(1024);
+        let mut response = String::new();
+        read_agent_response_line(&mut reader, &mut response, 5).unwrap();
+        writer.join().unwrap();
+        assert_eq!(response, "{\"ok\":true}\n");
     }
 
     #[cfg(target_os = "linux")]

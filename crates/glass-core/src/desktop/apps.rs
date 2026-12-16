@@ -24,6 +24,8 @@ const MAX_APP_FILES: usize = 2048;
 const MAX_VISIBLE_APPS: usize = 256;
 const MAX_DESKTOP_FILE_BYTES: u64 = 64 * 1024;
 const LAUNCH_WINDOW_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+const APP_LAUNCH_WINDOW_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+const BROWSER_LAUNCH_WINDOW_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub(super) struct LaunchContext {
     pub(super) environment: process::Environment,
@@ -983,7 +985,7 @@ fn launch_serialized(context: &LaunchContext, entry: &AppEntry) -> Result<Value,
             &candidates,
             entry,
             Some(&browser_launch),
-            "The browser process was started but no window of the application appeared within 20 seconds; the application very likely failed to start",
+            "The browser process was started but no window of the application appeared within 60 seconds; the application very likely failed to start",
         );
     }
 
@@ -1079,11 +1081,17 @@ fn wait_for_launch_window(
     timeout_error: &str,
 ) -> Result<Value, String> {
     // gtk-launch exits after handing the entry to the session, long before
-    // the application maps a window — or dies trying. Twenty seconds covers a
-    // cold first start of a classic snap on a slow virtualized host, where
-    // llvmpipe shader compilation and the first fontconfig scan are CPU-bound;
-    // healthy launches map in about a second and never wait for the deadline.
-    let poll_deadline = std::time::Instant::now() + std::time::Duration::from_millis(20_000);
+    // the application maps a window — or dies trying. Ordinary applications
+    // keep a twenty-second bound; Chromium-family cold starts get longer
+    // because first-run fontconfig, shader, and snap payload initialization on
+    // a slow virtualized host can legitimately exceed that bound. Healthy
+    // launches map in about a second and never wait for either deadline.
+    let wait = if browser_launch.is_some() {
+        BROWSER_LAUNCH_WINDOW_WAIT
+    } else {
+        APP_LAUNCH_WINDOW_WAIT
+    };
+    let poll_deadline = std::time::Instant::now() + wait;
     let mut foreign_windows: Vec<String> = Vec::new();
     loop {
         std::thread::sleep(LAUNCH_WINDOW_POLL_INTERVAL);
@@ -1624,6 +1632,16 @@ mod tests {
             LAUNCH_WINDOW_POLL_INTERVAL,
             std::time::Duration::from_millis(50)
         );
+    }
+
+    #[test]
+    fn chromium_launch_readiness_wait_exceeds_the_ordinary_app_wait() {
+        assert_eq!(APP_LAUNCH_WINDOW_WAIT, std::time::Duration::from_secs(20));
+        assert_eq!(
+            BROWSER_LAUNCH_WINDOW_WAIT,
+            std::time::Duration::from_secs(60)
+        );
+        assert!(BROWSER_LAUNCH_WINDOW_WAIT > APP_LAUNCH_WINDOW_WAIT);
     }
     use super::*;
     use std::{

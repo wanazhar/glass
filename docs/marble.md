@@ -881,12 +881,19 @@ current roster API, while new tool lessons are written to both sides and the
 runtime tool manual reads the unified active rules. Clearing a Marble's tool
 tips retires the corresponding unified rules.
 
+Every settled task also writes a bounded `TaskOutcome`: success, failure, or
+abandonment; retry and denied-approval counts; duration; and normalized token
+totals. Outcomes are derived metadata only. They never carry prompt text,
+approval input, connector payloads, or secret material, and retrying a settled
+turn updates its original outcome's redo signal.
+
 Owner review routes are:
 
 ```text
 GET /api/learning/rules?status=active&scope=team
 POST /api/learning/rules/{id}/status {"status":"active|retired|rejected"}
 POST /api/learning/rules/{id}/undo
+GET /api/learning/outcomes?limit=50
 ```
 
 The status route returns the updated rule object directly. Undo is the explicit
@@ -1366,6 +1373,7 @@ recognition rather than falling back to a network service.
 | `/api/connectors` | GET / POST | List connectors, or add one (`kind`, `name`, transport, optional `credentialRef`) |
 | `/api/connectors/{id}/{action}` | POST | `update`, `delete`, or `test` one connector |
 | `/api/connectors/{id}/grants` | POST | Record a scope grant (`write`, `send`, or `delete`); `/grants/{grantId}/revoke` revokes |
+| `/api/learning/outcomes` | GET | List newest bounded task outcomes (`limit`, default 50) without prompt or approval payloads |
 | `/api/learning/rules` | GET | List durable learned rules (`status` and `scope` filters) with bounded redacted provenance |
 | `/api/learning/rules/{id}/status` | POST | Owner review of one rule (`status` `active`, `retired`, or `rejected`) |
 | `/api/learning/rules/{id}/undo` | POST | Retire one rule and reverse its future prompt application |

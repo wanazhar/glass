@@ -237,6 +237,12 @@ fn run_with_retry(
     let mut budget = RunBudget::new().with_token_limit(options.max_turn_tokens);
     let mut attempt: u32 = 0;
     loop {
+        if attempt > 0
+            && let (Some(product), Some(task_id)) = (&product, logical_task.as_deref())
+        {
+            let mut state = product.lock().unwrap_or_else(|e| e.into_inner());
+            state.note_task_retry(task_id);
+        }
         let mut accepted = None;
         let mut on_accepted = |conversation_id: &str, task_id: &str| {
             accepted = Some((conversation_id.to_string(), task_id.to_string()));

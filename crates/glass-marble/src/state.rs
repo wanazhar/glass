@@ -79,6 +79,10 @@ pub(crate) fn settled(status: &str) -> bool {
     matches!(status, "completed" | "cancelled" | "failed" | "interrupted")
 }
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 /// A watched process completion reported by one scoped Core runtime. These
 /// are memory-only because the watched child belongs to that live runtime; a
 /// host restart starts a new runtime rather than resuming the process watch.
@@ -473,6 +477,14 @@ pub struct TaskDetails {
     /// audit shape without turning instructions into another transcript.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controls: Vec<Value>,
+    /// Permission denials counted when they happen, so outcome signals stay
+    /// correct after the bounded control ledger has rotated older entries away.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub approvals_denied: u64,
+    /// Automatic in-turn retries counted when the runner resumes after a
+    /// transient failure. Owner-requested redos stay separate controls.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub retries: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
 }
@@ -1568,25 +1580,196 @@ impl ProductState {
     /// Replace the record for one task id.
     pub fn upsert_task(&mut self, task: TaskRecord) {
         let task_id = task.id.clone();
+        let status = task.status.clone();
+        let previous_status = self
+            .tasks
+            .iter()
+            .find(|existing| existing.id == task.id)
+            .map(|existing| existing.status.clone());
         self.tasks.retain(|existing| existing.id != task.id);
         self.tasks.push(task);
         self.sync_task_details(&task_id);
+        let outcome_missing = !self
+            .learning
+            .outcomes
+            .iter()
+            .any(|outcome| outcome.task_id == task_id);
+        if settled(&status)
+            && (previous_status.as_deref() != Some(status.as_str()) || outcome_missing)
+        {
+            self.refresh_task_outcome(&task_id);
+        }
     }
 
     /// Update one task's status; returns whether the task was known.
     pub fn set_task_status(&mut self, task_id: &str, status: &str) -> bool {
-        if let Some(task) = self.tasks.iter_mut().find(|task| task.id == task_id) {
-            task.status = status.to_string();
-            self.sync_task_details(task_id);
-            return true;
+        let Some(index) = self.tasks.iter().position(|task| task.id == task_id) else {
+            return false;
+        };
+        let previous_status = self.tasks[index].status.clone();
+        self.tasks[index].status = status.to_string();
+        self.sync_task_details(task_id);
+        let outcome_missing = !self
+            .learning
+            .outcomes
+            .iter()
+            .any(|outcome| outcome.task_id == task_id);
+        if settled(status) && (previous_status != status || outcome_missing) {
+            self.refresh_task_outcome(task_id);
         }
-        false
+        true
     }
 
-    /// Record one steer/stop operation durably without persisting its text.
+    /// Backfill outcomes for durable tasks settled before the learning store
+    /// existed. The backfill uses only retained task/usage/control metadata.
+    pub fn migrate_task_outcomes(&mut self) -> usize {
+        let missing = self
+            .tasks
+            .iter()
+            .filter(|task| {
+                settled(&task.status)
+                    && !self
+                        .learning
+                        .outcomes
+                        .iter()
+                        .any(|outcome| outcome.task_id == task.id)
+            })
+            .map(|task| task.id.clone())
+            .collect::<Vec<_>>();
+        let mut migrated = 0;
+        for task_id in missing {
+            if self.refresh_task_outcome(&task_id) {
+                migrated += 1;
+            }
+        }
+        migrated
+    }
+
+    /// Write the contract outcome for one settled task from durable data already
+    /// owned by the host. The record is derived metadata: it carries no prompt
+    /// text, approval input, or connector payload.
+    pub(crate) fn refresh_task_outcome(&mut self, task_id: &str) -> bool {
+        self.sync_task_details(task_id);
+        let now = now_millis();
+        let outcome = {
+            let Some(task) = self.tasks.iter().find(|task| task.id == task_id) else {
+                return false;
+            };
+            let result = match task.status.as_str() {
+                "completed" | "succeeded" => "success",
+                "cancelled" => "abandoned",
+                "failed" | "interrupted" => "failed",
+                _ => return false,
+            };
+            let details = self
+                .task_details
+                .iter()
+                .find(|details| details.task_id == task_id);
+            let started_at = details
+                .map(|details| details.created_at)
+                .filter(|created_at| *created_at != 0)
+                .unwrap_or(task.at);
+            let finished_at = details
+                .map(|details| details.finished_at)
+                .filter(|finished_at| *finished_at != 0)
+                .unwrap_or(now);
+            let retries = details.map(|details| details.retries).unwrap_or(0);
+            let redo_requested = details
+                .map(|details| {
+                    details
+                        .controls
+                        .iter()
+                        .any(|control| control["action"].as_str() == Some("retry"))
+                })
+                .unwrap_or(false);
+            let durable_denials = details.map(|details| details.approvals_denied).unwrap_or(0);
+            let ledger_denials = self
+                .control
+                .ledger
+                .iter()
+                .filter(|entry| entry.task_id == task_id && entry.decision == "denied")
+                .count() as u64;
+            let approvals_denied = durable_denials.max(ledger_denials);
+            let tokens = self
+                .task_usage
+                .get(task_id)
+                .map(|usage| usage.total_tokens())
+                .unwrap_or(0);
+            crate::learning::TaskOutcome {
+                task_id: task.id.clone(),
+                marble: if task.marble_id.is_empty() {
+                    "marble".into()
+                } else {
+                    task.marble_id.clone()
+                },
+                skill_id: None,
+                result: result.into(),
+                signals: crate::learning::TaskOutcomeSignals {
+                    owner_frustration: 0.0,
+                    redo_requested,
+                    approvals_denied,
+                    retries,
+                    duration_ms: finished_at.saturating_sub(started_at),
+                    tokens,
+                },
+                created_at: finished_at,
+            }
+        };
+        self.learning.record_outcome(outcome)
+    }
+
+    /// Count one automatic in-turn retry as durable task metadata.
+    pub(crate) fn note_task_retry(&mut self, task_id: &str) {
+        if task_id.is_empty() || !self.tasks.iter().any(|task| task.id == task_id) {
+            return;
+        }
+        self.sync_task_details(task_id);
+        if let Some(details) = self
+            .task_details
+            .iter_mut()
+            .find(|details| details.task_id == task_id)
+        {
+            details.retries = details.retries.saturating_add(1);
+            details.updated_at = now_millis();
+        }
+        if self
+            .tasks
+            .iter()
+            .any(|task| task.id == task_id && settled(&task.status))
+        {
+            self.refresh_task_outcome(task_id);
+        }
+    }
+
+    /// Count one permission denial against its task before the bounded ledger
+    /// can rotate the evidence away.
+    pub(crate) fn note_approval_denied(&mut self, task_id: &str) {
+        if task_id.is_empty() || !self.tasks.iter().any(|task| task.id == task_id) {
+            return;
+        }
+        self.sync_task_details(task_id);
+        if let Some(details) = self
+            .task_details
+            .iter_mut()
+            .find(|details| details.task_id == task_id)
+        {
+            details.approvals_denied = details.approvals_denied.saturating_add(1);
+            details.updated_at = now_millis();
+        }
+        if self
+            .tasks
+            .iter()
+            .any(|task| task.id == task_id && settled(&task.status))
+        {
+            self.refresh_task_outcome(task_id);
+        }
+    }
+
+    /// Record one steer/stop/retry operation durably without persisting its text.
     pub fn record_task_control(&mut self, task_id: &str, action: &str, text: &str) {
         self.sync_task_details(task_id);
         let now = now_millis();
+        let mut recorded = false;
         if let Some(details) = self
             .task_details
             .iter_mut()
@@ -1599,6 +1782,16 @@ impl ProductState {
                 "messageBytes": text.len(),
             }));
             details.updated_at = now;
+            recorded = true;
+        }
+        if recorded
+            && action == "retry"
+            && self
+                .tasks
+                .iter()
+                .any(|task| task.id == task_id && settled(&task.status))
+        {
+            self.refresh_task_outcome(task_id);
         }
     }
 
@@ -3004,6 +3197,7 @@ impl ProductState {
             } else {
                 "failed"
             };
+            self.set_task_status(task_id, outcome);
             self.routines.note_settled(task_id, outcome);
         }
         let settled_slots: Vec<_> = self
@@ -3201,6 +3395,79 @@ mod tests {
         assert_eq!(rule.scope, "marble:researcher");
         assert!(rule.text.contains("When using bash"));
         assert_eq!(rule.provenance[0].at, 9);
+    }
+
+    #[test]
+    fn settled_tasks_write_learning_outcomes_with_retry_signals() {
+        let mut state = super::ProductState::default();
+        state.upsert_task(super::TaskRecord {
+            marble_id: String::new(),
+            id: "task-outcome".into(),
+            conversation_id: "chat".into(),
+            status: "running".into(),
+            owner: "agent".into(),
+            prompt: "do the work".into(),
+            at: 1,
+            routine_id: String::new(),
+        });
+        assert!(state.learning.outcomes.is_empty());
+        let usage = super::TaskUsage {
+            input_tokens: 120,
+            output_tokens: 30,
+            ..Default::default()
+        };
+        state.task_usage.insert("task-outcome".into(), usage);
+        state.control.note(
+            "chat",
+            "task-outcome",
+            "glass.browser.click",
+            "",
+            "denied",
+            "owner denied",
+        );
+        state.note_approval_denied("task-outcome");
+        state.note_task_retry("task-outcome");
+
+        assert!(state.set_task_status("task-outcome", "completed"));
+        assert_eq!(state.learning.outcomes.len(), 1);
+        let outcome = &state.learning.outcomes[0];
+        assert_eq!(outcome.task_id, "task-outcome");
+        assert_eq!(outcome.marble, "marble");
+        assert_eq!(outcome.result, "success");
+        assert_eq!(outcome.signals.tokens, 150);
+        assert_eq!(outcome.signals.approvals_denied, 1);
+        assert_eq!(outcome.signals.retries, 1);
+        assert!(!outcome.signals.redo_requested);
+        assert!(outcome.signals.duration_ms > 0);
+
+        state.record_task_control("task-outcome", "retry", "");
+        let outcome = &state.learning.outcomes[0];
+        assert_eq!(outcome.signals.retries, 1);
+        assert!(outcome.signals.redo_requested);
+
+        state.upsert_task(super::TaskRecord {
+            marble_id: "researcher".into(),
+            id: "task-direct-failure".into(),
+            conversation_id: "chat".into(),
+            status: "failed".into(),
+            owner: "agent".into(),
+            prompt: "never ran".into(),
+            at: 1,
+            routine_id: String::new(),
+        });
+        let direct = state
+            .learning
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.task_id == "task-direct-failure")
+            .unwrap();
+        assert_eq!(direct.marble, "researcher");
+        assert_eq!(direct.result, "failed");
+
+        state.learning.outcomes.clear();
+        assert_eq!(state.migrate_task_outcomes(), 2);
+        assert_eq!(state.learning.outcomes.len(), 2);
+        assert_eq!(state.migrate_task_outcomes(), 0);
     }
 
     #[test]
@@ -4160,7 +4427,11 @@ mod tests {
         let entry = state.transcript.last().expect("a recovery note");
         assert_eq!(entry.kind, "system");
         assert!(entry.text.contains("restarted"));
+        assert_eq!(state.learning.outcomes.len(), 1);
+        assert_eq!(state.learning.outcomes[0].task_id, "t1");
+        assert_eq!(state.learning.outcomes[0].result, "failed");
         assert_eq!(state.recover_interrupted(), 0);
+        assert_eq!(state.learning.outcomes.len(), 1);
     }
 
     #[test]

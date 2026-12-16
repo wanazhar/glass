@@ -5866,9 +5866,14 @@ impl MarbleServer {
         let owner = head.query_param("owner");
         let thread = head.query_param("threadId");
         let guard = self.cached_state();
-        let hits = guard
-            .memory
-            .search(&query, &kinds, owner.as_deref(), limit, thread.as_deref());
+        let hits = guard.memory.search(
+            &query,
+            &kinds,
+            owner.as_deref(),
+            limit,
+            thread.as_deref(),
+            false,
+        );
         Response::json(200, json!({"query": query, "hits": hits}))
     }
 

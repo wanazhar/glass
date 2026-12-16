@@ -1602,7 +1602,7 @@ fn retry_everyone_route(
     task: &TaskRecord,
 ) -> crate::everyone::Route {
     let prompt = glass_redaction::redact_text(&task.prompt);
-    let names = state
+    let routed = state
         .transcript
         .iter()
         .rev()
@@ -1612,24 +1612,35 @@ fn retry_everyone_route(
                 && entry.text == prompt
                 && (task.at == 0 || entry.at <= task.at)
         })
-        .and_then(|entry| entry.routing.as_ref())
-        .map(|routing| routing.names.clone())
-        .unwrap_or_default();
+        .and_then(|entry| entry.routing.as_ref());
     let mut ids = Vec::new();
-    for name in names {
-        let id = if name.eq_ignore_ascii_case(&state.prism.default_marble().name) {
-            "marble"
+    if let Some(routing) = routed {
+        if routing.ids.is_empty() {
+            // Compatibility with rows written before the exact ids were durable:
+            // display names are unique in the roster, but a renamed Marble can
+            // only fall back to the retried target if this lookup no longer matches.
+            for name in &routing.names {
+                let id = if name.eq_ignore_ascii_case(&state.prism.default_marble().name) {
+                    "marble"
+                } else {
+                    state
+                        .prism
+                        .marbles
+                        .iter()
+                        .find(|agent| agent.name == *name || agent.id == *name)
+                        .map(|agent| agent.id.as_str())
+                        .unwrap_or_default()
+                };
+                if !id.is_empty() && !ids.iter().any(|known| known == id) {
+                    ids.push(id.to_owned());
+                }
+            }
         } else {
-            state
-                .prism
-                .marbles
-                .iter()
-                .find(|agent| agent.name == name || agent.id == name)
-                .map(|agent| agent.id.as_str())
-                .unwrap_or_default()
-        };
-        if !id.is_empty() && !ids.iter().any(|known| known == id) {
-            ids.push(id.to_owned());
+            for id in &routing.ids {
+                if !ids.iter().any(|known| known == id) {
+                    ids.push(id.clone());
+                }
+            }
         }
     }
     if !ids.iter().any(|id| id == &task.marble_id) {
@@ -5138,6 +5149,7 @@ mod tests {
             routing: Some(crate::everyone::RoutingNote {
                 mode: crate::everyone::RoutingMode::Mentioned,
                 names: vec!["Researcher".into(), "Engineer".into(), "Reviewer".into()],
+                ids: Vec::new(),
             }),
             at: 10,
             ..Default::default()

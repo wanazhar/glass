@@ -217,6 +217,8 @@ pub enum RoutingMode {
 pub struct RoutingNote {
     pub mode: RoutingMode,
     pub names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -230,6 +232,7 @@ impl Route {
         RoutingNote {
             mode: self.mode,
             names: self.ids.iter().map(|id| agent_name(state, id)).collect(),
+            ids: self.ids.clone(),
         }
     }
 }

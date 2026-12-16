@@ -768,6 +768,11 @@ private struct MarbleJumpTimeline: View {
 
     var body: some View {
         let transcript = MarbleReasoningAssociation(entries, keepVisible: jump?.entryId)
+        let surfaceConversationId = thread?.conversationId ?? entries.first?.conversationId
+        let timelineRows = MarbleChatTimelineRow.rows(
+            entries: transcript.standalone,
+            councils: store.councils(surfaceConversation: surfaceConversationId, surfaceThread: thread?.id)
+        )
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: MarbleTranscriptSpacing.progress) {
@@ -785,16 +790,21 @@ private struct MarbleJumpTimeline: View {
                         .padding(16)
                         .marbleCard()
                     }
-                    ForEach(transcript.standalone, id: \.rowID) { entry in
-                        VStack(alignment: .leading, spacing: 10) {
-                            MarbleEntryView(entry: entry, speaker: store.speakerStyle(for: entry),
-                                            reasoning: transcript.attached[entry.id], toolRows: transcript.tools[entry.id] ?? [],
-                                            timestamp: transcript.timestamps[entry.id],
-                                            allowsThreads: parentId == nil)
+                    ForEach(timelineRows) { row in
+                        switch row {
+                        case .entry(let entry):
+                            VStack(alignment: .leading, spacing: 10) {
+                                MarbleEntryView(entry: entry, speaker: store.speakerStyle(for: entry),
+                                                reasoning: transcript.attached[entry.id], toolRows: transcript.tools[entry.id] ?? [],
+                                                timestamp: transcript.timestamps[entry.id],
+                                                allowsThreads: parentId == nil)
+                            }
+                            .padding(.bottom, MarbleTranscriptSpacing.after(entry))
+                            .background(highlight == entry.id ? Color.accentColor.opacity(0.15) : .clear,
+                                        in: MarbleTheme.panel)
+                        case .council(let council):
+                            MarbleCouncilInlineCard(council: council)
                         }
-                        .padding(.bottom, MarbleTranscriptSpacing.after(entry))
-                        .background(highlight == entry.id ? Color.accentColor.opacity(0.15) : .clear,
-                                    in: MarbleTheme.panel)
                     }
                     ForEach(workingNames, id: \.self) { name in
                         MarbleThinkingBubble(name: name)
@@ -815,6 +825,7 @@ private struct MarbleJumpTimeline: View {
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
+            .marbleCouncilAutoRefresh()
             .marbleFollowsLatest(
                 hasMessages: !entries.isEmpty,
                 searchJump: jump?.requestId,

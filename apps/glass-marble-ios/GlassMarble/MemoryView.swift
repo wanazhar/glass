@@ -91,6 +91,7 @@ struct MemoryView: View {
             }
             .marbleRowBackground()
             Section {
+                NavigationLink("Learning") { MarbleLearningView(marbleId: marbleId) }
                 NavigationLink("Recently Deleted") { RecentlyDeletedView(owner: marbleId) }
             }
             .marbleRowBackground()

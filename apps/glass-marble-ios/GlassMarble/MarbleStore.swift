@@ -877,6 +877,24 @@ final class MarbleStore: ObservableObject {
         boardLoadGeneration &+= 1
         boardEventsReloadTask?.cancel()
         boardEventsReloadTask = nil
+        teamBoards = [:]
+        teamBoardLoading = []
+        teamBoardErrors = [:]
+        teamBoardLoadGenerations = [:]
+        councils = []
+        councilsLoading = false
+        councilsLoaded = false
+        councilsError = nil
+        councilLoadGeneration &+= 1
+        councilEventsReloadTask?.cancel()
+        councilEventsReloadTask = nil
+        learnedRules = []
+        learningDigest = nil
+        learningOutcomes = []
+        learningLoading = false
+        learningLoaded = false
+        learningError = nil
+        learningLoadGeneration &+= 1
         memorySearchTask?.cancel()
         memorySearchHits = []
         memorySearchLoading = false
@@ -3047,6 +3065,333 @@ final class MarbleStore: ObservableObject {
         }
     }
 
+    // MARK: - Team boards, councils, and learning
+
+    @Published private(set) var teamBoards: [String: MarbleTeamBoard] = [:]
+    @Published private(set) var teamBoardLoading: Set<String> = []
+    @Published private(set) var teamBoardErrors: [String: String] = [:]
+    private var teamBoardLoadGenerations: [String: UInt64] = [:]
+
+    func teamBoard(for taskId: String) -> MarbleTeamBoard? { teamBoards[taskId] }
+    func teamBoardError(for taskId: String) -> String? { teamBoardErrors[taskId] }
+    func teamBoardIsLoading(_ taskId: String) -> Bool { teamBoardLoading.contains(taskId) }
+
+    func loadTeamBoard(taskId: String) async {
+        guard !taskId.isEmpty else { return }
+        guard let client else {
+            teamBoardErrors[taskId] = "Connect to your host to see the team board."
+            return
+        }
+        let generation = (teamBoardLoadGenerations[taskId] ?? 0) &+ 1
+        teamBoardLoadGenerations[taskId] = generation
+        teamBoardLoading.insert(taskId)
+        defer {
+            if teamBoardLoadGenerations[taskId] == generation {
+                teamBoardLoading.remove(taskId)
+            }
+        }
+        do {
+            let board = try await client.teamBoard(taskId: taskId)
+            guard teamBoardLoadGenerations[taskId] == generation else { return }
+            teamBoards[taskId] = board
+            teamBoardErrors.removeValue(forKey: taskId)
+        } catch {
+            guard teamBoardLoadGenerations[taskId] == generation else { return }
+            teamBoardErrors[taskId] = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t load the team board. Try again."
+        }
+    }
+
+    @discardableResult
+    func createTeamBoardItem(taskId: String, ownerMarbleId: String, title: String) async -> Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let client, !taskId.isEmpty, !ownerMarbleId.isEmpty, !trimmed.isEmpty else { return false }
+        do {
+            teamBoards[taskId] = try await client.createTeamBoardItem(
+                taskId: taskId,
+                ownerMarbleId: ownerMarbleId,
+                title: trimmed
+            )
+            teamBoardErrors.removeValue(forKey: taskId)
+            return true
+        } catch {
+            teamBoardErrors[taskId] = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t add that board item. Try again."
+            return false
+        }
+    }
+
+    @discardableResult
+    func updateTeamBoardItem(
+        taskId: String,
+        itemId: String,
+        status: String? = nil,
+        handoffNote: MarbleTeamHandoffNote? = nil
+    ) async -> Bool {
+        guard let client, !taskId.isEmpty, !itemId.isEmpty else { return false }
+        do {
+            teamBoards[taskId] = try await client.updateTeamBoardItem(
+                taskId: taskId,
+                itemId: itemId,
+                status: status,
+                handoffNote: handoffNote
+            )
+            teamBoardErrors.removeValue(forKey: taskId)
+            return true
+        } catch {
+            teamBoardErrors[taskId] = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t update that board item. Try again."
+            return false
+        }
+    }
+
+    @Published private(set) var councils: [MarbleCouncil] = []
+    @Published private(set) var councilsLoading = false
+    @Published private(set) var councilsLoaded = false
+    @Published var councilsError: String?
+    private var councilLoadGeneration: UInt64 = 0
+    private var councilEventsReloadTask: Task<Void, Never>?
+
+    func loadCouncils() async {
+        guard let client else {
+            councilLoadGeneration &+= 1
+            councils = []
+            councilsLoading = false
+            councilsLoaded = false
+            councilsError = nil
+            return
+        }
+        councilLoadGeneration &+= 1
+        let generation = councilLoadGeneration
+        councilsLoading = true
+        defer {
+            if generation == councilLoadGeneration { councilsLoading = false }
+        }
+        do {
+            let fetched = try await client.councils()
+            guard generation == councilLoadGeneration else { return }
+            councils = fetched.sorted {
+                ($0.createdAt, $0.updatedAt, $0.id) < ($1.createdAt, $1.updatedAt, $1.id)
+            }
+            councilsLoaded = true
+            councilsError = nil
+        } catch MarbleClientError.notFound {
+            guard generation == councilLoadGeneration else { return }
+            councils = []
+            councilsLoaded = true
+            councilsError = nil
+        } catch {
+            guard generation == councilLoadGeneration else { return }
+            councilsLoaded = true
+            councilsError = MarbleErrorPresenter.message(for: error)
+        }
+    }
+
+    func council(id: String) -> MarbleCouncil? {
+        councils.first { $0.id == id }
+    }
+
+    private func replaceCouncil(_ council: MarbleCouncil) {
+        if let index = councils.firstIndex(where: { $0.id == council.id }) {
+            councils[index] = council
+        } else {
+            councils.append(council)
+        }
+        councils.sort {
+            ($0.createdAt, $0.updatedAt, $0.id) < ($1.createdAt, $1.updatedAt, $1.id)
+        }
+    }
+
+    func councils(surfaceConversation conversationId: String?, surfaceThread threadId: String?) -> [MarbleCouncil] {
+        councils.filter { council in
+            MarbleCouncilSurface.matches(
+                council,
+                conversationId: conversationId,
+                threadId: threadId,
+                tasks: boardTasks + state.tasks,
+                taskThreads: state.taskThreads ?? [:]
+            )
+        }
+    }
+
+    @discardableResult
+    func cancelCouncil(_ council: MarbleCouncil) async -> Bool {
+        guard let client else { return false }
+        do {
+            replaceCouncil(try await client.cancelCouncil(id: council.id))
+            councilsError = nil
+            return true
+        } catch {
+            councilsError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t cancel that council. Try again."
+            return false
+        }
+    }
+
+    @discardableResult
+    func overruleCouncil(_ council: MarbleCouncil, decision: String) async -> Bool {
+        let trimmed = decision.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let client, !trimmed.isEmpty else { return false }
+        do {
+            replaceCouncil(try await client.overruleCouncil(id: council.id, decision: trimmed))
+            councilsError = nil
+            return true
+        } catch {
+            councilsError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t record that decision. Try again."
+            return false
+        }
+    }
+
+    private func scheduleCouncilsReload() {
+        councilEventsReloadTask?.cancel()
+        councilEventsReloadTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled, let self else { return }
+            await self.loadCouncils()
+        }
+    }
+
+    @Published private(set) var learnedRules: [MarbleLearnedRule] = []
+    @Published private(set) var learningDigest: MarbleLearningDigest?
+    @Published private(set) var learningOutcomes: [MarbleTaskOutcome] = []
+    @Published private(set) var learningLoading = false
+    @Published private(set) var learningLoaded = false
+    @Published var learningError: String?
+    private var learningLoadGeneration: UInt64 = 0
+
+    func loadLearning() async {
+        guard let client else {
+            learningLoadGeneration &+= 1
+            learnedRules = []
+            learningDigest = nil
+            learningOutcomes = []
+            learningLoading = false
+            learningLoaded = false
+            learningError = "Connect to your host to see learning."
+            return
+        }
+        learningLoadGeneration &+= 1
+        let generation = learningLoadGeneration
+        learningLoading = true
+        defer {
+            if generation == learningLoadGeneration { learningLoading = false }
+        }
+        var rules: [MarbleLearnedRule]?
+        var digest: MarbleLearningDigest?
+        var outcomes: [MarbleTaskOutcome]?
+        var errors: [Error] = []
+        do { rules = try await client.learnedRules() } catch { errors.append(error) }
+        do { digest = try await client.learningDigest() } catch { errors.append(error) }
+        do { outcomes = try await client.taskOutcomes() } catch { errors.append(error) }
+        guard generation == learningLoadGeneration else { return }
+        if let rules {
+            learnedRules = Self.sortedLearnedRules(rules)
+        }
+        if let digest { learningDigest = digest }
+        if let outcomes {
+            learningOutcomes = outcomes.sorted { ($0.createdAt, $0.id) > ($1.createdAt, $1.id) }
+        }
+        learningLoaded = true
+        if rules == nil && digest == nil && outcomes == nil,
+           errors.allSatisfy({ ($0 as? MarbleClientError) == .notFound }) {
+            learnedRules = []
+            learningDigest = nil
+            learningOutcomes = []
+            learningError = nil
+        } else if let first = errors.first(where: { ($0 as? MarbleClientError) != .notFound }) {
+            learningError = MarbleErrorPresenter.message(for: first)
+                ?? "Some learning information couldn’t be loaded."
+        } else {
+            learningError = nil
+        }
+    }
+
+    private static func learnedRuleRank(_ status: String) -> Int {
+        switch status {
+        case "active": return 0
+        case "proposed": return 1
+        default: return 2
+        }
+    }
+
+    private static func sortedLearnedRules(_ rules: [MarbleLearnedRule]) -> [MarbleLearnedRule] {
+        rules.sorted { lhs, rhs in
+            let leftRank = learnedRuleRank(lhs.status)
+            let rightRank = learnedRuleRank(rhs.status)
+            if leftRank != rightRank { return leftRank < rightRank }
+            if lhs.kind != rhs.kind { return lhs.kind < rhs.kind }
+            if lhs.text != rhs.text { return lhs.text < rhs.text }
+            return lhs.id < rhs.id
+        }
+    }
+
+    private func replaceLearnedRule(_ rule: MarbleLearnedRule) {
+        if let index = learnedRules.firstIndex(where: { $0.id == rule.id }) {
+            learnedRules[index] = rule
+        } else {
+            learnedRules.append(rule)
+        }
+        learnedRules = Self.sortedLearnedRules(learnedRules)
+        if var digest = learningDigest,
+           let proposed = digest.proposedRules.firstIndex(where: { $0.id == rule.id }) {
+            if rule.status == "proposed" {
+                digest.proposedRules[proposed] = rule
+            } else {
+                digest.proposedRules.remove(at: proposed)
+            }
+            learningDigest = digest
+        }
+    }
+
+    @discardableResult
+    func setLearnedRuleStatus(id: String, status: String) async -> Bool {
+        guard let client, !id.isEmpty, !status.isEmpty else { return false }
+        do {
+            replaceLearnedRule(try await client.setLearnedRuleStatus(id: id, status: status))
+            learningError = nil
+            return true
+        } catch {
+            learningError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t update that learned rule. Try again."
+            return false
+        }
+    }
+
+    @discardableResult
+    func undoLearnedRule(id: String) async -> Bool {
+        guard let client, !id.isEmpty else { return false }
+        do {
+            replaceLearnedRule(try await client.undoLearnedRule(id: id))
+            learningError = nil
+            return true
+        } catch {
+            learningError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t undo that learned rule. Try again."
+            return false
+        }
+    }
+
+    @discardableResult
+    func runLearningDream() async -> String? {
+        guard let client else {
+            learningError = "Connect to your host before running consolidation."
+            return nil
+        }
+        do {
+            let taskId = try await client.runLearningDream()
+            learningError = nil
+            if let taskId, !taskId.isEmpty {
+                scheduleTaskBoardReload()
+            }
+            return taskId
+        } catch {
+            learningError = MarbleErrorPresenter.message(for: error)
+                ?? "Couldn’t start learning consolidation. Try again."
+            return nil
+        }
+    }
+
     func commands() async -> [MarbleCommand] {
         guard let client else { return [] }
         return (try? await client.commands()) ?? []
@@ -4619,6 +4964,21 @@ final class MarbleStore: ObservableObject {
         }
         if ["task.created", "task.updated", "task.settled", "worker.updated"].contains(event.kind) {
             scheduleTaskBoardReload()
+            if teamBoards.keys.contains(event.taskId) {
+                Task { await loadTeamBoard(taskId: event.taskId) }
+            }
+        }
+        if event.kind.hasPrefix("team_board") || event.kind.hasPrefix("teamBoard") {
+            let loadedBoards = Array(teamBoards.keys)
+            for taskId in loadedBoards {
+                Task { await loadTeamBoard(taskId: taskId) }
+            }
+        }
+        if event.kind.hasPrefix("council") {
+            scheduleCouncilsReload()
+        }
+        if event.kind.hasPrefix("learning") {
+            Task { await loadLearning() }
         }
         if event.kind.hasPrefix("human_action") || event.kind.hasPrefix("humanAction") {
             scheduleEventRefresh()

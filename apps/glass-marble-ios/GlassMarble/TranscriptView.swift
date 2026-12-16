@@ -88,20 +88,29 @@ struct TranscriptView: View {
                         )
                     }
                     let transcript = MarbleReasoningAssociation(followUps.entries)
-                    ForEach(transcript.standalone, id: \.rowID) { entry in
-                        let collaborationItem = collaborationItems.first { $0.anchorEntryID == entry.id }
-                        MarbleEntryView(entry: entry, reasoning: transcript.attached[entry.id],
-                                        reasoningDuration: store.reasoningDuration(for: entry.taskId)
-                                            ?? transcript.durations[entry.id],
-                                        toolRows: transcript.tools[entry.id] ?? [], timestamp: transcript.timestamps[entry.id],
-                                        queued: followUps.queuedRowIDs.contains(entry.rowID),
-                                        collaborationStatus: collaborationItem == nil ? collaborationStatus : nil,
-                                        collaborationItem: collaborationItem,
-                                        onCollaborationStatus: {
-                                            selectedCollaborationID = collaborationItem?.id
-                                            showsCollaboration = true
-                                        })
-                            .padding(.bottom, MarbleTranscriptSpacing.after(entry))
+                    let timelineRows = MarbleChatTimelineRow.rows(
+                        entries: transcript.standalone,
+                        councils: store.councils(surfaceConversation: conversationId, surfaceThread: threadId)
+                    )
+                    ForEach(timelineRows) { row in
+                        switch row {
+                        case .entry(let entry):
+                            let collaborationItem = collaborationItems.first { $0.anchorEntryID == entry.id }
+                            MarbleEntryView(entry: entry, reasoning: transcript.attached[entry.id],
+                                            reasoningDuration: store.reasoningDuration(for: entry.taskId)
+                                                ?? transcript.durations[entry.id],
+                                            toolRows: transcript.tools[entry.id] ?? [], timestamp: transcript.timestamps[entry.id],
+                                            queued: followUps.queuedRowIDs.contains(entry.rowID),
+                                            collaborationStatus: collaborationItem == nil ? collaborationStatus : nil,
+                                            collaborationItem: collaborationItem,
+                                            onCollaborationStatus: {
+                                                selectedCollaborationID = collaborationItem?.id
+                                                showsCollaboration = true
+                                            })
+                                .padding(.bottom, MarbleTranscriptSpacing.after(entry))
+                        case .council(let council):
+                            MarbleCouncilInlineCard(council: council)
+                        }
                     }
                     let workingAgent = store.activeAgentName(
                         conversationId: conversationId,
@@ -167,6 +176,7 @@ struct TranscriptView: View {
                 .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
+        .marbleCouncilAutoRefresh()
         .sheet(isPresented: $showsCollaboration) {
             MarbleCollaborationSheet(entries: allEntries, liveTools: liveTools,
                                      tasks: store.state.tasks, selectedItemID: selectedCollaborationID,

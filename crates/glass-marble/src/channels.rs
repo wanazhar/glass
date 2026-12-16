@@ -1,9 +1,10 @@
 //! Durable owner-approved communication channels.
 //!
 //! Channel metadata and drafts live in product state. Provider credentials do
-//! not: Gmail sends reuse the managed OAuth connector, whose tokens stay in the
-//! encrypted vault. A draft is therefore safe to synchronize, while the network
-//! send remains impossible until the owner approves that exact durable draft.
+//! not: Gmail sends reuse the managed OAuth connector, and Slack resolves its
+//! bot token/signing secret from vault-backed connector material inside the
+//! host. A draft is therefore safe to synchronize, while the network send
+//! remains impossible until the owner approves that exact durable draft.
 
 use crate::connectors::Connector;
 use crate::state::ProductState;
@@ -21,9 +22,9 @@ pub const MAX_CHANNELS: usize = 100;
 pub const MAX_DRAFTS_PER_CHANNEL: usize = 100;
 pub const MAX_PENDING_DRAFTS_PER_MARBLE: usize = 50;
 
-/// Inbound routing metadata for one channel. Email inbound is disabled in
-/// this slice; the provider-authenticated event endpoint arrives with the
-/// inbound channel implementation rather than existing as a dead route.
+/// Inbound routing metadata for one channel. `resolvedChannelId` is cached
+/// provider metadata for a `#name` filter, and `processedEvents` is a bounded
+/// durable idempotency ledger; neither carries secrets or event content.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelInbound {
@@ -33,6 +34,10 @@ pub struct ChannelInbound {
     pub address_or_channel: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_channel_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub processed_events: Vec<String>,
 }
 
 /// Outbound defaults for one channel. The connected account determines the
@@ -75,7 +80,15 @@ pub struct Channel {
 
 impl Channel {
     pub fn document(&self) -> Value {
-        serde_json::to_value(self).unwrap_or(Value::Null)
+        let mut document = serde_json::to_value(self).unwrap_or(Value::Null);
+        // Provider idempotency and resolution cache are host implementation
+        // details. They persist in product state but are not channel contract
+        // metadata for clients.
+        if let Some(inbound) = document.get_mut("inbound").and_then(Value::as_object_mut) {
+            inbound.remove("resolvedChannelId");
+            inbound.remove("processedEvents");
+        }
+        document
     }
 }
 
@@ -251,6 +264,40 @@ pub fn validate_email_connector(
     Ok(())
 }
 
+pub fn validate_channel_connector(
+    state: &ProductState,
+    marble_id: &str,
+    connector_id: &str,
+    channel_kind: &str,
+) -> Result<(), String> {
+    match channel_kind {
+        CHANNEL_KIND_EMAIL => validate_email_connector(state, marble_id, connector_id),
+        crate::slack::CHANNEL_KIND_SLACK => {
+            crate::slack::validate_slack_connector(state, marble_id, connector_id)
+        }
+        _ => Err("unsupported channel kind".into()),
+    }
+}
+
+pub fn validate_target_for_channel(channel_kind: &str, target: &str) -> Result<String, String> {
+    match channel_kind {
+        CHANNEL_KIND_EMAIL => validate_email_target(target),
+        crate::slack::CHANNEL_KIND_SLACK => crate::slack::validate_slack_target(target),
+        _ => Err("unsupported channel kind".into()),
+    }
+}
+
+pub fn validate_optional_target_for_channel(
+    channel_kind: &str,
+    target: &str,
+) -> Result<String, String> {
+    if target.trim().is_empty() {
+        Ok(String::new())
+    } else {
+        validate_target_for_channel(channel_kind, target)
+    }
+}
+
 /// Send the exact durable draft through its Gmail connector. The caller must
 /// already have marked the draft approved; this function performs no approval
 /// or policy decision of its own.
@@ -289,6 +336,23 @@ pub fn send_email_draft(
     match result {
         Some(_) => Ok(()),
         None => Err("the connector is not host-managed Gmail".into()),
+    }
+}
+
+/// Send the exact durable draft through the provider selected by its channel.
+/// The caller must already have applied the owner approval policy.
+pub fn send_channel_draft(
+    store: &StateStore,
+    state: &ProductState,
+    channel: &Channel,
+    draft: &ChannelDraft,
+) -> Result<(), String> {
+    match channel.kind.as_str() {
+        CHANNEL_KIND_EMAIL => send_email_draft(store, state, channel, draft),
+        crate::slack::CHANNEL_KIND_SLACK => {
+            crate::slack::send_slack_draft(store, state, channel, draft)
+        }
+        _ => Err("unsupported channel kind".into()),
     }
 }
 
@@ -345,9 +409,19 @@ fn content_hash(draft: &ChannelDraft) -> String {
     ])
 }
 
-/// Routing payload for the durable inline confirmation. The target is routing
-/// metadata the owner must inspect; secret-shaped material has already been
-/// scrubbed from it, and the hash binds the row to the exact draft content.
+/// Safe connectivity check for the provider backing one channel.
+pub fn test_channel(store: &StateStore, state: &ProductState, channel: &Channel) -> Value {
+    match channel.kind.as_str() {
+        CHANNEL_KIND_EMAIL => test_email_channel(store, state, channel),
+        crate::slack::CHANNEL_KIND_SLACK => crate::slack::test_slack_channel(store, state, channel),
+        _ => {
+            json!({"ok":false,"inbound":false,"outbound":false,"error":"unsupported channel kind"})
+        }
+    }
+}
+
+/// Routing payload for the durable inline confirmation. The exact target is
+/// owner-review metadata, and the hash binds the row to the exact draft bytes.
 pub fn confirmation_payload(draft: &ChannelDraft) -> Value {
     json!({
         "draftId": draft.id,
@@ -359,13 +433,21 @@ pub fn confirmation_payload(draft: &ChannelDraft) -> Value {
 }
 
 pub fn confirmation_copy(draft: &ChannelDraft, channel: &Channel) -> (String, String) {
+    let preview: String = draft.body.chars().take(500).collect();
+    if channel.kind == crate::slack::CHANNEL_KIND_SLACK {
+        let title = format!("Confirm Slack message to {}", draft.target);
+        let body = format!(
+            "{} wants to send this Slack message through {}.\nTarget: {}\n\n{}",
+            draft.marble_id, channel.name, draft.target, preview
+        );
+        return (title, body);
+    }
     let title = format!("Confirm email to {}", draft.target);
     let subject = draft
         .subject
         .as_deref()
         .filter(|subject| !subject.trim().is_empty())
         .unwrap_or("(no subject)");
-    let preview: String = draft.body.chars().take(500).collect();
     let body = format!(
         "{} wants to send this email through {}.\nTo: {}\nSubject: {}\n\n{}",
         draft.marble_id, channel.name, draft.target, subject, preview
@@ -453,8 +535,11 @@ pub fn build_draft(
     let target_source = target_input
         .filter(|target| !target.trim().is_empty())
         .unwrap_or(&channel.outbound.default_target);
-    let target = validate_email_target(target_source)?;
+    let target = validate_target_for_channel(&channel.kind, target_source)?;
     let subject = validate_email_subject(subject_input)?;
+    if channel.kind == crate::slack::CHANNEL_KIND_SLACK && subject.is_some() {
+        return Err("Slack drafts do not use an email subject".into());
+    }
     let body = validate_draft_body(body_input)?;
     let (channel_count, pending_marble) = draft_counts(state, channel);
     if channel_count >= MAX_DRAFTS_PER_CHANNEL || pending_marble >= MAX_PENDING_DRAFTS_PER_MARBLE {
@@ -521,4 +606,46 @@ pub fn prune_channel_drafts(state: &mut ProductState) {
 
 pub fn now() -> u64 {
     now_millis()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slack_confirmation_copy_uses_slack_message_language() {
+        let now = now_millis();
+        let channel = Channel {
+            id: "channel-slack".into(),
+            marble_id: "marble".into(),
+            kind: crate::slack::CHANNEL_KIND_SLACK.into(),
+            name: "Owner Slack".into(),
+            enabled: true,
+            connector_id: None,
+            inbound: ChannelInbound::default(),
+            outbound: ChannelOutbound::default(),
+            created_at: now,
+            updated_at: now,
+            last_error: String::new(),
+        };
+        let draft = ChannelDraft {
+            id: "draft-slack".into(),
+            channel_id: channel.id.clone(),
+            marble_id: "marble".into(),
+            target: "C123".into(),
+            subject: None,
+            body: "exact body".into(),
+            status: "draft".into(),
+            created_by: "agent".into(),
+            created_at: now,
+            updated_at: now,
+            sent_at: 0,
+            error: String::new(),
+        };
+        let (title, body) = confirmation_copy(&draft, &channel);
+        assert_eq!(title, "Confirm Slack message to C123");
+        assert!(body.contains("Slack message"));
+        assert!(body.contains("exact body"));
+        assert!(!body.contains("Subject:"));
+    }
 }

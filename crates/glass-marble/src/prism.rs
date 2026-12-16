@@ -2668,19 +2668,36 @@ impl PrismPool {
                 conversation.filter(|id| !crate::everyone::is_session(id)),
             )?;
             if let Some(id) = conversation.filter(|id| !crate::everyone::is_session(id)) {
-                let owner = state.conversation_agent(id).ok_or_else(|| {
-                    refuse(
-                        404,
-                        "unknown_conversation",
-                        "This agent chat no longer exists",
-                    )
-                })?;
-                if targets.len() != 1 || targets[0].id != owner.id {
-                    return Err(refuse(
-                        409,
-                        "conversation_agent_mismatch",
-                        "That chat belongs to another agent",
-                    ));
+                match state.conversation_agent(id) {
+                    Some(owner) => {
+                        if targets.len() != 1 || targets[0].id != owner.id {
+                            return Err(refuse(
+                                409,
+                                "conversation_agent_mismatch",
+                                "That chat belongs to another agent",
+                            ));
+                        }
+                    }
+                    None => {
+                        // A fresh deterministic channel conversation has no
+                        // durable owner yet. One explicitly requested marble may
+                        // claim it here; an ambiguous or unrequested dispatch
+                        // must not invent ownership for an unknown chat id.
+                        let explicit_single = id.starts_with("channel-")
+                            && requested.is_some_and(|ids| {
+                                ids.len() == 1
+                                    && ids
+                                        .first()
+                                        .is_some_and(|marble_id| marble_id == &targets[0].id)
+                            });
+                        if targets.len() != 1 || !explicit_single {
+                            return Err(refuse(
+                                404,
+                                "unknown_conversation",
+                                "This agent chat no longer exists",
+                            ));
+                        }
+                    }
                 }
                 targets[0].conversation_id = id.to_owned();
             }

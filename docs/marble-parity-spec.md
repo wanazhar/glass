@@ -747,6 +747,17 @@ Routes:
 - `POST /api/channels/{id}/test` → safe connectivity result
 - `POST /api/channel-events/{id}` accepts authenticated inbound channel events and admits them to the owning marble.
 
+For Slack this endpoint implements the Events API rather than a shared-secret
+webhook: `X-Slack-Signature` is HMAC-SHA256 over the exact raw signed bytes,
+stale timestamps are rejected, signed `url_verification` challenges are answered,
+bot/subtype messages are ignored, retries are deduplicated, and model execution
+happens after acknowledgement in the worker lane. Slack bot tokens and signing
+secrets remain vault-only connector credential material; outbound sends use the
+bot token and resolve `#channel` names through bounded `conversations.list`
+pagination. `sendAsUser` is rejected for Slack because bot-token sends post as
+the app/bot identity. Channel events enter deterministic per-channel
+conversations wrapped as external untrusted content, never as owner instructions.
+
 ### Draft object
 
 ```json

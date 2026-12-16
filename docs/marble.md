@@ -877,22 +877,30 @@ not double-post it, but a new run of the same prompt is a new completion.
 
 ## Channels
 
-A channel is durable outbound routing metadata owned by one Marble. The email
-channel implementation uses the existing host-managed Gmail OAuth connector; it
-does not add a second sender or store provider tokens in the channel object.
-`POST /api/channels/{id}/test` checks that connector access without sending a
-message.
+A channel is durable routing metadata owned by one Marble. The email
+implementation uses the existing host-managed Gmail OAuth connector; it does
+not add a second sender or store provider tokens in the channel object. Slack
+channels bind to a Slack connector whose bot token and optional signing secret
+stay in the vault. The host accepts either JSON credential bytes containing the
+two named values or a plain bot-token credential, with a separate vault-backed
+`SLACK_SIGNING_SECRET` reference for inbound verification. Product state keeps
+only credential references. `POST /api/channels/{id}/test` checks connector
+access without sending a message.
 
 Nothing is sent by `glass.channel.draft` or `glass.channel.send`. Both tools
 create durable drafts; `glass.channel.send` also creates a `sendConfirmation`
 inline human action for the exact draft. Unattended posture does not approve
 that action. The owner reviews the target, subject, and body and approves or
 discards the draft through the channel routes or the inline card. Approval is
-the authorization for that exact content: the host then sends through Gmail,
-marks the draft `sent` or `failed`, and resolves the row `approved`; owner
-discard resolves it `denied`. Editing a draft returns it to `draft` and
-invalidates a stale pending confirmation, so changed content needs a fresh
-owner decision. Sent history cannot be discarded as if it had never happened.
+the authorization for that exact content: the host then sends through Gmail or
+Slack `chat.postMessage`, marks the draft `sent` or `failed`, and resolves the
+row `approved`; owner discard resolves it `denied`. Editing a draft returns it
+to `draft` and invalidates a stale pending confirmation, so changed content
+needs a fresh owner decision. Sent history cannot be discarded as if it had
+never happened. Slack targets may be conversation ids or `#names`; names are
+resolved through bounded `conversations.list` pagination, and only the bot
+token authorizes outbound Web API calls. Slack posts use the app/bot identity,
+so `sendAsUser` is rejected rather than pretending the bot token is the owner.
 
 Channel bodies and recipients remain exact so the owner can review and the host
 can send what was approved. Product-state drafts are the message contract, not
@@ -903,9 +911,18 @@ row. An agent-authored draft can be approved only while a pending confirmation
 hash matches the exact durable content; owner-authored drafts may approve
 directly because the owner already authored or edited those bytes.
 
-Inbound email provider webhooks are intentionally rejected in this slice rather
-than exposed as a dead switch; the Slack/provider inbound endpoint arrives with
-the Slack channel slice.
+`POST /api/channel-events/{id}` is the Slack Events API endpoint. It is outside
+cookie auth because Slack posts carry no Marble session, so the handler itself
+verifies `X-Slack-Signature` as HMAC-SHA256 over Slack's exact signed bytes,
+rejects stale timestamps, answers signed `url_verification` challenges, and
+fails closed when no signing secret is configured. Message events are acknowledged
+without executing the model on the connection, deduplicated by durable event id,
+filtered to the configured conversation when present, and bot/subtype messages
+are ignored. Admitted events use a deterministic per-channel conversation rather
+than the Marble's primary chat. Their engine input is wrapped as external
+untrusted Slack content, explicitly not an owner instruction and unable to
+authorize actions by itself. Inbound email provider webhooks remain disabled
+rather than exposed as a dead switch.
 
 ## Reaching you
 

@@ -49,9 +49,9 @@ use crate::browser::session::{
     KnowledgeObservationReport, KnowledgeProfileScope, KnowledgeStore, Locator, PopupClickError,
     PreflightAction, ReconciliationOptions, SemanticIntentExecutionRequest, SemanticIntentRequest,
     SemanticObservationLevel, SessionOptions, SessionSnapshotStore, StructuredExtractionRequest,
-    TargetError, VerificationPredicate, VisualCaptureOptions, VisualClip, VisualFormat,
-    WaitCondition, WaitTimeout, default_knowledge_store_path, default_session_snapshot_path,
-    recover_run,
+    TargetError, TextInputMode, VerificationPredicate, VisualCaptureOptions, VisualClip,
+    VisualFormat, WaitCondition, WaitTimeout, default_knowledge_store_path,
+    default_session_snapshot_path, recover_run,
 };
 use crate::capabilities::GlassCapabilityManifest;
 use crate::cli::args::Cli;
@@ -254,6 +254,7 @@ enum ToolInvocation<'a> {
     Type {
         text: &'a str,
         target: Option<&'a str>,
+        mode: TextInputMode,
         expected_revision: Option<u64>,
     },
     Key {
@@ -3351,10 +3352,11 @@ async fn call_tool(
         ToolInvocation::Type {
             text,
             target,
+            mode,
             expected_revision,
         } => action_result(
             session
-                .type_text_with_expected_revision(text, target, expected_revision)
+                .type_text_with_mode_and_expected_revision(text, target, mode, expected_revision)
                 .await?,
         ),
         ToolInvocation::Key {
@@ -4210,6 +4212,7 @@ fn parse_tool_invocation(params: &Value) -> BrowserResult<ToolInvocation<'_>> {
         "type" => Ok(ToolInvocation::Type {
             text: required_string(arguments, "text")?,
             target: optional_string(arguments, "target")?,
+            mode: optional_text_input_mode(arguments)?,
             expected_revision: optional_u64_value(arguments, "expectedRevision")?,
         }),
         "key" => Ok(ToolInvocation::Key {
@@ -5362,11 +5365,13 @@ fn call_native_tool_on_session<'a>(
         ToolInvocation::Type {
             text,
             target,
+            mode,
             expected_revision,
         } => Box::pin(native_mcp_type(
             session,
             text,
             target,
+            mode,
             expected_revision,
             response_mode,
         )),
@@ -5952,9 +5957,13 @@ async fn native_mcp_type(
     session: &BrowserRuntimeSession,
     text: &str,
     target: Option<&str>,
+    mode: TextInputMode,
     expected_revision: Option<u64>,
     response_mode: ResponseMode,
 ) -> BrowserResult<Value> {
+    if mode != TextInputMode::Insert {
+        return Err("keystrokes input mode requires the Chromium CDP runtime".into());
+    }
     let target = target.unwrap_or("focused");
     native_action_result(
         session,
@@ -6617,8 +6626,12 @@ async fn call_native_tool_on_session_impl(
         ToolInvocation::Type {
             text,
             target,
+            mode,
             expected_revision,
         } => {
+            if mode != TextInputMode::Insert {
+                return Err("keystrokes input mode requires the Chromium CDP runtime".into());
+            }
             let target = target.unwrap_or("focused");
             native_action_result(
                 session,
@@ -7438,10 +7451,10 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "type",
-            description: "Insert text into the focused element, optionally clicking a target.",
+            description: "Insert text into the focused element, optionally clicking a target. Use mode=keystrokes for inputs that require real key events; keystrokes require the Chromium runtime, are slower, accept Unicode scalar text with limited non-ASCII key-code fidelity, and reject control characters other than newline, carriage return, or tab.",
             input_schema: json!({
                 "type": "object",
-                "properties": {"text": {"type": "string"}, "target": {"type": "string"}, "expectedRevision":{"type":"integer","minimum":0}, "includeTrace": {"type":"boolean","default":false}},
+                "properties": {"text": {"type": "string", "maxLength": 8192, "description": "At most 8192 UTF-8 bytes."}, "target": {"type": "string"}, "mode": {"type":"string", "enum":["insert","keystrokes"], "default":"insert"}, "expectedRevision":{"type":"integer","minimum":0}, "includeTrace": {"type":"boolean","default":false}},
                 "required": ["text"]
             }),
         },
@@ -7960,7 +7973,7 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "batch",
-            description: "Execute an ordered batch of typed operations (max 32 steps). Policy is pre-flighted before any step runs.",
+            description: "Execute an ordered batch of typed operations (max 32 steps). Policy is pre-flighted before any step runs. Type steps accept the same insert/keystrokes mode as the type tool.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -8328,6 +8341,15 @@ fn optional_bool(arguments: &Value, name: &str) -> BrowserResult<bool> {
         None => Ok(false),
         Some(Value::Bool(value)) => Ok(*value),
         Some(_) => Err(format!("{name} must be a boolean").into()),
+    }
+}
+
+fn optional_text_input_mode(arguments: &Value) -> BrowserResult<TextInputMode> {
+    match optional_string(arguments, "mode")? {
+        None => Ok(TextInputMode::Insert),
+        Some("insert") => Ok(TextInputMode::Insert),
+        Some("keystrokes") => Ok(TextInputMode::Keystrokes),
+        Some(_) => Err("mode must be insert or keystrokes".into()),
     }
 }
 
@@ -12394,6 +12416,39 @@ document.body.textContent = window.dialogTrace.join("|");
         ));
         let missing = json!({"name": "preflightNavigation", "arguments": {}});
         assert!(parse_tool_invocation(&missing).is_err());
+    }
+
+    #[test]
+    fn parses_type_input_mode() {
+        let default_params = json!({
+            "name": "type",
+            "arguments": {"text": "ordinary"}
+        });
+        assert!(matches!(
+            parse_tool_invocation(&default_params).unwrap(),
+            ToolInvocation::Type {
+                mode: TextInputMode::Insert,
+                ..
+            }
+        ));
+
+        let keystroke_params = json!({
+            "name": "type",
+            "arguments": {"text": "masked", "mode": "keystrokes"}
+        });
+        assert!(matches!(
+            parse_tool_invocation(&keystroke_params).unwrap(),
+            ToolInvocation::Type {
+                mode: TextInputMode::Keystrokes,
+                ..
+            }
+        ));
+
+        let invalid = json!({
+            "name": "type",
+            "arguments": {"text": "masked", "mode": "unicode"}
+        });
+        assert!(parse_tool_invocation(&invalid).is_err());
     }
 
     #[test]

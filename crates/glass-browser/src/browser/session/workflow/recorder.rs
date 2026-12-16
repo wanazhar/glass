@@ -149,6 +149,7 @@ impl WorkflowRecorder {
             action: BatchStep::Type {
                 text: format!("${{inputs.{input_name}}}"),
                 target: Some(locator),
+                mode: TextInputMode::Insert,
             },
             intent: None,
             target: Some(target),

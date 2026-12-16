@@ -40,6 +40,26 @@ pub use glass_browser_core::contracts::{BrowserResult, DownloadOutcome, PendingD
 /// Maximum number of steps in a single batch operation.
 pub const MAX_BATCH_STEPS: usize = 32;
 
+/// Maximum UTF-8 bytes accepted for one browser text-input operation.
+pub const MAX_TYPE_TEXT_BYTES: usize = 8192;
+
+/// How browser text input reaches the focused control.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextInputMode {
+    /// CDP `Input.insertText` (the fast default).
+    #[default]
+    Insert,
+    /// Real per-key `Input.dispatchKeyEvent` sequences for controls that need key events.
+    Keystrokes,
+}
+
+impl TextInputMode {
+    fn is_insert(&self) -> bool {
+        matches!(self, Self::Insert)
+    }
+}
+
 /// Maximum audit entries retained per session.
 pub const MAX_AUDIT_ENTRIES: usize = 512;
 
@@ -83,6 +103,8 @@ pub enum BatchStep {
         text: String,
         #[serde(default)]
         target: Option<String>,
+        #[serde(default, skip_serializing_if = "TextInputMode::is_insert")]
+        mode: TextInputMode,
     },
     #[serde(rename = "check")]
     Check { target: String },

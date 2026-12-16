@@ -70,13 +70,13 @@ pub(crate) fn agent_tools() -> Vec<Value> {
         ),
         tool(
             "browser_type",
-            "Type text into one input or editor. Give `target` to focus it first; omit it to type into the focused element. For several fields at once use browser_fill_form; to press Enter, Tab or arrows use browser_press_key. Example: {\"target\":\"name=Search\",\"text\":\"kuala\"}.",
-            json!({"type":"object","properties":{"target":target_schema(),"text":{"type":"string","maxLength":8192}},"required":["text"],"additionalProperties":false}),
+            "Type text into one input or editor. Give `target` to focus it first; omit it to type into the focused element. Default insertion is fast; set mode to `keystrokes` only for masked, React-controlled or OTP inputs that ignore insertion. Keystrokes require the Chromium runtime, send real per-key events, are slower, accept Unicode scalar text with limited non-ASCII key-code fidelity, and reject control characters other than newline, carriage return, or tab. Example: {\"target\":\"name=Search\",\"text\":\"kuala\"}.",
+            json!({"type":"object","properties":{"target":target_schema(),"text":{"type":"string","maxLength":8192,"description":"At most 8192 UTF-8 bytes."},"mode":{"type":"string","enum":["insert","keystrokes"],"default":"insert"}},"required":["text"],"additionalProperties":false}),
         ),
         tool(
             "browser_fill_form",
             "Fill several text fields in one call (up to 16), resolving every field before changing any. Use for sign-up, checkout and settings forms; then use browser_select_option, browser_check and browser_click for dropdowns, checkboxes and the submit button. Example: {\"fields\":[{\"target\":\"name=Full name\",\"value\":\"Aisyah Karim\"},{\"target\":\"name=Work email\",\"value\":\"a@example.com\"}]}.",
-            json!({"type":"object","properties":{"fields":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"target":target_schema(),"value":{"type":"string","maxLength":8192}},"required":["target","value"],"additionalProperties":false}}},"required":["fields"],"additionalProperties":false}),
+            json!({"type":"object","properties":{"fields":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"target":target_schema(),"value":{"type":"string","maxLength":8192,"description":"At most 8192 UTF-8 bytes."}},"required":["target","value"],"additionalProperties":false}}},"required":["fields"],"additionalProperties":false}),
         ),
         tool(
             "browser_select_option",
@@ -403,6 +403,9 @@ pub(crate) fn translate(name: &str, arguments: &Value) -> Result<(&'static str, 
             let mut out = json!({"text": need(a, "text", name)?});
             if let Some(target) = string(a, "target") {
                 out["target"] = json!(target);
+            }
+            if let Some(mode) = string(a, "mode") {
+                out["mode"] = json!(mode);
             }
             ("type", out)
         }
@@ -1644,6 +1647,17 @@ mod tests {
             (
                 "wait",
                 json!({"condition":"text=Net revenue","timeoutMs":15000})
+            )
+        );
+        assert_eq!(
+            translate(
+                "browser_type",
+                &json!({"target":"css=#otp","text":"123456","mode":"keystrokes"})
+            )
+            .unwrap(),
+            (
+                "type",
+                json!({"target":"css=#otp","text":"123456","mode":"keystrokes"})
             )
         );
         assert_eq!(

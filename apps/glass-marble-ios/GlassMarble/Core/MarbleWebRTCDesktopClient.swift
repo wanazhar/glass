@@ -16,6 +16,11 @@ enum MarbleWebRTCTransportPhase: Equatable {
 /// routes in MarbleClient, never inside SDP, DTLS, media, or data-channel data.
 @MainActor
 final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
+    /// The host keeps one active WebRTC desktop viewer. Sharing the client lets
+    /// a compact Activity view and a full-screen desktop view render the same
+    /// peer connection instead of racing to replace one another.
+    static let shared = MarbleWebRTCDesktopClient()
+
     @Published private(set) var phase: MarbleWebRTCTransportPhase = .idle
     @Published private(set) var videoTrack: RTCVideoTrack?
     @Published private(set) var videoSize = CGSize(width: 1280, height: 800)
@@ -51,8 +56,26 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
     private var hasEverConnected = false
     private var failedInitialAttempts = 0
     private var reconnectAttempt = 0
+    private var consumers: [UUID: MarbleWebRTCCapability] = [:]
 
-    func start(api: MarbleClient, capability: MarbleWebRTCCapability) {
+    func acquire(api: MarbleClient, capability: MarbleWebRTCCapability, consumer: UUID) {
+        consumers[consumer] = capability
+        if !shouldRun {
+            start(api: api, capability: capability)
+        } else {
+            self.api = api
+            self.capability = capability
+        }
+    }
+
+    func release(consumer: UUID) {
+        consumers.removeValue(forKey: consumer)
+        if consumers.isEmpty {
+            stop()
+        }
+    }
+
+    private func start(api: MarbleClient, capability: MarbleWebRTCCapability) {
         guard !shouldRun else { return }
         self.api = api
         self.capability = capability

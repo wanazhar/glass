@@ -500,10 +500,10 @@ extension MarbleClient {
         return reply.live
     }
 
-    func pinActivity(terminalId: String) async throws -> MarbleActivityLive {
+    func pinActivity(kind: String, terminalId: String? = nil) async throws -> MarbleActivityLive {
         struct Body: Encodable {
             var kind: String
-            var terminalId: String
+            var terminalId: String?
         }
         struct Reply: Decodable {
             var ok: Bool?
@@ -511,10 +511,10 @@ extension MarbleClient {
         }
         let reply: Reply = try await postJSON(
             "/api/activity/live/pin",
-            body: Body(kind: "terminal", terminalId: terminalId)
+            body: Body(kind: kind, terminalId: terminalId)
         )
         if let activity = reply.live { return activity }
-        return MarbleActivityLive(pinned: MarbleActivityPin(kind: "terminal", terminalId: terminalId))
+        return MarbleActivityLive(pinned: MarbleActivityPin(kind: kind, terminalId: terminalId))
     }
 
     func unpinActivity() async throws -> MarbleActivityLive {
@@ -651,8 +651,12 @@ extension MarbleClient {
 
     func terminalWebSocket(terminalId: String? = nil, cliSessionId: String? = nil) throws -> URLSessionWebSocketTask {
         var query: [URLQueryItem] = []
-        if let terminalId, !terminalId.isEmpty { query.append(URLQueryItem(name: "terminalId", value: terminalId)) }
-        if let cliSessionId, !cliSessionId.isEmpty { query.append(URLQueryItem(name: "cliSessionId", value: cliSessionId)) }
+        if let terminalId, !terminalId.isEmpty {
+            query.append(URLQueryItem(name: "terminalId", value: terminalId))
+        } else if let cliSessionId, !cliSessionId.isEmpty {
+            query.append(URLQueryItem(name: "cliSessionId", value: cliSessionId))
+        }
+        guard !query.isEmpty else { throw MarbleClientError.invalidURL }
         var request = try makeRequest(path: "/api/terminal/ws", query: query, method: "GET")
         guard let url = request.url, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             throw MarbleClientError.invalidURL
@@ -660,11 +664,10 @@ extension MarbleClient {
         switch components.scheme?.lowercased() {
         case "https": components.scheme = "wss"
         case "http": components.scheme = "ws"
-        default: break
+        default: throw MarbleClientError.invalidURL
         }
         guard let socketURL = components.url else { throw MarbleClientError.invalidURL }
         request.url = socketURL
-        request.setValue("marble.terminal.v1", forHTTPHeaderField: "Sec-WebSocket-Protocol")
         return session.webSocketTask(with: request)
     }
 }

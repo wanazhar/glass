@@ -1722,16 +1722,134 @@ Task:
             });
             display.insert("desktopSessionId".into(), json!(session));
         }
-        self.open_connector_browser(marble, &connector.id, &flow.authorization_url);
-        ToolOutcome::ok(response.to_string())
+        self.open_connector_browser(marble, &flow);
+        let deadline = flow.expires_at;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let now = now_millis();
+            let (status, error, connector) = {
+                let state = self.lock_state();
+                let stored = state.oauth_flows.iter().find(|stored| stored.id == flow.id);
+                let connector = stored.and_then(|stored| {
+                    state
+                        .connectors
+                        .iter()
+                        .find(|connector| connector.id == stored.connector_id)
+                        .cloned()
+                });
+                (
+                    stored
+                        .map(|stored| stored.status.clone())
+                        .unwrap_or_else(|| "cancelled".into()),
+                    stored
+                        .map(|stored| stored.error.clone())
+                        .unwrap_or_default(),
+                    connector,
+                )
+            };
+            if status == "pending" {
+                if now <= deadline {
+                    continue;
+                }
+                self.expire_connector_oauth_flows();
+                continue;
+            }
+            match status.as_str() {
+                "completed" => {
+                    if let Some(object) = response.as_object_mut() {
+                        object.insert("status".into(), json!("completed"));
+                        if let Some(connector) = connector {
+                            object.insert("connector".into(), json!(connector));
+                        }
+                    }
+                    return ToolOutcome::ok(response.to_string());
+                }
+                "cancelled" => {
+                    return ToolOutcome::error("the person cancelled connector sign-in");
+                }
+                "expired" => return ToolOutcome::error("connector sign-in expired"),
+                "failed" => {
+                    let detail = error.trim();
+                    if detail.is_empty() {
+                        return ToolOutcome::error("connector sign-in failed");
+                    }
+                    return ToolOutcome::error(format!(
+                        "connector sign-in failed: {}",
+                        detail.chars().take(300).collect::<String>()
+                    ));
+                }
+                _ => return ToolOutcome::error("connector sign-in did not complete"),
+            }
+        }
+    }
+
+    /// Expire due connector OAuth flows from an agent lane. The server has the
+    /// same minute-level maintenance sweep, but a lane waiting on the owner
+    /// must observe expiry promptly rather than up to a minute later.
+    fn expire_connector_oauth_flows(&self) {
+        let now = now_millis();
+        let Some((expired, connectors, snapshot)) = ({
+            let mut state = self.lock_state();
+            let expired = crate::accounts::expire_oauth_flow_records(&mut state, now);
+            if expired.is_empty() {
+                None
+            } else {
+                let connectors = expired
+                    .iter()
+                    .filter_map(|(flow_id, _, connector_id)| {
+                        state
+                            .connectors
+                            .iter()
+                            .find(|connector| connector.id == *connector_id)
+                            .cloned()
+                            .map(|connector| (flow_id.clone(), connector))
+                    })
+                    .collect::<Vec<_>>();
+                Some((expired, connectors, state.clone()))
+            }
+        }) else {
+            return;
+        };
+        if let Some(store) = self.store.as_deref() {
+            for (_, flow_state, _) in &expired {
+                crate::oauth::clear_pending_secret(store, flow_state);
+            }
+        }
+        self.persist(&snapshot);
+        for (flow_id, connector) in &connectors {
+            self.events.publish(
+                "",
+                "",
+                "connector.oauth.resolved",
+                json!({"connector":connector,"oauthId":flow_id}),
+            );
+        }
+    }
+
+    /// Close an OAuth handoff when the host cannot even dispatch its browser
+    /// launch. Without this the owner would see a pending card until expiry
+    /// for a failure the host already knows about.
+    fn fail_connector_oauth_launch(&self, flow_id: &str) {
+        crate::browser_handoff::resolve_browser_launch_failure(
+            &self.state,
+            self.store.as_deref(),
+            &self.events,
+            Some(flow_id),
+            None,
+        );
     }
 
     /// Open connector authorization in the same persistent headed profile the
     /// Marble uses for governed browsing. The authorization URL itself is not
     /// written to diagnostics or connector errors: it carries the OAuth CSRF
     /// state, and a browser launch failure only needs a safe generic cause.
-    fn open_connector_browser(&self, marble: &PrismMarble, connector_id: &str, url: &str) {
+    fn open_connector_browser(
+        &self,
+        marble: &PrismMarble,
+        flow: &crate::accounts::OAuthFlowRecord,
+    ) {
         let Some(browser) = self.browser.clone() else {
+            self.fail_connector_oauth_launch(&flow.id);
             return;
         };
         let (profile, changed_snapshot) = {
@@ -1761,6 +1879,7 @@ Task:
             (profile, changed)
         };
         let Some(profile) = profile else {
+            self.fail_connector_oauth_launch(&flow.id);
             return;
         };
         if let Some(snapshot) = changed_snapshot {
@@ -1793,13 +1912,14 @@ Task:
             .join("host-browser")
             .join(&marble.id);
         if std::fs::create_dir_all(&workspace).is_err() {
+            self.fail_connector_oauth_launch(&flow.id);
             return;
         }
         let state = std::sync::Arc::clone(&self.state);
         let store = self.store.clone();
         let events = self.events.clone();
-        let connector_id = connector_id.to_owned();
-        let url = url.to_owned();
+        let flow_id = flow.id.clone();
+        let url = flow.authorization_url.clone();
         std::thread::spawn(move || {
             let result = browser.call_with_options(
                 &workspace,
@@ -1815,27 +1935,12 @@ Task:
             if !failed {
                 return;
             }
-            let snapshot = {
-                let mut guard = state.lock().unwrap_or_else(|error| error.into_inner());
-                if let Some(connector) = guard
-                    .connectors
-                    .iter_mut()
-                    .find(|connector| connector.id == connector_id)
-                {
-                    connector.auth.message =
-                        "The host browser could not open the sign-in page.".into();
-                    connector.last_error = connector.auth.message.clone();
-                    connector.updated_at = now_millis();
-                }
-                guard.bump();
-                guard.clone()
-            };
-            crate::store::persist_optional(store.as_deref(), &snapshot);
-            events.publish(
-                "",
-                "",
-                "browser.launch_failed",
-                json!({"message":"the host browser could not open the requested page"}),
+            crate::browser_handoff::resolve_browser_launch_failure(
+                &state,
+                store.as_deref(),
+                &events,
+                Some(&flow_id),
+                None,
             );
         });
     }

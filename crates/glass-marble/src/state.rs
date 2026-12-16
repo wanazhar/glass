@@ -955,7 +955,7 @@ impl ProductState {
         let surface = self.action_surface(conversation_id, task_id);
         let now = now_millis();
         let entry = TranscriptEntry {
-            id: format!("action-{}", crate::next_request_id()),
+            id: format!("human-{}", crate::next_request_id()),
             conversation_id: surface.conversation_id.clone(),
             kind: kind.to_string(),
             text: body.to_string(),

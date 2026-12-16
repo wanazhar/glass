@@ -96,8 +96,21 @@ impl MarbleServer {
     /// The URL is never written to diagnostics or product state here; OAuth
     /// state and sign-in destinations are routing secrets while the person is
     /// using the page, even when they are not bearer tokens themselves.
-    fn open_host_browser(&self, marble_id: &str, url: &str, oauth_connector: Option<&str>) {
+    fn open_host_browser(
+        &self,
+        marble_id: &str,
+        url: &str,
+        oauth_flow: Option<&OAuthFlowRecord>,
+        sign_in_handoff_id: Option<&str>,
+    ) {
         let Some(browser) = self.browser.clone() else {
+            crate::browser_handoff::resolve_browser_launch_failure(
+                &self.state,
+                self.store.as_deref(),
+                &self.events,
+                oauth_flow.map(|flow| flow.id.as_str()),
+                sign_in_handoff_id,
+            );
             return;
         };
         let (profile, profiles_changed) = {
@@ -146,12 +159,20 @@ impl MarbleServer {
             .unwrap_or_else(|| std::env::temp_dir().join("glass-marble-browser"))
             .join("host-browser");
         if std::fs::create_dir_all(&workspace).is_err() {
+            crate::browser_handoff::resolve_browser_launch_failure(
+                &self.state,
+                self.store.as_deref(),
+                &self.events,
+                oauth_flow.map(|flow| flow.id.as_str()),
+                sign_in_handoff_id,
+            );
             return;
         }
         let state = std::sync::Arc::clone(&self.state);
         let store = self.store.clone();
         let events = self.events.clone();
-        let connector_id = oauth_connector.map(str::to_owned);
+        let oauth_flow_id = oauth_flow.map(|flow| flow.id.clone());
+        let handoff_id = sign_in_handoff_id.map(str::to_owned);
         let url = url.to_owned();
         std::thread::spawn(move || {
             let result = browser.call_with_options(
@@ -168,28 +189,12 @@ impl MarbleServer {
             if !failed {
                 return;
             }
-            let snapshot = {
-                let mut guard = state.lock().unwrap_or_else(|error| error.into_inner());
-                if let Some(connector_id) = &connector_id
-                    && let Some(connector) = guard
-                        .connectors
-                        .iter_mut()
-                        .find(|connector| connector.id == *connector_id)
-                {
-                    connector.auth.message =
-                        "The host browser could not open the sign-in page.".into();
-                    connector.last_error = connector.auth.message.clone();
-                    connector.updated_at = crate::worker::now_millis();
-                }
-                guard.bump();
-                guard.clone()
-            };
-            crate::store::persist_optional(store.as_deref(), &snapshot);
-            events.publish(
-                "",
-                "",
-                "browser.launch_failed",
-                json!({"message":"the host browser could not open the requested page"}),
+            crate::browser_handoff::resolve_browser_launch_failure(
+                &state,
+                store.as_deref(),
+                &events,
+                oauth_flow_id.as_deref(),
+                handoff_id.as_deref(),
             );
         });
     }
@@ -433,7 +438,7 @@ impl MarbleServer {
             "signInHandoff.created",
             json!({"handoff":handoff}),
         );
-        self.open_host_browser(&handoff.marble_id, &handoff.origin, None);
+        self.open_host_browser(&handoff.marble_id, &handoff.origin, None, Some(&handoff.id));
         Response::json(202, json!({"ok":true,"handoff":handoff}))
     }
 
@@ -458,7 +463,12 @@ impl MarbleServer {
             handoff.status = status.into();
             handoff.resolved_at = crate::worker::now_millis();
             let handoff = handoff.clone();
-            guard.resolve_human_actions("signInHandoff", "signInHandoffId", id, status);
+            let action_status = if status == "completed" {
+                "approved"
+            } else {
+                "cancelled"
+            };
+            guard.resolve_human_actions("signInHandoff", "signInHandoffId", id, action_status);
             guard.bump();
             handoff
         };
@@ -570,7 +580,8 @@ impl MarbleServer {
         self.open_host_browser(
             &connector.marble_id,
             &flow.authorization_url,
-            Some(&connector.id),
+            Some(&flow),
+            None,
         );
         Response::json(202, response)
     }
@@ -720,7 +731,13 @@ impl MarbleServer {
                 }
                 connector.updated_at = now;
             }
-            guard.resolve_human_actions("connectorOAuth", "oauthId", &flow.id, status);
+            let action_status = match status {
+                "completed" => "approved",
+                "cancelled" => "cancelled",
+                "expired" => "expired",
+                _ => "denied",
+            };
+            guard.resolve_human_actions("connectorOAuth", "oauthId", &flow.id, action_status);
             guard.bump();
             guard
                 .connectors
@@ -756,44 +773,10 @@ impl MarbleServer {
         let now = crate::worker::now_millis();
         let (expired, connectors) = {
             let mut guard = self.lock_state();
-            let expired = guard
-                .oauth_flows
-                .iter()
-                .filter(|flow| flow.status == "pending" && flow.expires_at <= now)
-                .map(|flow| {
-                    (
-                        flow.id.clone(),
-                        flow.state.clone(),
-                        flow.connector_id.clone(),
-                    )
-                })
-                .collect::<Vec<_>>();
+            let expired = crate::accounts::expire_oauth_flow_records(&mut guard, now);
             if expired.is_empty() {
                 return false;
             }
-            for flow in guard
-                .oauth_flows
-                .iter_mut()
-                .filter(|flow| expired.iter().any(|(id, _, _)| id == &flow.id))
-            {
-                flow.status = "expired".into();
-                flow.resolved_at = now;
-                flow.error = "sign-in expired".into();
-            }
-            for (flow_id, _, connector_id) in &expired {
-                if let Some(connector) = guard
-                    .connectors
-                    .iter_mut()
-                    .find(|connector| connector.id == *connector_id)
-                    .filter(|connector| connector.auth.status == "pending")
-                {
-                    connector.auth.status = "required".into();
-                    connector.auth.message = "Sign-in expired. Start it again.".into();
-                    connector.updated_at = now;
-                }
-                guard.resolve_human_actions("connectorOAuth", "oauthId", flow_id, "expired");
-            }
-            guard.bump();
             let connectors = expired
                 .iter()
                 .filter_map(|(flow_id, _, connector_id)| {

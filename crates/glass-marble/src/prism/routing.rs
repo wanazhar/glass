@@ -4171,7 +4171,7 @@ mod tests {
             &json!({
                 "channel":"Owner mail",
                 "subject":"Exact subject",
-                "body":"Exact body with owner@example.com"
+                "body":"\npassword: abc123\nExact body with owner@example.com\n"
             }),
         );
         assert!(!outcome.is_error, "channel.send failed: {outcome:?}");
@@ -4188,7 +4188,10 @@ mod tests {
         assert_eq!(draft.created_by, "agent");
         assert_eq!(draft.target, "owner@example.com");
         assert_eq!(draft.subject.as_deref(), Some("Exact subject"));
-        assert_eq!(draft.body, "Exact body with owner@example.com");
+        assert_eq!(
+            draft.body,
+            "\npassword: abc123\nExact body with owner@example.com\n"
+        );
         let rows: Vec<_> = state
             .transcript
             .iter()

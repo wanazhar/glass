@@ -3205,8 +3205,15 @@ impl MarbleServer {
                             json!({"error":"invalid_channel_inbound_address"}),
                         );
                     };
-                    channel.inbound.address_or_channel =
-                        crate::channels::validate_optional_address(address).unwrap_or_default();
+                    match crate::channels::validate_optional_address(address) {
+                        Ok(address) => channel.inbound.address_or_channel = address,
+                        Err(message) => {
+                            return Response::json(
+                                400,
+                                json!({"error":"invalid_channel_inbound_address","message":message}),
+                            );
+                        }
+                    }
                 }
             }
             if let Some(outbound) = object.get("outbound") {
@@ -3628,6 +3635,19 @@ impl MarbleServer {
                     json!({"error":"channel_disabled","draft":crate::channels::draft_document(&existing)}),
                 );
             }
+            if existing.status != "approved"
+                && existing.created_by == "agent"
+                && !crate::channels::has_pending_exact_confirmation(&guard, &existing)
+            {
+                return Response::json(
+                    409,
+                    json!({
+                        "error":"confirmation_required",
+                        "message":"this agent draft needs a pending confirmation for its exact current content; ask glass.channel.send for a fresh confirmation",
+                        "draft":crate::channels::draft_document(&existing),
+                    }),
+                );
+            }
             if !sends.insert(id.to_string()) {
                 return Response::json(
                     409,
@@ -3646,7 +3666,7 @@ impl MarbleServer {
                 draft.error.clear();
                 draft.updated_at = now_millis();
                 guard.channel_drafts[index] = draft.clone();
-                crate::channels::resolve_pending_confirmations(&mut guard, id, "approved");
+                crate::channels::resolve_pending_confirmations_for_approval(&mut guard, &draft);
                 guard.bump();
                 draft
             };
@@ -13037,6 +13057,168 @@ mod tests {
                 .iter()
                 .all(|draft| draft.status != "draft")
         );
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn agent_channel_draft_approval_requires_the_exact_live_confirmation() {
+        let unique = format!(
+            "glass-marble-channel-agent-test-{}-{}",
+            std::process::id(),
+            now_millis()
+        );
+        let data_dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let server = test_server_with_store_and_policy(&data_dir, Some("owner-token"));
+        let create_head = RequestHead::new("POST", "/api/channels")
+            .with_header("authorization", "Bearer owner-token");
+        let (status, body) = server
+            .handle_request(
+                &create_head,
+                &json!({
+                    "marbleId":"marble",
+                    "kind":"email",
+                    "name":"Owner mail",
+                    "outbound":{"defaultTarget":"owner@example.com"}
+                })
+                .to_string(),
+            )
+            .into_parts();
+        assert_eq!(status, 202, "{body}");
+        let created: Value = serde_json::from_str(&body).unwrap();
+        let channel_id = created["channel"]["id"].as_str().unwrap().to_string();
+
+        let draft = {
+            let state = server.lock_state();
+            let channel = state
+                .channels
+                .iter()
+                .find(|channel| channel.id == channel_id)
+                .unwrap()
+                .clone();
+            crate::channels::build_draft(
+                &state,
+                &channel,
+                "agent",
+                None,
+                Some("Agent subject"),
+                "Original exact body\n",
+            )
+            .unwrap()
+        };
+        let draft_id = draft.id.clone();
+        let original_draft = draft.clone();
+        {
+            let mut state = server.lock_state();
+            state.channel_drafts.push(draft);
+            state.bump();
+        }
+
+        let approve_head =
+            RequestHead::new("POST", &format!("/api/channels/drafts/{draft_id}/approve"))
+                .with_header("authorization", "Bearer owner-token");
+        let (status, body) = server.handle_request(&approve_head, "").into_parts();
+        assert_eq!(status, 409, "{body}");
+        assert!(body.contains("confirmation_required"), "{body}");
+
+        let push_confirmation = |server: &MarbleServer, draft_id: &str| {
+            let mut state = server.lock_state();
+            let draft = state
+                .channel_drafts
+                .iter()
+                .find(|draft| draft.id == draft_id)
+                .unwrap()
+                .clone();
+            state.push_human_action(
+                "sendConfirmation",
+                "Confirm email",
+                "Review the exact draft.",
+                "chat-1",
+                "task-agent",
+                crate::channels::confirmation_payload(&draft),
+            );
+            state.bump();
+        };
+        push_confirmation(&server, &draft_id);
+
+        let edit_head = RequestHead::new("POST", &format!("/api/channels/drafts/{draft_id}/edit"))
+            .with_header("authorization", "Bearer owner-token");
+        let (status, body) = server
+            .handle_request(
+                &edit_head,
+                &json!({"body":"Edited exact body\nwith a final newline\n"}).to_string(),
+            )
+            .into_parts();
+        assert_eq!(status, 200, "{body}");
+        let edited: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            edited["draft"]["body"],
+            "Edited exact body\nwith a final newline\n"
+        );
+        assert!(
+            server
+                .lock_state()
+                .transcript
+                .iter()
+                .any(|entry| entry.kind == "sendConfirmation"
+                    && entry.payload["draftId"].as_str() == Some(draft_id.as_str())
+                    && entry.status.as_deref() == Some("cancelled"))
+        );
+
+        {
+            let mut state = server.lock_state();
+            state.push_human_action(
+                "sendConfirmation",
+                "Confirm email",
+                "Review the exact draft.",
+                "chat-1",
+                "task-stale",
+                crate::channels::confirmation_payload(&original_draft),
+            );
+            state.bump();
+        }
+        let (status, body) = server.handle_request(&approve_head, "").into_parts();
+        assert_eq!(status, 409, "{body}");
+        assert!(body.contains("confirmation_required"), "{body}");
+
+        push_confirmation(&server, &draft_id);
+        let (status, body) = server.handle_request(&approve_head, "").into_parts();
+        assert_eq!(status, 200, "{body}");
+        let approved: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(approved["draft"]["status"], "failed");
+        assert_eq!(
+            approved["draft"]["body"],
+            "Edited exact body\nwith a final newline\n"
+        );
+        let state = server.lock_state();
+        assert!(
+            state
+                .transcript
+                .iter()
+                .any(|entry| entry.kind == "sendConfirmation"
+                    && entry.payload["draftId"].as_str() == Some(draft_id.as_str())
+                    && entry.status.as_deref() == Some("approved")),
+            "the exact live confirmation must become the approved audit row"
+        );
+        assert!(
+            state
+                .transcript
+                .iter()
+                .any(|entry| entry.kind == "sendConfirmation"
+                    && entry.task_id == "task-stale"
+                    && entry.status.as_deref() == Some("cancelled")),
+            "a mismatched stale row must not be rewritten into approval"
+        );
+        assert!(
+            state
+                .transcript
+                .iter()
+                .all(|entry| entry.kind != "sendConfirmation"
+                    || entry.payload["draftId"].as_str() != Some(draft_id.as_str())
+                    || entry.status.as_deref() != Some("pending")),
+            "approval must not leave a stale actionable row behind"
+        );
+        drop(state);
         let _ = std::fs::remove_dir_all(&data_dir);
     }
 

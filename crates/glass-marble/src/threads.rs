@@ -353,6 +353,33 @@ impl ProductState {
             .then_some(thread.conversation_id.as_str())
     }
 
+    /// Whether a row is part of the shared surface a thread-scoped Marble may
+    /// search. Inside a thread this is exactly the row visibility used by the
+    /// thread itself. At a shared root there is no thread record, so only the
+    /// public shared conversations and the caller's own hidden session count;
+    /// private chats never become searchable merely because their rows lack a
+    /// public mirror.
+    pub(crate) fn shared_transcript_entry_visible(
+        &self,
+        entry: &TranscriptEntry,
+        conversation: &str,
+        thread: Option<&str>,
+    ) -> bool {
+        if let Some(id) = thread {
+            return self
+                .threads
+                .iter()
+                .find(|thread| thread.id == id)
+                .is_some_and(|thread| self.thread_entry_visible(thread, entry));
+        }
+        entry.thread_id.is_none()
+            && entry.routed_thread.is_none()
+            && self.search_entry_visible(entry, None)
+            && (entry.conversation_id == crate::everyone::EVERYONE_CONVERSATION
+                || entry.conversation_id == GROUP_CONVERSATION
+                || entry.conversation_id == conversation)
+    }
+
     fn search_entry_visible(&self, entry: &TranscriptEntry, thread: Option<&str>) -> bool {
         if let Some(id) = thread.or(entry.thread_id.as_deref()) {
             return self

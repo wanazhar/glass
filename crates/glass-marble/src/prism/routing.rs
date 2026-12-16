@@ -506,7 +506,7 @@ impl PrismPool {
             }
             MEMORY_RECALL => self.memory_recall(&marble, scope, arguments),
             MEMORY_REMEMBER => self.memory_remember(&marble, scope, arguments),
-            TRANSCRIPT_SEARCH => self.transcript_search(arguments),
+            TRANSCRIPT_SEARCH => self.transcript_search(scope, arguments),
             TASK_CREATE => self.task_create(&marble, scope, arguments),
             TASK_LIST => self.task_list(&marble, scope, arguments),
             TASK_UPDATE => self.task_update(&marble, scope, arguments),
@@ -1563,7 +1563,7 @@ Task:
         }
     }
 
-    fn transcript_search(&self, arguments: &Value) -> ToolOutcome {
+    fn transcript_search(&self, scope: &ToolScope, arguments: &Value) -> ToolOutcome {
         let query = arguments["query"].as_str().unwrap_or_default().trim();
         if query.is_empty() {
             return ToolOutcome::error("query is required");
@@ -1579,10 +1579,24 @@ Task:
             .unwrap_or_default();
         let before = arguments.get("before").and_then(Value::as_u64).unwrap_or(0);
         let state = self.lock_state();
+        let shared_chat = crate::everyone::is_thread_scoped_session(&scope.conversation_id);
+        let thread = state
+            .task_threads
+            .get(&scope.task_id)
+            .map(String::as_str)
+            .or_else(|| crate::everyone::scoped_thread(&scope.conversation_id));
         let hits = state
             .search_transcript(query, 100)
             .into_iter()
             .filter(|entry| conversation.is_empty() || entry.conversation_id == conversation)
+            .filter(|entry| {
+                !shared_chat
+                    || state.shared_transcript_entry_visible(
+                        entry,
+                        &scope.conversation_id,
+                        thread,
+                    )
+            })
             .filter(|entry| before == 0 || entry.at < before)
             .take(limit)
             .map(|entry| {
@@ -3955,6 +3969,176 @@ mod tests {
             "the original bytes are untouched"
         );
         drop(state);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn transcript_snippets(outcome: &ToolOutcome) -> Vec<String> {
+        assert!(!outcome.is_error, "transcript search failed: {outcome:?}");
+        let body: Value = serde_json::from_str(&outcome.text).unwrap();
+        body["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hit| hit["snippet"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn shared_thread_transcript_search_cannot_reveal_private_or_other_thread_rows() {
+        let root =
+            std::env::temp_dir().join(format!("marble-shared-search-{}", crate::next_request_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let pool = test_pool(&root);
+        let (scope, thread_id) = {
+            let mut state = pool.lock_state();
+            state.prism.install_template();
+            let thread = state.start_everyone_thread("migration thread");
+            let other = state.start_everyone_thread("other thread");
+            let session = crate::everyone::ticket_session_id("lead", &thread.id);
+            let scope = ToolScope::new(session, "task-ticket-search");
+            state.bind_thread(&scope.task_id, Some(&thread.id));
+            state.push_transcript(crate::state::TranscriptEntry {
+                conversation_id: crate::everyone::EVERYONE_CONVERSATION.into(),
+                kind: "user".into(),
+                text: "please compare the migration plan".into(),
+                thread_id: Some(thread.id.clone()),
+                task_id: "task-public".into(),
+                at: 1,
+                ..Default::default()
+            });
+            state.push_transcript(crate::state::TranscriptEntry {
+                conversation_id: scope.conversation_id.clone(),
+                kind: "assistant".into(),
+                text: "the shared migration plan uses two phases".into(),
+                task_id: scope.task_id.clone(),
+                at: 2,
+                ..Default::default()
+            });
+            state.push_transcript(crate::state::TranscriptEntry {
+                conversation_id: crate::everyone::EVERYONE_CONVERSATION.into(),
+                kind: "assistant".into(),
+                text: "another thread migration plan stays out".into(),
+                thread_id: Some(other.id.clone()),
+                task_id: "task-other".into(),
+                at: 3,
+                ..Default::default()
+            });
+            state.push_transcript(crate::state::TranscriptEntry {
+                conversation_id: "chat-private".into(),
+                kind: "assistant".into(),
+                text: "the private migration plan must stay hidden".into(),
+                task_id: "task-private".into(),
+                at: 4,
+                ..Default::default()
+            });
+            (scope, thread.id)
+        };
+        assert!(crate::everyone::is_ticket_session(&scope.conversation_id));
+        assert_eq!(
+            crate::everyone::scoped_thread(&scope.conversation_id),
+            Some(thread_id.as_str())
+        );
+
+        let outcome = pool.marble_tool(
+            "lead",
+            &root,
+            &scope,
+            TRANSCRIPT_SEARCH,
+            &json!({"query":"migration plan","limit":10}),
+        );
+        let snippets = transcript_snippets(&outcome);
+        assert!(
+            snippets
+                .iter()
+                .any(|snippet| snippet.contains("shared migration plan")),
+            "shared rows are searchable: {snippets:?}"
+        );
+        assert!(
+            snippets
+                .iter()
+                .any(|snippet| snippet.contains("please compare the migration plan")),
+            "public thread rows are searchable: {snippets:?}"
+        );
+        assert!(
+            !snippets
+                .iter()
+                .any(|snippet| snippet.contains("private migration plan")),
+            "private rows are hidden: {snippets:?}"
+        );
+        assert!(
+            !snippets
+                .iter()
+                .any(|snippet| snippet.contains("another thread migration plan")),
+            "other shared threads are hidden: {snippets:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn shared_root_transcript_search_cannot_reveal_private_rows() {
+        let root =
+            std::env::temp_dir().join(format!("marble-root-search-{}", crate::next_request_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let pool = test_pool(&root);
+        let scope = ToolScope::new("everyone-session-lobby__lead", "task-root-search");
+        {
+            let mut state = pool.lock_state();
+            state.prism.install_template();
+            crate::everyone::ensure_conversation(&mut state);
+            state.push_transcript(crate::state::TranscriptEntry {
+                conversation_id: crate::everyone::EVERYONE_CONVERSATION.into(),
+                kind: "assistant".into(),
+                text: "the shared root migration plan is visible".into(),
+                task_id: scope.task_id.clone(),
+                at: 1,
+                ..Default::default()
+            });
+            let thread = state.start_everyone_thread("separate root thread");
+            state.push_transcript(crate::state::TranscriptEntry {
+                conversation_id: crate::everyone::EVERYONE_CONVERSATION.into(),
+                kind: "assistant".into(),
+                text: "the threaded root migration plan stays in its thread".into(),
+                thread_id: Some(thread.id),
+                task_id: "task-threaded-root".into(),
+                at: 2,
+                ..Default::default()
+            });
+            state.push_transcript(crate::state::TranscriptEntry {
+                conversation_id: "chat-private".into(),
+                kind: "assistant".into(),
+                text: "the private root migration plan is hidden".into(),
+                task_id: "task-private-root".into(),
+                at: 3,
+                ..Default::default()
+            });
+        }
+
+        let outcome = pool.marble_tool(
+            "lead",
+            &root,
+            &scope,
+            TRANSCRIPT_SEARCH,
+            &json!({"query":"migration plan","limit":10}),
+        );
+        let snippets = transcript_snippets(&outcome);
+        assert!(
+            snippets
+                .iter()
+                .any(|snippet| snippet.contains("shared root migration plan")),
+            "shared root rows are searchable: {snippets:?}"
+        );
+        assert!(
+            !snippets
+                .iter()
+                .any(|snippet| snippet.contains("private root migration plan")),
+            "private rows are hidden: {snippets:?}"
+        );
+        assert!(
+            !snippets
+                .iter()
+                .any(|snippet| snippet.contains("threaded root migration plan")),
+            "threaded rows stay out of the root search: {snippets:?}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

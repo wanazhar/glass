@@ -42,7 +42,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
-    atomic::{AtomicU8, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessesToUpdate, System};
@@ -232,6 +232,8 @@ pub struct CdpBrowserSession {
     pub(crate) download_sequence: AtomicU64,
     pub(crate) topology: Arc<Mutex<TopologyRegistry>>,
     pub(crate) popup_click_scope: Mutex<()>,
+    pub(crate) file_chooser_interception: AtomicBool,
+    pub(crate) file_choosers: Arc<Mutex<HashMap<String, OpenFileChooser>>>,
     pub(crate) upload_root: PathBuf,
     pub(crate) policy: BrowserPolicy,
     pub(crate) policy_interception: Option<PolicyInterception>,
@@ -248,6 +250,12 @@ pub struct CdpBrowserSession {
 struct CachedObservation {
     revision: u64,
     context: CompactPageContext,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct OpenFileChooser {
+    pub(crate) backend_node_id: Option<i64>,
+    pub(crate) multiple: bool,
 }
 
 struct CachedAccessibilityTree {
@@ -618,6 +626,16 @@ impl CdpBrowserSession {
         self.policy_interception
             .as_ref()
             .map_or(0, PolicyInterception::take_lagged_events)
+    }
+
+    pub(crate) async fn enable_file_chooser_interception(&self) -> BrowserResult<()> {
+        // Interception is scoped to each CDP target session. Repeating this
+        // idempotent command when an action needs it also arms a previously
+        // attached target that was selected before uploads were first used.
+        self.cdp.set_file_chooser_interception(true).await?;
+        self.file_chooser_interception
+            .store(true, Ordering::Relaxed);
+        Ok(())
     }
 
     /// PID of Chrome launched by this session, absent for attached sessions.
@@ -1068,8 +1086,11 @@ impl CdpBrowserSession {
             }
         });
 
+        let file_choosers = Arc::new(Mutex::new(HashMap::new()));
         let mut topology_events = cdp.subscribe_events_with_params();
         let topology_for_events = Arc::clone(&topology);
+        let file_choosers_for_events = Arc::clone(&file_choosers);
+        let initial_session_for_events = session_id.clone();
         let cdp_for_events = cdp.clone();
         // Chrome pauses auto-attached targets (for example a window.open
         // popup) until they are resumed, even without waitForDebuggerOnStart,
@@ -1127,6 +1148,33 @@ impl CdpBrowserSession {
                                         .await;
                                 });
                             }
+                        }
+                        if event.method == "Page.fileChooserOpened" {
+                            let session_key = event
+                                .session_id
+                                .clone()
+                                .unwrap_or_else(|| initial_session_for_events.clone());
+                            file_choosers_for_events.lock().await.insert(
+                                session_key,
+                                OpenFileChooser {
+                                    backend_node_id: event.params["backendNodeId"].as_i64(),
+                                    multiple: event.params["mode"].as_str()
+                                        == Some("selectMultiple"),
+                                },
+                            );
+                        } else if (event.method == "Page.frameNavigated"
+                            && event.params["frame"]["parentId"].is_null())
+                            || event.method == "Inspector.targetCrashed"
+                        {
+                            let session_key = event
+                                .session_id
+                                .clone()
+                                .unwrap_or_else(|| initial_session_for_events.clone());
+                            file_choosers_for_events.lock().await.remove(&session_key);
+                        } else if event.method == "Target.detachedFromTarget"
+                            && let Some(session_key) = event.params["sessionId"].as_str()
+                        {
+                            file_choosers_for_events.lock().await.remove(session_key);
                         }
                         let mut topology = topology_for_events.lock().await;
                         let selected_frame = topology.active_frame_id.clone();
@@ -1221,6 +1269,8 @@ impl CdpBrowserSession {
             download_sequence: AtomicU64::new(0),
             topology,
             popup_click_scope: Mutex::new(()),
+            file_chooser_interception: AtomicBool::new(false),
+            file_choosers,
             upload_root: std::fs::canonicalize(std::env::current_dir()?)?,
             policy: policy.clone(),
             policy_interception,

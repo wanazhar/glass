@@ -7235,10 +7235,11 @@ async fn ensure_session<'a>(
     viewport: Option<(i64, i64)>,
 ) -> BrowserResult<&'a mut CdpBrowserSession> {
     if session.is_none() {
-        *session = Some(
+        let created =
             CdpBrowserSession::start_with_policy_and_viewport(options, policy.clone(), viewport)
-                .await?,
-        );
+                .await?;
+        created.enable_file_chooser_interception().await?;
+        *session = Some(created);
     }
     session
         .as_mut()

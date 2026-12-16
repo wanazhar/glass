@@ -587,6 +587,11 @@ impl CdpBrowserSession {
     }
 
     /// Upload files while enforcing an optional observation revision.
+    ///
+    /// File inputs are set directly. Other actionable elements are treated as
+    /// the human-visible picker trigger: Glass clicks them, intercepts the
+    /// resulting CDP file chooser, and replies with the validated workspace
+    /// files before returning.
     pub async fn upload_files_with_revision(
         &self,
         target: &str,
@@ -594,30 +599,196 @@ impl CdpBrowserSession {
         expected_revision: Option<u64>,
     ) -> BrowserResult<ActionOutcome> {
         self.policy.require(PolicyCapability::Upload)?;
-        self.cdp.with_current_route(async {
-            self.require_expected_revision(expected_revision)?;
-            if paths.is_empty() || paths.len() > 16 { return Err("upload requires 1..=16 files".into()); }
-            let mut files = Vec::with_capacity(paths.len());
-            for path in paths {
-                let canonical = self.policy.require_existing_path(path)?;
-                if !canonical.is_file() { return Err("upload path must be a regular file".into()); }
-                if !canonical.starts_with(&self.upload_root) { return Err("upload path is outside the allowed workspace root".into()); }
-                files.push(canonical.to_string_lossy().into_owned());
+        self.cdp
+            .with_current_route(async {
+                self.require_expected_revision(expected_revision)?;
+                let files = self.validated_upload_files(paths)?;
+                if self.open_file_chooser().await.is_some() {
+                    return self.complete_file_chooser_upload(&files, None).await;
+                }
+                let element = self.resolve_element(target).await?;
+                let object_id = self
+                    .cdp
+                    .resolve_node_object(element.node_id, element.backend_dom_node_id)
+                    .await?;
+                let remote = RemoteObjectGuard::new(self.cdp.clone(), object_id);
+                self.verified_action_point(&remote.object_id).await?;
+                let input = runtime_value(
+                    &self.cdp.call_on_object(&remote.object_id, "function(){return {ok:this instanceof HTMLInputElement && this.type === 'file',multiple:this instanceof HTMLInputElement && this.multiple}}").await?,
+                )?;
+                if input["ok"].as_bool() == Some(true) {
+                    if input["multiple"].as_bool() != Some(true) && files.len() > 1 {
+                        return Err("file input accepts only one file".into());
+                    }
+                    if element.node_id.is_none() && element.backend_dom_node_id.is_none() {
+                        return Err("file input target has no DOM node ID".into());
+                    }
+                    self.cdp
+                        .set_file_input_files(element.node_id, element.backend_dom_node_id, &files)
+                        .await?;
+                    let verified = runtime_value(
+                        &self
+                            .cdp
+                            .call_on_object(&remote.object_id, "function(){return this.files.length}")
+                            .await?,
+                    )?;
+                    if verified.as_u64() != Some(files.len() as u64) {
+                        return Err("file input did not retain the requested file count".into());
+                    }
+                    let outcome = self
+                        .action_outcome(
+                            ActionKind::Upload,
+                            Some(element),
+                            Some(serde_json::json!({"file_count": files.len()})),
+                        )
+                        .await?;
+                    self.record_audit("upload", format!("{} files", files.len()));
+                    return Ok(outcome);
+                }
+                drop(remote);
+                self.upload_through_file_chooser(target, &files, element).await
+            })
+            .await
+    }
+
+    fn validated_upload_files(&self, paths: &[PathBuf]) -> BrowserResult<Vec<String>> {
+        if paths.is_empty() || paths.len() > 16 {
+            return Err("upload requires 1..=16 files".into());
+        }
+        let mut files = Vec::with_capacity(paths.len());
+        for path in paths {
+            let canonical = self.policy.require_existing_path(path)?;
+            if !canonical.is_file() {
+                return Err("upload path must be a regular file".into());
             }
-            let element = self.resolve_element(target).await?;
-            let object_id = self.cdp.resolve_node_object(element.node_id, element.backend_dom_node_id).await?;
-            let remote = RemoteObjectGuard::new(self.cdp.clone(), object_id);
-            self.verified_action_point(&remote.object_id).await?;
-            let input = runtime_value(&self.cdp.call_on_object(&remote.object_id, "function(){return {ok:this instanceof HTMLInputElement && this.type === 'file'}}").await?)?;
-            if input["ok"].as_bool() != Some(true) { return Err("upload target is not a file input".into()); }
-            if element.node_id.is_none() && element.backend_dom_node_id.is_none() { return Err("file input target has no DOM node ID".into()); }
-            self.cdp.set_file_input_files(element.node_id, element.backend_dom_node_id, &files).await?;
-            let verified = runtime_value(&self.cdp.call_on_object(&remote.object_id, "function(){return this.files.length}").await?)?;
-            if verified.as_u64() != Some(files.len() as u64) { return Err("file input did not retain the requested file count".into()); }
-            let outcome = self.action_outcome(ActionKind::Upload, Some(element), Some(serde_json::json!({"file_count": files.len()}))).await?;
-            self.record_audit("upload", format!("{} files", files.len()));
-            Ok(outcome)
-        }).await
+            if !canonical.starts_with(&self.upload_root) {
+                return Err("upload path is outside the allowed workspace root".into());
+            }
+            files.push(canonical.to_string_lossy().into_owned());
+        }
+        Ok(files)
+    }
+
+    async fn upload_through_file_chooser(
+        &self,
+        target: &str,
+        files: &[String],
+        element: ResolvedElement,
+    ) -> BrowserResult<ActionOutcome> {
+        self.enable_file_chooser_interception().await?;
+        self.click(target).await?;
+        self.wait_for_file_chooser().await?;
+        self.complete_file_chooser_upload(files, Some(element))
+            .await
+    }
+
+    fn file_chooser_session_key(&self) -> String {
+        self.cdp.current_session_id().unwrap_or_default()
+    }
+
+    async fn open_file_chooser(&self) -> Option<OpenFileChooser> {
+        let session_key = self.file_chooser_session_key();
+        self.file_choosers.lock().await.get(&session_key).cloned()
+    }
+
+    async fn wait_for_file_chooser(&self) -> BrowserResult<()> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if self.open_file_chooser().await.is_some() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(
+                    "the file picker did not open after the upload control was clicked".into(),
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn clear_file_chooser(&self) {
+        let session_key = self.file_chooser_session_key();
+        self.file_choosers.lock().await.remove(&session_key);
+    }
+
+    async fn answer_file_chooser(
+        &self,
+        chooser: &OpenFileChooser,
+        files: &[String],
+    ) -> BrowserResult<()> {
+        let backend_node_id = chooser
+            .backend_node_id
+            .ok_or("the file picker is not backed by a file input element")?;
+        self.cdp
+            .set_file_input_files(None, Some(backend_node_id), files)
+            .await?;
+        Ok(())
+    }
+
+    async fn cancel_file_chooser(&self) -> BrowserResult<()> {
+        self.cdp.cancel_open_file_chooser().await?;
+        self.clear_file_chooser().await;
+        Ok(())
+    }
+
+    async fn complete_file_chooser_upload(
+        &self,
+        files: &[String],
+        element: Option<ResolvedElement>,
+    ) -> BrowserResult<ActionOutcome> {
+        let chooser = self
+            .open_file_chooser()
+            .await
+            .ok_or("the file picker closed before files could be supplied")?;
+        if chooser.backend_node_id.is_none() {
+            if let Err(error) = self.cancel_file_chooser().await {
+                return Err(format!(
+                    "the file picker is not backed by a file input element and could not be cancelled: {error}"
+                )
+                .into());
+            }
+            return Err("the file picker is not backed by a file input element".into());
+        }
+        if !chooser.multiple && files.len() > 1 {
+            if let Err(error) = self.cancel_file_chooser().await {
+                return Err(format!(
+                    "the file picker accepts only one file and could not be cancelled: {error}"
+                )
+                .into());
+            }
+            return Err("the file picker accepts only one file".into());
+        }
+        self.answer_file_chooser(&chooser, files).await?;
+        self.clear_file_chooser().await;
+        let backend_node_id = chooser
+            .backend_node_id
+            .ok_or("the file picker is not backed by a file input element")?;
+        let object_id = self
+            .cdp
+            .resolve_node_object(None, Some(backend_node_id))
+            .await?;
+        let remote = RemoteObjectGuard::new(self.cdp.clone(), object_id);
+        let verified = runtime_value(
+            &self
+                .cdp
+                .call_on_object(&remote.object_id, "function(){return this.files.length}")
+                .await?,
+        )?;
+        if verified.as_u64() != Some(files.len() as u64) {
+            return Err("file picker did not retain the requested file count".into());
+        }
+        let outcome = self
+            .action_outcome(
+                ActionKind::Upload,
+                element,
+                Some(serde_json::json!({
+                    "file_count": files.len(),
+                    "file_picker": true
+                })),
+            )
+            .await?;
+        self.record_audit("upload", format!("{} files", files.len()));
+        Ok(outcome)
     }
 
     async fn apply_media_control(&self, target: &str) -> BrowserResult<Option<bool>> {

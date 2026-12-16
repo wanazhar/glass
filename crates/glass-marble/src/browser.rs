@@ -56,6 +56,24 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(180);
 const BROWSER_ENDPOINT_METHOD: &str = "glass/browserEndpoint";
 const MAX_RESULT_BYTES: usize = 12_000;
 const CLIENT_IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
+const MAX_COLLISION_ATTEMPTS: usize = 1000;
+
+struct PreparedBrowserDownload {
+    final_directory: PathBuf,
+    staging_directory: PathBuf,
+}
+
+impl Drop for PreparedBrowserDownload {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.staging_directory);
+    }
+}
+
+struct DownloadedBrowserFile {
+    path: PathBuf,
+    name: String,
+    size: u64,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrowserTool {
@@ -72,6 +90,7 @@ pub struct BrowserPool {
     shared_owners: Mutex<HashMap<BrowserOwnerKey, SharedBrowserOwner>>,
     owner_locks: Mutex<HashMap<BrowserOwnerKey, Arc<Mutex<()>>>>,
     shared_targets: Mutex<HashMap<BrowserSessionKey, (BrowserOwnerKey, String)>>,
+    download_lock: Mutex<()>,
     chromium_available: bool,
     last_used: Mutex<HashMap<BrowserSessionKey, Instant>>,
     snapshots: Mutex<HashMap<BrowserSessionKey, String>>,
@@ -108,6 +127,7 @@ impl BrowserPool {
             shared_owners: Mutex::new(HashMap::new()),
             owner_locks: Mutex::new(HashMap::new()),
             shared_targets: Mutex::new(HashMap::new()),
+            download_lock: Mutex::new(()),
             chromium_available: detect_system_chrome().is_some(),
             last_used: Mutex::new(HashMap::new()),
             snapshots: Mutex::new(HashMap::new()),
@@ -196,6 +216,23 @@ impl BrowserPool {
                     );
                     description.push_str(" Pass screenshot=true to also capture the page inline in the same call.");
                 }
+                if tool.name == "browser_download" {
+                    if let Some(properties) = schema
+                        .as_object_mut()
+                        .and_then(|object| object.get_mut("properties"))
+                        .and_then(Value::as_object_mut)
+                    {
+                        properties.remove("directory");
+                    }
+                    description.push_str(
+                        " Marble chooses the workspace downloads folder and attaches a completed download to the reply; do not supply a directory.",
+                    );
+                }
+                if tool.name == "browser_upload_file" {
+                    description.push_str(
+                        " Paths must resolve to regular files inside this Marble workspace.",
+                    );
+                }
                 ToolDefinition {
                     name: format!("glass.{}", tool.name.replace("browser_", "browser.")),
                     description,
@@ -283,6 +320,35 @@ impl BrowserPool {
         if let Some(object) = forwarded.as_object_mut() {
             object.remove("screenshot");
         }
+        let download_transfer = if raw_name == "browser_download" {
+            match prepare_browser_download(workspace, options) {
+                Ok(transfer) => {
+                    if let Some(object) = forwarded.as_object_mut() {
+                        object.insert(
+                            "directory".into(),
+                            json!(transfer.staging_directory.to_string_lossy().to_string()),
+                        );
+                    }
+                    Some(transfer)
+                }
+                Err(error) => return crate::tools::ToolOutcome::error(error),
+            }
+        } else {
+            None
+        };
+        if raw_name == "browser_upload_file"
+            && let Err(error) = canonicalize_upload_arguments(workspace, &mut forwarded)
+        {
+            return crate::tools::ToolOutcome::error(error);
+        }
+        // Chromium download behavior is browser-wide for persistent-profile
+        // targets. Marble lanes are separate MCP children, so serialize the
+        // bounded capture here; one lane cannot retarget another lane's file.
+        let _download_guard = (raw_name == "browser_download").then(|| {
+            self.download_lock
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+        });
         if crate::browser::is_act_tool(name) {
             self.mark_sensitive_snapshot_stale(workspace, allowed_hosts, options);
         }
@@ -327,6 +393,21 @@ impl BrowserPool {
                         && let Some(base) = result["content"].as_array_mut()
                     {
                         base.push(json!({"type":"text","text":format!("screenshot capture after navigation failed: {note}")}));
+                    }
+                }
+                let mut downloaded_file = None;
+                if raw_name == "browser_download"
+                    && result["isError"] != true
+                    && let Some(transfer) = download_transfer.as_ref()
+                {
+                    match finalize_browser_download(transfer, &result) {
+                        Ok(file) => downloaded_file = file,
+                        Err(error) => {
+                            result = json!({
+                                "content":[{"type":"text","text":error}],
+                                "isError":true
+                            });
+                        }
                     }
                 }
                 let mut origin = origin;
@@ -389,6 +470,22 @@ impl BrowserPool {
                         }
                     }
                 }
+                if let Some(file) = downloaded_file.as_ref() {
+                    let display_path = workspace
+                        .canonicalize()
+                        .ok()
+                        .and_then(|root| {
+                            file.path
+                                .strip_prefix(root)
+                                .ok()
+                                .map(|path| path.to_string_lossy().into_owned())
+                        })
+                        .unwrap_or_else(|| file.path.to_string_lossy().into_owned());
+                    parts.push(format!(
+                        "Downloaded {} ({} bytes) to {}.",
+                        file.name, file.size, display_path
+                    ));
+                }
                 if raw_name == "browser_logins" {
                     parts.clear();
                     parts.push(sanitize_login_response(&result, login_action.as_deref()));
@@ -403,6 +500,11 @@ impl BrowserPool {
                 let outcome = images.into_iter().fold(outcome, |outcome, (media, bytes)| {
                     outcome.with_image(&media, &bytes)
                 });
+                let outcome = if let Some(file) = downloaded_file {
+                    outcome.attach_file(file.path)
+                } else {
+                    outcome
+                };
                 if (crate::browser::is_act_tool(name)
                     && (result["isError"] == true || page_context_changed))
                     || invalidates_snapshot_before_call(&raw_name, &arguments)
@@ -1945,6 +2047,300 @@ fn browser_risk_priority(category: &str) -> u8 {
     }
 }
 
+fn browser_download_component(value: &str, fallback: &str) -> String {
+    use sha1::Digest as _;
+
+    let cleaned = value
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+        .take(48)
+        .collect::<String>();
+    if !cleaned.is_empty() && cleaned == value && value.len() <= 48 {
+        return cleaned;
+    }
+    let digest = format!("{:x}", sha1::Sha1::digest(value.as_bytes()));
+    let suffix = &digest[..12];
+    if cleaned.is_empty() {
+        format!("{fallback}-{suffix}")
+    } else {
+        format!("{cleaned}-{suffix}")
+    }
+}
+
+fn controlled_download_directory(
+    workspace: &Path,
+    options: &BrowserSessionOptions,
+) -> Result<PathBuf, String> {
+    let workspace = workspace
+        .canonicalize()
+        .map_err(|error| format!("browser workspace is unavailable: {error}"))?;
+    let mut directory = workspace.join("downloads");
+    if let Some(profile) = options
+        .profile
+        .as_deref()
+        .filter(|profile| !profile.trim().is_empty())
+    {
+        directory.push(browser_download_component(profile, "profile"));
+    }
+    if let Some(context) = options
+        .context
+        .as_deref()
+        .filter(|context| !context.trim().is_empty())
+    {
+        directory.push(browser_download_component(context, "conversation"));
+    }
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("browser downloads folder could not be created: {error}"))?;
+    let directory = directory
+        .canonicalize()
+        .map_err(|error| format!("browser downloads folder is unavailable: {error}"))?;
+    if !directory.starts_with(&workspace) {
+        return Err("browser downloads must stay inside the Marble workspace".into());
+    }
+    Ok(directory)
+}
+
+fn prepare_browser_download(
+    workspace: &Path,
+    options: &BrowserSessionOptions,
+) -> Result<PreparedBrowserDownload, String> {
+    let final_directory = controlled_download_directory(workspace, options)?;
+    let staging_directory = final_directory.join(format!(".download-{}", crate::next_request_id()));
+    std::fs::create_dir(&staging_directory).map_err(|error| {
+        format!("browser download staging folder could not be created: {error}")
+    })?;
+    let staging_directory = staging_directory
+        .canonicalize()
+        .map_err(|error| format!("browser download staging folder is unavailable: {error}"))?;
+    if !staging_directory.starts_with(&final_directory) {
+        return Err(
+            "browser download staging must stay inside the workspace downloads folder".into(),
+        );
+    }
+    Ok(PreparedBrowserDownload {
+        final_directory,
+        staging_directory,
+    })
+}
+
+fn valid_download_file_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\0')
+}
+
+fn download_source_file(
+    staging_directory: &Path,
+    suggested_name: &str,
+) -> Result<(PathBuf, String), String> {
+    if valid_download_file_name(suggested_name) {
+        let candidate = staging_directory.join(suggested_name);
+        if let Ok(metadata) = std::fs::symlink_metadata(&candidate) {
+            if !metadata.file_type().is_file() {
+                return Err("browser download did not produce a regular file".into());
+            }
+            return Ok((candidate, suggested_name.to_owned()));
+        }
+    }
+    let files = std::fs::read_dir(staging_directory)
+        .map_err(|error| format!("browser download staging folder could not be read: {error}"))?
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .metadata()
+                .map(|metadata| metadata.file_type().is_file())
+                .unwrap_or(false)
+        })
+        .collect::<Vec<_>>();
+    if files.len() != 1 {
+        return Err("browser download completed without exactly one output file".into());
+    }
+    let path = files[0].path();
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| valid_download_file_name(name))
+        .ok_or_else(|| "browser download produced an invalid file name".to_owned())?
+        .to_owned();
+    Ok((path, name))
+}
+
+fn collision_download_path(directory: &Path, file_name: &str, collision: usize) -> PathBuf {
+    if collision == 0 {
+        return directory.join(file_name);
+    }
+    let (mut stem, extension) = match file_name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() && !extension.is_empty() => {
+            (stem.to_owned(), Some(extension))
+        }
+        _ => (file_name.to_owned(), None),
+    };
+    loop {
+        let candidate = match extension {
+            Some(extension) => format!("{stem} ({collision}).{extension}"),
+            None => format!("{stem} ({collision})"),
+        };
+        if candidate.len() <= 240 {
+            return directory.join(candidate);
+        }
+        if stem.pop().is_none() {
+            return directory.join(format!("download ({collision})"));
+        }
+    }
+}
+
+fn copy_file_create_new(source: &Path, target: &Path) -> std::io::Result<u64> {
+    let mut input = std::fs::File::open(source)?;
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)?;
+    match std::io::copy(&mut input, &mut output) {
+        Ok(bytes) => Ok(bytes),
+        Err(error) => {
+            drop(output);
+            let _ = std::fs::remove_file(target);
+            Err(error)
+        }
+    }
+}
+
+fn place_download_file(
+    source: &Path,
+    final_directory: &Path,
+    file_name: &str,
+) -> Result<PathBuf, String> {
+    for collision in 0..MAX_COLLISION_ATTEMPTS {
+        let target = collision_download_path(final_directory, file_name, collision);
+        match std::fs::hard_link(source, &target) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(source);
+                return Ok(target);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => match copy_file_create_new(source, &target) {
+                Ok(_) => {
+                    let _ = std::fs::remove_file(source);
+                    return Ok(target);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => {
+                    return Err(format!(
+                        "downloaded file could not be moved into the workspace: {error}"
+                    ));
+                }
+            },
+        }
+    }
+    Err("too many downloaded files already use this name".into())
+}
+
+fn json_u64(value: &Value, snake: &str, camel: &str) -> Option<u64> {
+    value
+        .get(snake)
+        .and_then(Value::as_u64)
+        .or_else(|| value.get(camel).and_then(Value::as_u64))
+}
+
+fn finalize_browser_download(
+    prepared: &PreparedBrowserDownload,
+    result: &Value,
+) -> Result<Option<DownloadedBrowserFile>, String> {
+    let text = result["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|item| item["text"].as_str())
+        .ok_or_else(|| "browser download returned no result".to_owned())?;
+    let outcome: Value = serde_json::from_str(text)
+        .map_err(|error| format!("browser download result was invalid: {error}"))?;
+    match outcome["state"].as_str() {
+        Some("completed") => {}
+        Some(_) => return Ok(None),
+        None => return Err("browser download returned no completion state".into()),
+    }
+    let suggested_name = outcome["suggested_filename"]
+        .as_str()
+        .or_else(|| outcome["suggestedFilename"].as_str())
+        .unwrap_or("download");
+    let (source, name) = download_source_file(&prepared.staging_directory, suggested_name)?;
+    let source = source
+        .canonicalize()
+        .map_err(|error| format!("downloaded file could not be inspected: {error}"))?;
+    if !source.starts_with(&prepared.staging_directory) {
+        return Err("downloaded file escaped the workspace staging folder".into());
+    }
+    let size = std::fs::metadata(&source)
+        .map_err(|error| format!("downloaded file could not be inspected: {error}"))?
+        .len();
+    if let Some(received) = json_u64(&outcome, "received_bytes", "receivedBytes")
+        && received != size
+    {
+        return Err("browser download byte count did not match the saved file".into());
+    }
+    if let Some(total) = json_u64(&outcome, "total_bytes", "totalBytes")
+        && total > 0
+        && total != size
+    {
+        return Err("browser download total size did not match the saved file".into());
+    }
+    let path = place_download_file(&source, &prepared.final_directory, &name)?;
+    Ok(Some(DownloadedBrowserFile { path, name, size }))
+}
+
+fn canonical_upload_path(workspace: &Path, value: &str) -> Result<PathBuf, String> {
+    if value.trim().is_empty() {
+        return Err("browser upload paths must not be empty".into());
+    }
+    let requested = Path::new(value);
+    let candidate = if requested.is_absolute() {
+        requested.to_path_buf()
+    } else {
+        workspace.join(requested)
+    };
+    let canonical = candidate
+        .canonicalize()
+        .map_err(|error| format!("browser upload path must exist inside the workspace: {error}"))?;
+    if !canonical.starts_with(workspace) {
+        return Err("browser upload paths must stay inside the Marble workspace".into());
+    }
+    if !canonical.is_file() {
+        return Err("browser upload path must be a regular file".into());
+    }
+    Ok(canonical)
+}
+
+fn canonicalize_upload_arguments(workspace: &Path, arguments: &mut Value) -> Result<(), String> {
+    let workspace = workspace
+        .canonicalize()
+        .map_err(|error| format!("browser workspace is unavailable: {error}"))?;
+    let paths = arguments
+        .get("paths")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "browser_upload_file requires a paths array".to_owned())?
+        .iter()
+        .map(|path| {
+            path.as_str()
+                .ok_or_else(|| "browser upload paths must be strings".to_owned())
+                .and_then(|path| canonical_upload_path(&workspace, path))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if paths.is_empty() || paths.len() > 16 {
+        return Err("browser upload requires 1..=16 files".into());
+    }
+    let object = arguments
+        .as_object_mut()
+        .ok_or_else(|| "browser upload arguments must be an object".to_owned())?;
+    object.insert(
+        "paths".into(),
+        Value::Array(
+            paths
+                .into_iter()
+                .map(|path| json!(path.to_string_lossy().to_string()))
+                .collect(),
+        ),
+    );
+    Ok(())
+}
+
 fn save_image(workspace: &Path, bytes: &[u8], mime: Option<&str>) -> Result<String, String> {
     let workspace = workspace
         .canonicalize()
@@ -2619,6 +3015,185 @@ for line in sys.stdin:
         continue
     print(json.dumps({"jsonrpc":"2.0","id":request["id"],"result":result}), flush=True)
 "#
+    }
+
+    #[test]
+    fn download_directory_is_scoped_to_profile_conversation_and_workspace() {
+        let root = std::env::temp_dir().join(format!(
+            "marble-browser-download-root-{}",
+            crate::next_request_id()
+        ));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let options = BrowserSessionOptions {
+            profile: Some("profile-main".into()),
+            context: Some("conversation-1".into()),
+            ..Default::default()
+        };
+        let directory = controlled_download_directory(&workspace, &options).unwrap();
+        assert_eq!(
+            directory,
+            workspace
+                .canonicalize()
+                .unwrap()
+                .join("downloads/profile-main/conversation-1")
+        );
+
+        #[cfg(unix)]
+        {
+            let outside = root.join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::remove_dir_all(workspace.join("downloads")).unwrap();
+            std::os::unix::fs::symlink(&outside, workspace.join("downloads")).unwrap();
+            assert!(controlled_download_directory(&workspace, &options).is_err());
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn upload_paths_are_canonical_files_inside_the_workspace() {
+        let root = std::env::temp_dir().join(format!(
+            "marble-browser-upload-root-{}",
+            crate::next_request_id()
+        ));
+        let workspace = root.join("workspace");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(workspace.join("report.txt"), "inside").unwrap();
+        std::fs::write(outside.join("secret.txt"), "outside").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            outside.join("secret.txt"),
+            workspace.join("linked-secret.txt"),
+        )
+        .unwrap();
+
+        let inside = workspace.join("report.txt");
+        let mut arguments = json!({"paths":["report.txt",inside.to_string_lossy()]});
+        canonicalize_upload_arguments(&workspace, &mut arguments).unwrap();
+        let paths = arguments["paths"].as_array().unwrap();
+        assert_eq!(
+            paths[0].as_str().unwrap(),
+            inside.canonicalize().unwrap().to_string_lossy()
+        );
+        assert_eq!(
+            paths[1].as_str().unwrap(),
+            inside.canonicalize().unwrap().to_string_lossy()
+        );
+
+        for path in [
+            outside.join("secret.txt").to_string_lossy().into_owned(),
+            "../outside/secret.txt".into(),
+            #[cfg(unix)]
+            "linked-secret.txt".into(),
+        ] {
+            let mut arguments = json!({"paths":[path]});
+            assert!(
+                canonicalize_upload_arguments(&workspace, &mut arguments).is_err(),
+                "{arguments} must not escape the workspace"
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn completed_download_moves_exact_bytes_with_collision_safe_name() {
+        let root = std::env::temp_dir().join(format!(
+            "marble-browser-download-move-{}",
+            crate::next_request_id()
+        ));
+        let final_directory = root.join("workspace/downloads/profile/conversation");
+        let staging_directory = final_directory.join(".download-test");
+        std::fs::create_dir_all(&staging_directory).unwrap();
+        let final_directory = final_directory.canonicalize().unwrap();
+        let staging_directory = staging_directory.canonicalize().unwrap();
+        let bytes = b"exact\x00download-bytes";
+        std::fs::write(final_directory.join("report.txt"), b"existing").unwrap();
+        let source = staging_directory.join("report.txt");
+        std::fs::write(&source, bytes).unwrap();
+        let payload = json!({
+            "guid":"guid-1",
+            "suggested_filename":"report.txt",
+            "state":"completed",
+            "received_bytes":bytes.len(),
+            "total_bytes":bytes.len(),
+            "target_id":"target",
+            "frame_id":"frame"
+        });
+        let result = json!({"content":[{"type":"text","text":payload.to_string()}]});
+        let prepared = PreparedBrowserDownload {
+            final_directory: final_directory.clone(),
+            staging_directory: staging_directory.clone(),
+        };
+
+        let file = finalize_browser_download(&prepared, &result)
+            .unwrap()
+            .expect("completed download produces a file");
+        assert_eq!(file.name, "report.txt");
+        assert_eq!(file.size, bytes.len() as u64);
+        assert_eq!(
+            file.path.file_name().and_then(|name| name.to_str()),
+            Some("report (1).txt")
+        );
+        assert_eq!(std::fs::read(&file.path).unwrap(), bytes);
+        assert_eq!(
+            std::fs::read(final_directory.join("report.txt")).unwrap(),
+            b"existing"
+        );
+        assert!(!source.exists());
+        drop(prepared);
+        assert!(!staging_directory.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn mismatched_or_cancelled_downloads_are_not_finalized() {
+        let root = std::env::temp_dir().join(format!(
+            "marble-browser-download-incomplete-{}",
+            crate::next_request_id()
+        ));
+        let final_directory = root.join("workspace/downloads");
+        let staging_directory = final_directory.join(".download-test");
+        std::fs::create_dir_all(&staging_directory).unwrap();
+        std::fs::write(staging_directory.join("report.txt"), b"abc").unwrap();
+        let prepared = PreparedBrowserDownload {
+            final_directory: final_directory.canonicalize().unwrap(),
+            staging_directory: staging_directory.canonicalize().unwrap(),
+        };
+        let result_for = |state: &str, received: usize| {
+            let payload = json!({
+                "guid":"guid-1",
+                "suggested_filename":"report.txt",
+                "state":state,
+                "received_bytes":received,
+                "total_bytes":received,
+                "target_id":"target",
+                "frame_id":"frame"
+            });
+            json!({"content":[{"type":"text","text":payload.to_string()}]})
+        };
+
+        assert!(
+            finalize_browser_download(&prepared, &result_for("canceled", 0))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            finalize_browser_download(&prepared, &result_for("completed", 4)).is_err(),
+            "a byte-count mismatch must never be attached as a successful download"
+        );
+        assert!(prepared.staging_directory.join("report.txt").exists());
+        assert_eq!(
+            std::fs::read_dir(&prepared.final_directory)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_name() != ".download-test")
+                .count(),
+            0
+        );
+        drop(prepared);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -3420,6 +3995,7 @@ for line in sys.stdin:
             shared_owners: Mutex::new(HashMap::new()),
             owner_locks: Mutex::new(HashMap::new()),
             shared_targets: Mutex::new(HashMap::new()),
+            download_lock: Mutex::new(()),
             chromium_available: false,
             last_used: Mutex::new(HashMap::new()),
             snapshots: Mutex::new(HashMap::new()),
@@ -3845,6 +4421,196 @@ for line in sys.stdin:
                 failed.text
             );
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn marble_rewrites_downloads_and_uploads_into_the_workspace() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "marble-browser-file-transfer-{}",
+            crate::next_request_id()
+        ));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("input.txt"), "upload bytes").unwrap();
+        let binary = root.join("glass-browser");
+        let downloads_log = root.join("downloads.log");
+        let uploads_log = root.join("uploads.log");
+        let script = r#"#!/usr/bin/env python3
+import json, os, sys
+profile = "incognito"
+if "--profile" in sys.argv:
+    profile = sys.argv[sys.argv.index("--profile") + 1]
+target = "owner"
+if "--target-id" in sys.argv:
+    target = sys.argv[sys.argv.index("--target-id") + 1]
+created = 0
+download_bytes = b"exact\x00download-bytes"
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "notifications/initialized":
+        continue
+    if method == "initialize":
+        result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"fake","version":"1"}}
+    elif method == "glass/browserEndpoint":
+        result = {"port":47123,"attached":False}
+    elif method == "tools/list":
+        result = {"tools":[
+            {"name":"browser_download","description":"Download.","inputSchema":{"type":"object","properties":{"directory":{"type":"string"}}}},
+            {"name":"browser_upload_file","description":"Upload.","inputSchema":{"type":"object","properties":{"paths":{"type":"array"}}}},
+            {"name":"browser_tabs","description":"Tabs.","inputSchema":{"type":"object","properties":{}}}
+        ]}
+    elif method == "tools/call":
+        name = request["params"]["name"]
+        arguments = request["params"].get("arguments") or {}
+        if name == "browser_tabs":
+            action = arguments.get("action")
+            if action == "new":
+                created += 1
+                payload = {"id":"target-" + profile + "-" + str(created),"url":"about:blank","title":"","active":False}
+            elif action == "list":
+                payload = []
+            else:
+                payload = {"ok":True}
+            result = {"content":[{"type":"text","text":json.dumps(payload)}]}
+        elif name == "browser_download":
+            directory = arguments.get("directory", "")
+            with open("__DOWNLOADS_LOG__", "a") as output:
+                output.write(directory + "\n")
+            try:
+                with open(os.path.join(directory, "report.txt"), "wb") as output:
+                    output.write(download_bytes)
+                payload = {
+                    "guid":"guid-1",
+                    "suggested_filename":"report.txt",
+                    "state":"completed",
+                    "received_bytes":len(download_bytes),
+                    "total_bytes":len(download_bytes),
+                    "target_id":target,
+                    "frame_id":"frame"
+                }
+                result = {"content":[{"type":"text","text":json.dumps(payload)}]}
+            except Exception as error:
+                result = {"content":[{"type":"text","text":"download failed"}],"isError":True}
+        elif name == "browser_upload_file":
+            with open("__UPLOADS_LOG__", "a") as output:
+                output.write(json.dumps(arguments.get("paths", [])) + "\n")
+            result = {"content":[{"type":"text","text":json.dumps({"status":"succeeded","file_count":len(arguments.get("paths", []))})}]}
+        else:
+            result = {"content":[{"type":"text","text":"unknown tool"}],"isError":True}
+    else:
+        continue
+    print(json.dumps({"jsonrpc":"2.0","id":request["id"],"result":result}), flush=True)
+"#
+        .replace("__DOWNLOADS_LOG__", &downloads_log.to_string_lossy())
+        .replace("__UPLOADS_LOG__", &uploads_log.to_string_lossy());
+        std::fs::write(&binary, script).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pool = BrowserPool::new(binary).unwrap();
+        let options = BrowserSessionOptions {
+            profile: Some("profile-main".into()),
+            context: Some("conversation-1".into()),
+            ..Default::default()
+        };
+
+        let definition = pool
+            .definitions()
+            .into_iter()
+            .find(|tool| tool.name == "glass.browser.download")
+            .expect("download definition");
+        assert!(
+            definition.input_schema["properties"]["directory"].is_null(),
+            "the model-facing schema must not offer an arbitrary directory: {definition:?}"
+        );
+        assert!(
+            definition
+                .description
+                .contains("workspace downloads folder")
+        );
+
+        let outcome = pool.execute_configured_with_options(
+            &workspace,
+            "glass.browser.download",
+            json!({"directory":"/etc","target":"text=Download report"}),
+            false,
+            &[],
+            &options,
+        );
+        assert!(!outcome.is_error, "{}", outcome.text);
+        assert_eq!(outcome.files_to_attach.len(), 1, "{outcome:?}");
+        let attached = &outcome.files_to_attach[0];
+        let expected_directory = workspace
+            .canonicalize()
+            .unwrap()
+            .join("downloads/profile-main/conversation-1");
+        assert_eq!(attached.parent(), Some(expected_directory.as_path()));
+        assert_eq!(
+            attached.file_name().and_then(|name| name.to_str()),
+            Some("report.txt")
+        );
+        assert_eq!(std::fs::read(attached).unwrap(), b"exact\x00download-bytes");
+        let forwarded_directory = std::fs::read_to_string(&downloads_log)
+            .unwrap()
+            .lines()
+            .next()
+            .map(PathBuf::from)
+            .expect("the fake browser saw one download directory");
+        assert!(forwarded_directory.starts_with(&expected_directory));
+        assert!(
+            forwarded_directory
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(".download-")),
+            "the browser must receive only a host-created staging directory: {forwarded_directory:?}"
+        );
+        assert!(!forwarded_directory.exists());
+        assert!(!forwarded_directory.starts_with("/etc"));
+
+        let uploaded = pool.execute_configured_with_options(
+            &workspace,
+            "glass.browser.upload_file",
+            json!({"target":"css=input[type=file]","paths":["input.txt"]}),
+            false,
+            &[],
+            &options,
+        );
+        assert!(!uploaded.is_error, "{}", uploaded.text);
+        let logged_paths = std::fs::read_to_string(&uploads_log).unwrap();
+        assert!(
+            logged_paths.contains(
+                &workspace
+                    .join("input.txt")
+                    .canonicalize()
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string()
+            ),
+            "upload path was not canonicalized into the workspace: {logged_paths}"
+        );
+        let before = logged_paths.lines().count();
+        let outside = pool.execute_configured_with_options(
+            &workspace,
+            "glass.browser.upload_file",
+            json!({"target":"css=input[type=file]","paths":["/etc/passwd"]}),
+            false,
+            &[],
+            &options,
+        );
+        assert!(outside.is_error);
+        assert!(outside.text.contains("inside the Marble workspace"));
+        assert_eq!(
+            std::fs::read_to_string(&uploads_log)
+                .unwrap()
+                .lines()
+                .count(),
+            before,
+            "an outside upload path must be rejected before reaching the browser"
+        );
+        pool.release(&workspace);
         let _ = std::fs::remove_dir_all(root);
     }
 

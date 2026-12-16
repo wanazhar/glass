@@ -40,6 +40,8 @@ pub fn browser_info(tool: &crate::browser::BrowserTool) -> ToolInfo {
         example,
         if screenshot {
             "The screenshot is saved in this chat's workspace. Call glass.reply.attach with its path to show it inline; never paste the path."
+        } else if suffix == "download" {
+            "A completed download is saved in this chat's workspace downloads folder and Marble attaches it to your reply; if attachment fails the tool result says so. Do not call glass.reply.attach again or paste the path."
         } else {
             "Page content is marked untrusted. Summarise it and cite the page URL in your reply."
         },

@@ -237,6 +237,7 @@ const AUTHORING_HOST_TOOLS: &[&str] = &[
     crate::tools::PAGE_UPDATE,
     crate::tools::PAGE_LIST,
     crate::tools::MEDIA_GENERATE_IMAGE,
+    crate::tools::MEDIA_UPLOAD_DRIVE,
     crate::tools::CHART_CREATE,
     crate::tools::SCREEN_CAPTURE,
 ];
@@ -281,6 +282,7 @@ const LEAD_ALLOWED: &[&str] = &[
     crate::tools::PAGE_UPDATE,
     crate::tools::PAGE_LIST,
     crate::tools::MEDIA_GENERATE_IMAGE,
+    crate::tools::MEDIA_UPLOAD_DRIVE,
     crate::tools::CHART_CREATE,
     crate::tools::SCREEN_CAPTURE,
 ];
@@ -335,12 +337,13 @@ pub(crate) fn role_tools(id: &str) -> Option<(Vec<String>, Vec<&'static str>)> {
 /// Build 27 gives every built-in role the base shell/browser/workspace kit;
 /// build 28 introduces team-board coordination, build 29 lets non-Leads hold
 /// delegation for peer orchestration inside group rounds, build 30 introduces
-/// coding-CLI orchestration in the base Marble host kit, and build 31 adds
-/// durable channels, Pages, and provider-backed image generation. Older
+/// coding-CLI orchestration in the base Marble host kit, build 31 adds
+/// durable channels, Pages, and provider-backed image generation, and build
+/// 32 adds host-mediated resumable Drive uploads. Older
 /// built-in role cards receive capabilities that were impossible when those
 /// cards were written; additive host features still follow the role-shape
 /// comparison so capabilities an owner removed are not resurrected.
-const TOOLS_VERSION: u8 = 31;
+const TOOLS_VERSION: u8 = 32;
 const CUSTOM_TOOLS_VERSION: u8 = 20;
 
 const BUILD24_HOST_TOOLS: &[&str] = &[
@@ -394,6 +397,7 @@ const BUILD31_HOST_TOOLS: &[&str] = &[
     crate::tools::PAGE_LIST,
     crate::tools::MEDIA_GENERATE_IMAGE,
 ];
+const BUILD32_HOST_TOOLS: &[&str] = &[crate::tools::MEDIA_UPLOAD_DRIVE];
 
 fn sorted_tool_names(tools: &[String]) -> Vec<&str> {
     let mut names: Vec<&str> = tools.iter().map(String::as_str).collect();
@@ -801,20 +805,53 @@ impl PrismState {
                 if starting_version < 31 {
                     let expected_before_build31: Vec<String> = allowed
                         .iter()
-                        .filter(|tool| !BUILD31_HOST_TOOLS.contains(tool))
+                        .filter(|tool| {
+                            !BUILD31_HOST_TOOLS.contains(tool) && !BUILD32_HOST_TOOLS.contains(tool)
+                        })
                         .map(|tool| (*tool).to_string())
                         .collect();
                     let current_before_build31: Vec<String> = card
                         .tools
                         .allowed
                         .iter()
-                        .filter(|tool| !BUILD31_HOST_TOOLS.contains(&tool.as_str()))
+                        .filter(|tool| {
+                            !BUILD31_HOST_TOOLS.contains(&tool.as_str())
+                                && !BUILD32_HOST_TOOLS.contains(&tool.as_str())
+                        })
                         .cloned()
                         .collect();
                     if sorted_tool_names(&current_before_build31)
                         == sorted_tool_names(&expected_before_build31)
                     {
                         for tool in BUILD31_HOST_TOOLS {
+                            if allowed.contains(tool)
+                                && !card.tools.allowed.iter().any(|existing| existing == tool)
+                            {
+                                card.tools.allowed.push((*tool).into());
+                            }
+                        }
+                    }
+                }
+                // Resumable Drive upload is an external write capability added
+                // after image generation. The same exact role-shape comparison
+                // keeps owner-customized cards from silently gaining it.
+                if starting_version < 32 {
+                    let expected_before_build32: Vec<String> = allowed
+                        .iter()
+                        .filter(|tool| !BUILD32_HOST_TOOLS.contains(tool))
+                        .map(|tool| (*tool).to_string())
+                        .collect();
+                    let current_before_build32: Vec<String> = card
+                        .tools
+                        .allowed
+                        .iter()
+                        .filter(|tool| !BUILD32_HOST_TOOLS.contains(&tool.as_str()))
+                        .cloned()
+                        .collect();
+                    if sorted_tool_names(&current_before_build32)
+                        == sorted_tool_names(&expected_before_build32)
+                    {
+                        for tool in BUILD32_HOST_TOOLS {
                             if allowed.contains(tool)
                                 && !card.tools.allowed.iter().any(|existing| existing == tool)
                             {
@@ -5115,15 +5152,17 @@ mod tests {
         assert!(state.install_template());
         for marble in &mut state.marbles {
             if let Some(card) = marble.card.as_mut() {
-                card.tools
-                    .allowed
-                    .retain(|tool| !BUILD31_HOST_TOOLS.contains(&tool.as_str()));
+                card.tools.allowed.retain(|tool| {
+                    !BUILD31_HOST_TOOLS.contains(&tool.as_str())
+                        && !BUILD32_HOST_TOOLS.contains(&tool.as_str())
+                });
             }
         }
         if let Some(card) = state.default_card.as_mut() {
-            card.tools
-                .allowed
-                .retain(|tool| !BUILD31_HOST_TOOLS.contains(&tool.as_str()));
+            card.tools.allowed.retain(|tool| {
+                !BUILD31_HOST_TOOLS.contains(&tool.as_str())
+                    && !BUILD32_HOST_TOOLS.contains(&tool.as_str())
+            });
         }
         state.tools_version = 30;
 
@@ -5134,6 +5173,7 @@ mod tests {
             crate::tools::CHANNEL_SEND,
             crate::tools::PAGE_CREATE,
             crate::tools::MEDIA_GENERATE_IMAGE,
+            crate::tools::MEDIA_UPLOAD_DRIVE,
         ] {
             assert!(
                 default_card.tools.allows(tool),
@@ -5152,6 +5192,7 @@ mod tests {
         assert!(researcher.tools.allows(crate::tools::PAGE_LIST));
         assert!(!researcher.tools.allows(crate::tools::CHANNEL_SEND));
         assert!(!researcher.tools.allows(crate::tools::MEDIA_GENERATE_IMAGE));
+        assert!(!researcher.tools.allows(crate::tools::MEDIA_UPLOAD_DRIVE));
     }
 
     #[test]

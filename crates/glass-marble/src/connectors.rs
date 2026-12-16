@@ -88,7 +88,7 @@ impl ConnectorAuth {
     fn initial(kind: &str, credential_ref: Option<&str>) -> Self {
         let needs_auth = credential_ref.is_some()
             || matches!(
-                kind,
+                canonical_connector_kind(kind),
                 "github" | "googleDrive" | "gmail" | "googleCalendar" | "slack" | "email"
             );
         Self {
@@ -339,11 +339,19 @@ fn server_name(connector_id: &str) -> String {
     format!("c_{safe}")
 }
 
-fn inferred_env_key(kind: &str) -> Option<&'static str> {
+pub(crate) fn canonical_connector_kind(kind: &str) -> &str {
     match kind {
+        "google-drive" | "drive" => "googleDrive",
+        "google-calendar" | "calendar" => "googleCalendar",
+        other => other,
+    }
+}
+
+fn inferred_env_key(kind: &str) -> Option<&'static str> {
+    match canonical_connector_kind(kind) {
         "github" => Some("GITHUB_TOKEN"),
         "slack" => Some("SLACK_BOT_TOKEN"),
-        "gmail" | "google-drive" | "google-calendar" | "google" => Some("GOOGLE_ACCESS_TOKEN"),
+        "gmail" | "googleDrive" | "googleCalendar" | "google" => Some("GOOGLE_ACCESS_TOKEN"),
         "notion" => Some("NOTION_TOKEN"),
         _ => None,
     }
@@ -929,6 +937,43 @@ mod tests {
         assert_eq!(
             super::ConnectorAuth::initial("custom", Some("credential-id")).status,
             "required"
+        );
+    }
+
+    #[test]
+    fn google_kind_aliases_keep_auth_and_credential_injection() {
+        for kind in ["googleDrive", "google-drive", "drive"] {
+            assert_eq!(
+                super::ConnectorAuth::initial(kind, None).status,
+                "required",
+                "{kind} needs auth"
+            );
+        }
+        for kind in ["googleCalendar", "google-calendar", "calendar"] {
+            assert_eq!(
+                super::ConnectorAuth::initial(kind, None).status,
+                "required",
+                "{kind} needs auth"
+            );
+        }
+
+        let mut connector = super::new_connector(
+            "marble",
+            "googleDrive",
+            "Drive",
+            super::ConnectorTransport {
+                kind: "stdio".into(),
+                command: Some("drive-mcp".into()),
+                ..Default::default()
+            },
+            None,
+            Some("marble-vault://credentials/credential-1".into()),
+        );
+        connector.kind = "google-drive".into();
+        let spec = super::connector_server_spec(&connector);
+        assert_eq!(
+            spec["env"]["GOOGLE_ACCESS_TOKEN"],
+            "marble-vault://credentials/credential-1"
         );
     }
 

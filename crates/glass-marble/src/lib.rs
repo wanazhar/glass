@@ -97,7 +97,8 @@ pub use prism::{
 pub use routine::{Routine, RoutineState, Schedule, parse_schedule};
 pub use scheduler::{TICK, spawn_scheduler};
 pub use server::{
-    AccessPolicy, MarbleServer, MarbleServerParts, RequestHead, Response, STATIC_HTML,
+    ALLOWED_HOSTS_ENV, AccessPolicy, MarbleServer, MarbleServerParts, RequestHead, Response,
+    STATIC_HTML, validate_allowed_host_entries,
 };
 pub use service::{InstallOutcome, ServicePlatform, ServiceSpec};
 pub use state::{

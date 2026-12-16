@@ -1546,12 +1546,39 @@ glass-marble serve --host "$(tailscale ip -4)" --token-file ~/.marble-token
 
 Rules the server enforces:
 
-- Serving off loopback without a token is refused at startup.
-- Every `/api/*` request needs the token, as a session cookie set by
-  `POST /api/login`, an `Authorization: Bearer` header, an `X-Marble-Token`
-  header, or a `token` query parameter for scripted access.
-- Mutating requests with an `Origin` header must match the `Host` that served
-  the page.
+- Serving off loopback without a token is refused at startup, and a token-less
+  listener still answers only loopback peers.
+- Every request, including `/healthz`, login, logout, public webhook or shared
+  page routes, server-sent events, and the terminal WebSocket upgrade, must carry
+  exactly one valid `Host` header before routing. Missing, duplicate, malformed,
+  or unlisted authorities receive `421` with `invalid_host`; the page shell is
+  not served for those requests.
+- The implicit host allowlist contains `localhost`, loopback IP literals, and
+  the bind IP, each only at the listening port (a missing port is meaningful only
+  for a listener on port 80 or 443). A DNS name passed to `--host` is trusted as
+  that exact bind identity as well. Marble also trusts the machine's Tailscale
+  IPv4 address and MagicDNS name when `tailscale` can report them, plus exact
+  non-wildcard DNS and IP subject alternative names on the certificate loaded
+  with `--tls-cert`.
+- Public ingress names or addresses are configured explicitly. Repeat
+  `--allowed-host HOST[:PORT]` on `serve` or `install-service`, or set
+  `GLASS_MARBLE_ALLOWED_HOSTS` to a comma- or whitespace-separated list. Entries
+  may be DNS names or IP literals, optionally with a port; a portless entry
+  accepts the listener port and the default HTTP/HTTPS ingress ports for that
+  exact host. For example:
+  `--allowed-host dev.glass.marble --allowed-host 100.98.115.95:4783`.
+- When a token is configured, private `/api/*` requests need it as a session
+  cookie set by `POST /api/login`, an `Authorization: Bearer` header, an
+  `X-Marble-Token` header, or a `token` query parameter for scripted access.
+  Public webhook, channel-event, and shared-page routes keep their own
+  capability authentication.
+- Mutating browser requests that use cookie authentication or token-less
+  loopback access must carry an `Origin` whose scheme, host, and port are in the
+  host allowlist, or `Sec-Fetch-Site: same-origin`. The scheme must match the
+  transport except for an explicitly trusted public ingress in front of a
+  loopback listener. Non-browser clients with a valid bearer, explicit-header,
+  or query token may omit `Origin` for scripts. The origin is never accepted
+  merely because it textually matches an unvalidated `Host` header.
 - Request heads are bounded and bodies over 256 KiB are rejected before reading.
 - Token comparisons run in constant time.
 

@@ -28,9 +28,9 @@ use crate::worker::{CancelRegistry, SteerSink, TurnCommand, TurnRequest, TurnSen
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, mpsc};
 use std::time::Duration;
 
 mod accounts;
@@ -176,6 +176,7 @@ impl Response {
             304 => "Not Modified",
             409 => "Conflict",
             413 => "Payload Too Large",
+            421 => "Misdirected Request",
             429 => "Too Many Requests",
             500 => "Internal Server Error",
             502 => "Bad Gateway",
@@ -252,27 +253,382 @@ impl RequestHead {
             .find(|(key, _)| *key == name)
             .map(|(_, value)| value.trim())
     }
+}
 
-    /// Cross-site guard for mutating requests: a present `Origin` must match the
-    /// `Host` that served the page.
-    pub fn same_origin(&self) -> bool {
-        let Some(origin) = self.header("origin") else {
-            return true;
-        };
-        let origin_authority = origin
-            .trim_end_matches('/')
-            .split_once("://")
-            .map(|(_, rest)| rest)
-            .unwrap_or(origin.trim_end_matches('/'));
-        match self.header("host") {
-            Some(host) => host_of(host).eq_ignore_ascii_case(origin_authority),
-            None => false,
+/// Environment variable holding extra comma- or whitespace-separated public
+/// host authorities that may serve this instance.
+pub const ALLOWED_HOSTS_ENV: &str = "GLASS_MARBLE_ALLOWED_HOSTS";
+
+/// Validate operator-supplied `--allowed-host` entries before startup. Error
+/// text deliberately does not echo the entry: authority configuration is not a
+/// secret, but a mistaken `user:password@host` value must never reach a log.
+pub fn validate_allowed_host_entries(entries: &[String]) -> Result<(), String> {
+    for (index, entry) in entries.iter().enumerate() {
+        if parse_trusted_host(entry).is_none() {
+            return Err(format!(
+                "invalid allowed-host entry {}: use host, host:port, [ipv6], or [ipv6]:port",
+                index + 1
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// One normalized host identity. IP literals are compared in canonical form;
+/// DNS names are case-insensitive exact matches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HostKey {
+    Name(String),
+    Ip(IpAddr),
+}
+
+impl HostKey {
+    fn is_loopback(&self) -> bool {
+        match self {
+            Self::Name(name) => name == "localhost",
+            Self::Ip(IpAddr::V4(address)) => address.is_loopback(),
+            Self::Ip(IpAddr::V6(address)) => {
+                address.is_loopback()
+                    || address
+                        .to_ipv4_mapped()
+                        .is_some_and(|mapped| mapped.is_loopback())
+            }
         }
     }
 }
 
-fn host_of(authority: &str) -> &str {
-    authority.split('/').next().unwrap_or(authority)
+/// An explicitly trusted public identity. A missing port means the listening
+/// port and the default ingress ports are accepted for that exact host; an
+/// explicit port is exact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TrustedHost {
+    host: HostKey,
+    port: Option<u16>,
+}
+
+/// Parse one authority without userinfo, path, query, fragment, whitespace, or
+/// a bare IPv6 literal. DNS names are normalized to lowercase and one root
+/// trailing dot is ignored.
+fn parse_host_authority(value: &str) -> Option<(HostKey, Option<u16>)> {
+    let value = value.trim();
+    if value.is_empty()
+        || value
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return None;
+    }
+    if let Some(rest) = value.strip_prefix('[') {
+        let close = rest.find(']')?;
+        let ip = rest[..close].parse::<IpAddr>().ok()?;
+        let port = parse_authority_port(&rest[close + 1..])?;
+        return Some((HostKey::Ip(ip), port));
+    }
+    if value.contains('[') || value.contains(']') || value.matches(':').count() > 1 {
+        return None;
+    }
+    let (host, port) = match value.split_once(':') {
+        Some((host, port)) => {
+            if port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            (host, Some(port.parse::<u16>().ok()?))
+        }
+        None => (value, None),
+    };
+    if host.is_empty()
+        || host
+            .chars()
+            .any(|character| matches!(character, '/' | '\\' | '@' | '?' | '#'))
+    {
+        return None;
+    }
+    if host == "*" {
+        return None;
+    }
+    let key = if let Ok(ip) = host.parse::<IpAddr>() {
+        HostKey::Ip(ip)
+    } else {
+        // A root trailing dot belongs to the DNS-name form, not to an IP
+        // literal: numeric spellings must not become alternate loopback
+        // identities merely because a resolver may treat them as shorthand.
+        let host = host.strip_suffix('.').unwrap_or(host);
+        if !valid_dns_name(host) {
+            return None;
+        }
+        HostKey::Name(host.to_ascii_lowercase())
+    };
+    Some((key, port))
+}
+
+/// Conservative DNS-name syntax for Host and Origin authorities. International
+/// names are accepted in their ASCII punycode form, which is the form browsers
+/// serialize into these headers.
+fn valid_dns_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 253 || !name.is_ascii() {
+        return false;
+    }
+    name.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '-')
+    })
+}
+
+fn parse_authority_port(value: &str) -> Option<Option<u16>> {
+    if value.is_empty() {
+        return Some(None);
+    }
+    let port = value.strip_prefix(':')?;
+    if port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    port.parse::<u16>().ok().map(Some)
+}
+
+/// Parse one operator-configured public host. `http://` and `https://` are
+/// accepted for convenience, but paths and credentials are not.
+fn parse_trusted_host(value: &str) -> Option<TrustedHost> {
+    let mut authority = value.trim();
+    if let Some((scheme, rest)) = authority.split_once("://") {
+        if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+            return None;
+        }
+        authority = rest;
+    }
+    if authority.is_empty()
+        || authority
+            .chars()
+            .any(|character| matches!(character, '/' | '\\' | '@' | '?' | '#'))
+    {
+        return None;
+    }
+    let (host, port) = parse_host_authority(authority)?;
+    Some(TrustedHost { host, port })
+}
+
+/// The authorities this listener deliberately serves. Loopback identities are
+/// implicit and port-strict; public names and addresses must be discovered or
+/// configured explicitly so a rebinding domain cannot simply choose them.
+#[derive(Debug, Clone)]
+struct HostAllowlist {
+    listener_ip: IpAddr,
+    listener_port: u16,
+    trusted: Vec<TrustedHost>,
+}
+
+impl HostAllowlist {
+    fn for_listener(address: SocketAddr) -> Self {
+        let mut allowlist = Self {
+            listener_ip: address.ip(),
+            listener_port: address.port(),
+            trusted: Vec::new(),
+        };
+        if let Ok(configured) = std::env::var(ALLOWED_HOSTS_ENV) {
+            for entry in configured
+                .split(|character: char| character == ',' || character.is_whitespace())
+                .filter(|entry| !entry.is_empty())
+            {
+                match parse_trusted_host(entry) {
+                    Some(host) => allowlist.add_trusted(host),
+                    None => {
+                        tracing::warn!("ignoring an invalid entry in GLASS_MARBLE_ALLOWED_HOSTS")
+                    }
+                }
+            }
+        }
+        for host in tailscale_trusted_hosts() {
+            allowlist.add_trusted(host.clone());
+        }
+        allowlist
+    }
+
+    fn add_trusted(&mut self, host: TrustedHost) {
+        if !self.trusted.contains(&host) {
+            self.trusted.push(host);
+        }
+    }
+
+    fn extend_configured(&mut self, entries: &[String]) {
+        for entry in entries {
+            if let Some(host) = parse_trusted_host(entry) {
+                self.add_trusted(host);
+            }
+        }
+    }
+
+    /// The single syntactically valid Host authority on a request.
+    fn request_host(&self, head: &RequestHead) -> Option<(HostKey, Option<u16>)> {
+        let mut values = head
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("host"));
+        let (_, authority) = values.next()?;
+        if values.next().is_some() {
+            return None;
+        }
+        parse_host_authority(authority)
+    }
+
+    /// HTTP/1.1 requires exactly one Host field, and it must name an authority
+    /// this listener intentionally serves.
+    fn request_host_allowed(&self, head: &RequestHead) -> bool {
+        let Some((host, port)) = self.request_host(head) else {
+            return false;
+        };
+        self.host_allowed(&host, port)
+    }
+
+    fn host_allowed(&self, host: &HostKey, port: Option<u16>) -> bool {
+        if host.is_loopback() {
+            return self.strict_listener_port(port);
+        }
+        if !self.listener_ip.is_unspecified()
+            && matches!(host, HostKey::Ip(ip) if *ip == self.listener_ip)
+            && self.strict_listener_port(port)
+        {
+            return true;
+        }
+        self.trusted
+            .iter()
+            .any(|trusted| trusted.host == *host && self.trusted_host_port_matches(trusted, port))
+    }
+
+    fn strict_listener_port(&self, port: Option<u16>) -> bool {
+        match port {
+            Some(port) => port == self.listener_port,
+            // A missing port means the scheme default. This port serves plain
+            // HTTP and HTTPS together, so either default is meaningful only
+            // when the listener itself is on a default port.
+            None => self.listener_port == 80 || self.listener_port == 443,
+        }
+    }
+
+    fn trusted_host_port_matches(&self, trusted: &TrustedHost, port: Option<u16>) -> bool {
+        match trusted.port {
+            Some(expected) => match port {
+                Some(actual) => actual == expected,
+                None => expected == 80 || expected == 443,
+            },
+            None => {
+                port.is_none() || port == Some(self.listener_port) || matches!(port, Some(80 | 443))
+            }
+        }
+    }
+
+    fn origin_allowed(&self, origin: &str, tls: bool) -> bool {
+        let Some((secure, host, port)) = parse_origin(origin) else {
+            return false;
+        };
+        let trusted_public = self.trusted.iter().any(|trusted| {
+            trusted.host == host && self.trusted_origin_port_matches(trusted, port, secure)
+        });
+        if !self.origin_host_allowed(&host, port, trusted_public) {
+            return false;
+        }
+        // Reverse-proxy ingress normally terminates TLS in front of the
+        // loopback listener, so a trusted public identity on a loopback server
+        // cannot infer the browser scheme from this hop. Loopback and every
+        // directly bound identity are stricter: there the scheme is part of
+        // the origin and must match this transport exactly.
+        let possibly_proxied =
+            trusted_public && self.listener_ip.is_loopback() && !host.is_loopback();
+        if !possibly_proxied && secure != tls {
+            return false;
+        }
+        true
+    }
+
+    fn origin_host_allowed(&self, host: &HostKey, port: u16, trusted_public: bool) -> bool {
+        if host.is_loopback() {
+            return port == self.listener_port;
+        }
+        if !self.listener_ip.is_unspecified()
+            && matches!(host, HostKey::Ip(ip) if *ip == self.listener_ip)
+            && port == self.listener_port
+        {
+            return true;
+        }
+        trusted_public
+    }
+
+    fn trusted_origin_port_matches(&self, trusted: &TrustedHost, port: u16, secure: bool) -> bool {
+        match trusted.port {
+            Some(expected) => port == expected,
+            None => port == self.listener_port || port == if secure { 443 } else { 80 },
+        }
+    }
+}
+
+/// Parse the exact serialized origin browsers send: scheme, authority, and no
+/// path. Default ports are made explicit here.
+fn parse_origin(origin: &str) -> Option<(bool, HostKey, u16)> {
+    if origin.is_empty()
+        || origin
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return None;
+    }
+    let (scheme, authority) = origin.split_once("://")?;
+    let secure = if scheme.eq_ignore_ascii_case("http") {
+        false
+    } else if scheme.eq_ignore_ascii_case("https") {
+        true
+    } else {
+        return None;
+    };
+    if authority.is_empty()
+        || authority.contains('/')
+        || authority
+            .chars()
+            .any(|character| matches!(character, '\\' | '@' | '?' | '#'))
+    {
+        return None;
+    }
+    let (host, explicit_port) = parse_host_authority(authority)?;
+    let port = explicit_port.unwrap_or(if secure { 443 } else { 80 });
+    Some((secure, host, port))
+}
+
+fn tailscale_trusted_hosts() -> &'static [TrustedHost] {
+    static HOSTS: OnceLock<Vec<TrustedHost>> = OnceLock::new();
+    HOSTS.get_or_init(|| {
+        let mut hosts = Vec::new();
+        if let Some(name) = crate::tls::tailscale_dns_name()
+            && let Some(host) = parse_trusted_host(&name)
+        {
+            hosts.push(host);
+        }
+        if let Some(ip) = crate::tls::tailscale_ipv4()
+            && let Some(host) = parse_trusted_host(&ip)
+        {
+            hosts.push(host);
+        }
+        hosts
+    })
+}
+
+fn exactly_one_header<'a>(head: &'a RequestHead, name: &str) -> Result<Option<&'a str>, ()> {
+    let mut values = head
+        .headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case(name));
+    let Some((_, value)) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(());
+    }
+    Ok(Some(value))
+}
+
+fn is_mutating_method(method: &str) -> bool {
+    !matches!(method, "GET" | "HEAD" | "OPTIONS")
 }
 
 /// Percent-decoding for a path segment: no `+` handling, which is a query-only
@@ -359,6 +715,33 @@ impl AccessPolicy {
         self.token
             .as_deref()
             .map(|token| constant_time_eq(token, candidate))
+            .unwrap_or(false)
+    }
+
+    /// Whether the request carries the configured token through a non-cookie
+    /// credential channel. Cookie authentication is ambient browser authority;
+    /// bearer, explicit header, and scripted query credentials are not.
+    fn non_cookie_token_authorized(&self, head: &RequestHead) -> bool {
+        let Some(token) = self.token.as_deref() else {
+            return false;
+        };
+        if head
+            .header("authorization")
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .map(|candidate| constant_time_eq(token, candidate.trim()))
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        if head
+            .header("x-marble-token")
+            .map(|candidate| constant_time_eq(token, candidate.trim()))
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        head.query_param("token")
+            .map(|candidate| constant_time_eq(token, &candidate))
             .unwrap_or(false)
     }
 
@@ -576,6 +959,7 @@ pub struct MarbleServer {
     channel_sends: Mutex<BTreeSet<String>>,
     media_uploads_active: Arc<AtomicUsize>,
     listener: TcpListener,
+    host_allowlist: HostAllowlist,
     state: Arc<Mutex<ProductState>>,
     state_cache: Arc<RwLock<(u64, Arc<ProductState>)>>,
     store: Option<Arc<StateStore>>,
@@ -1115,6 +1499,12 @@ impl AsyncChannelAdmission {
 
 impl MarbleServer {
     pub fn new(parts: MarbleServerParts) -> Self {
+        let host_allowlist = HostAllowlist::for_listener(
+            parts
+                .listener
+                .local_addr()
+                .expect("glass-marble listener bound to a local address"),
+        );
         let (initial_revision, initial_snapshot) = {
             let mut state = parts.state.lock().unwrap_or_else(|e| e.into_inner());
             state.ensure_entry_ids();
@@ -1147,6 +1537,7 @@ impl MarbleServer {
             channel_sends: Mutex::new(BTreeSet::new()),
             media_uploads_active: Arc::new(AtomicUsize::new(0)),
             listener: parts.listener,
+            host_allowlist,
             state: parts.state,
             state_cache: Arc::new(RwLock::new((initial_revision, initial_snapshot))),
             store: parts.store,
@@ -1171,9 +1562,33 @@ impl MarbleServer {
         }
     }
 
+    /// Trust additional public ingress identities. Entries are validated by the
+    /// CLI before startup; invalid entries are ignored rather than widening the
+    /// allowlist.
+    pub fn with_allowed_hosts(mut self, entries: Vec<String>) -> Self {
+        self.host_allowlist.extend_configured(&entries);
+        self
+    }
+
     /// Serve https on the same port next to plain http.
     pub fn with_tls(mut self, tls: Arc<crate::tls::TlsIdentity>) -> Self {
         crate::human::set_secure_transport(true);
+        for host in &tls.ingress_hosts {
+            // Certificate IP SANs are stored as literals rather than authority
+            // strings, so IPv6 values do not carry the brackets the operator
+            // configuration format requires.
+            let trusted = host
+                .parse::<IpAddr>()
+                .ok()
+                .map(|ip| TrustedHost {
+                    host: HostKey::Ip(ip),
+                    port: None,
+                })
+                .or_else(|| parse_trusted_host(host));
+            if let Some(host) = trusted {
+                self.host_allowlist.add_trusted(host);
+            }
+        }
         self.tls = Some(tls);
         self
     }
@@ -1431,10 +1846,15 @@ impl MarbleServer {
     }
 
     /// Route one request without transport, used by tests. Treat the harness
-    /// as loopback: production always supplies the socket peer, while several
-    /// loopback-only callbacks need a realistic caller even in direct tests.
+    /// as a same-origin browser on loopback: production always supplies the
+    /// socket peer and transport security, while several loopback-only
+    /// callbacks need a realistic caller even in direct tests.
     pub fn handle(&self, method: &str, target: &str, body: &str) -> (u16, String) {
-        self.handle_request_from(&RequestHead::new(method, target), body, "127.0.0.1")
+        let host = self.local_addr().to_string();
+        let head = RequestHead::new(method, target)
+            .with_header("host", &host)
+            .with_header("sec-fetch-site", "same-origin");
+        self.handle_request_from(&head, body, "127.0.0.1")
             .into_parts()
     }
 
@@ -1445,7 +1865,25 @@ impl MarbleServer {
     /// Route one request together with the caller that sent it, so login
     /// failures can be throttled per address.
     pub fn handle_request_from(&self, head: &RequestHead, body: &str, peer: &str) -> Response {
-        self.handle_request_from_bytes(head, body, None, peer)
+        self.handle_request_from_bytes(head, body, None, peer, false)
+    }
+
+    /// Browser mutations may not rely on ambient cookie or token-less loopback
+    /// authority across origins. A valid non-cookie token remains usable by
+    /// scripts without browser origin metadata.
+    fn browser_mutation_allowed(&self, head: &RequestHead, tls: bool) -> bool {
+        match exactly_one_header(head, "origin") {
+            Err(()) => return false,
+            Ok(Some(origin)) => return self.host_allowlist.origin_allowed(origin, tls),
+            Ok(None) => {}
+        }
+        if self.policy.non_cookie_token_authorized(head) {
+            return true;
+        }
+        matches!(
+            exactly_one_header(head, "sec-fetch-site"),
+            Ok(Some(value)) if value.eq_ignore_ascii_case("same-origin")
+        )
     }
 
     fn handle_request_from_bytes(
@@ -1454,7 +1892,22 @@ impl MarbleServer {
         body: &str,
         raw_body: Option<&[u8]>,
         peer: &str,
+        transport_tls: bool,
     ) -> Response {
+        // The transport validates Host before routing. Direct callers normally
+        // omit transport metadata, but when they do supply a Host authority it
+        // must obey the same boundary rather than becoming a routing bypass.
+        if head
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("host"))
+            && !self.host_allowlist.request_host_allowed(head)
+        {
+            return Response::error(421, "invalid_host");
+        }
+        if !self.policy.requires_token() && !peer.is_empty() && !is_loopback_peer(peer) {
+            return Response::error(403, "loopback_only");
+        }
         let path = head.path();
         if head.method == "GET" && (path == "/" || path == "/index.html") {
             return Response::html(STATIC_HTML)
@@ -1544,10 +1997,13 @@ impl MarbleServer {
             );
         }
         if head.method == "POST" && path == "/api/login" {
+            if !self.browser_mutation_allowed(head, transport_tls) {
+                return Response::error(403, "cross_origin_request");
+            }
             return self.login(body, peer);
         }
         if head.method == "POST" && path == "/api/logout" {
-            if !head.same_origin() {
+            if !self.browser_mutation_allowed(head, transport_tls) {
                 return Response::error(403, "cross_origin_request");
             }
             return Response::json(200, json!({"ok": true})).with_header(
@@ -1604,7 +2060,7 @@ impl MarbleServer {
         if !self.policy.authorize(head) {
             return Response::error(401, "unauthorized");
         }
-        if head.method == "POST" && !head.same_origin() {
+        if is_mutating_method(&head.method) && !self.browser_mutation_allowed(head, transport_tls) {
             return Response::error(403, "cross_origin_request");
         }
         if head.method == "GET" && path == "/api/desktop/status" {
@@ -12695,6 +13151,14 @@ This turn retries stopped work. Use every captured teammate result below instead
             served += 1;
             let head_text = String::from_utf8_lossy(&head_bytes).to_string();
             let head = parse_head(&head_text);
+            if !self.host_allowlist.request_host_allowed(&head) {
+                self.log_request(peer, head_bytes.len(), &head, 421, started, tls);
+                return write_response(&mut conn, Response::error(421, "invalid_host"), false);
+            }
+            if !self.policy.requires_token() && !is_loopback_peer(peer) {
+                self.log_request(peer, head_bytes.len(), &head, 403, started, tls);
+                return write_response(&mut conn, Response::error(403, "loopback_only"), false);
+            }
             if head.method == "POST"
                 && head.path() == "/api/attachments"
                 && !self.policy.authorize(&head)
@@ -12733,7 +13197,7 @@ This turn retries stopped work. Use every captured teammate result below instead
                 return self.stream_events(&head, &mut conn);
             }
             if head.method == "GET" && head.path() == "/api/terminal/ws" {
-                match self.terminal_ws_upgrade(&head) {
+                match self.terminal_ws_upgrade(&head, tls) {
                     Ok((subscription, accept_key)) => {
                         self.log_request(peer, head_bytes.len(), &head, 101, started, tls);
                         return self.stream_terminal_ws(conn, &accept_key, subscription);
@@ -12750,7 +13214,7 @@ This turn retries stopped work. Use every captured teammate result below instead
             } else if !tls && carries_secret(&head, &body) {
                 Response::error(403, "secret_needs_https")
             } else {
-                self.handle_request_from_bytes(&head, &body, Some(&raw_body), peer)
+                self.handle_request_from_bytes(&head, &body, Some(&raw_body), peer, tls)
             };
             let status = response.status;
             self.log_request(peer, head_bytes.len(), &head, status, started, tls);
@@ -12767,11 +13231,12 @@ This turn retries stopped work. Use every captured teammate result below instead
     fn terminal_ws_upgrade(
         &self,
         head: &RequestHead,
+        tls: bool,
     ) -> Result<(TerminalSubscription, String), Response> {
         if !self.policy.authorize(head) {
             return Err(Response::error(401, "unauthorized"));
         }
-        if !head.same_origin() {
+        if !self.browser_mutation_allowed(head, tls) {
             return Err(Response::error(403, "cross_origin_request"));
         }
         let connection_upgrade = head
@@ -16141,19 +16606,16 @@ mod tests {
 
     #[test]
     fn cross_origin_posts_are_rejected() {
-        let same = RequestHead::new("POST", "/api/turns")
-            .with_header("host", "127.0.0.1:4783")
-            .with_header("origin", "http://127.0.0.1:4783");
-        assert!(same.same_origin());
-        let foreign = RequestHead::new("POST", "/api/turns")
-            .with_header("host", "127.0.0.1:4783")
-            .with_header("origin", "https://evil.example");
-        assert!(!foreign.same_origin());
-        assert!(
-            !RequestHead::new("POST", "/api/turns")
-                .with_header("origin", "https://evil.example")
-                .same_origin()
-        );
+        let hosts = HostAllowlist {
+            listener_ip: IpAddr::from([127, 0, 0, 1]),
+            listener_port: 4783,
+            trusted: Vec::new(),
+        };
+        assert!(hosts.origin_allowed("http://127.0.0.1:4783", false));
+        assert!(!hosts.origin_allowed("https://evil.example", false));
+        assert!(!hosts.origin_allowed("https://127.0.0.1:4783", false));
+        assert!(!hosts.origin_allowed("http://127.0.0.1:9999", false));
+        assert!(!hosts.origin_allowed("http://127.0.0.1:4783/path", false));
     }
 
     #[test]

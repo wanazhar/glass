@@ -16,6 +16,9 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 pub struct TlsIdentity {
     pub config: Arc<ServerConfig>,
     pub leaf_sha256: [u8; 32],
+    /// DNS names and IP literals the leaf certificate is issued for. These are
+    /// ingress identities the HTTP host allowlist may trust exactly.
+    pub ingress_hosts: Vec<String>,
 }
 
 impl TlsIdentity {
@@ -39,6 +42,7 @@ pub fn load_identity(cert_path: &Path, key_path: &Path) -> Result<TlsIdentity, S
         return Err(format!("{} has no CERTIFICATE block", cert_path.display()));
     }
     let leaf_sha256 = sha256(certificates[0].as_ref());
+    let ingress_hosts = certificate_ingress_hosts(certificates[0].as_ref());
     let key = private_key(&key_text).map_err(|error| format!("{}: {error}", key_path.display()))?;
     let provider = rustls::crypto::ring::default_provider();
     let config = ServerConfig::builder_with_provider(provider.into())
@@ -50,7 +54,44 @@ pub fn load_identity(cert_path: &Path, key_path: &Path) -> Result<TlsIdentity, S
     Ok(TlsIdentity {
         config: Arc::new(config),
         leaf_sha256,
+        ingress_hosts,
     })
+}
+
+/// Exact DNS and IP subject alternative names on a leaf certificate. Wildcard
+/// DNS names are intentionally not ingress identities for Host validation.
+fn certificate_ingress_hosts(der: &[u8]) -> Vec<String> {
+    use x509_parser::prelude::{FromDer, GeneralName, X509Certificate};
+
+    let Ok((_, certificate)) = X509Certificate::from_der(der) else {
+        return Vec::new();
+    };
+    let mut hosts = Vec::new();
+    if let Ok(Some(san)) = certificate.subject_alternative_name() {
+        for name in &san.value.general_names {
+            let host = match name {
+                GeneralName::DNSName(name) if !name.starts_with("*.") => {
+                    Some(name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase())
+                }
+                GeneralName::IPAddress(bytes) if bytes.len() == 4 => Some(
+                    std::net::Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]).to_string(),
+                ),
+                GeneralName::IPAddress(bytes) if bytes.len() == 16 => {
+                    let mut octets = [0u8; 16];
+                    octets.copy_from_slice(bytes);
+                    Some(std::net::Ipv6Addr::from(octets).to_string())
+                }
+                _ => None,
+            };
+            if let Some(host) = host
+                && !host.is_empty()
+                && !hosts.contains(&host)
+            {
+                hosts.push(host);
+            }
+        }
+    }
+    hosts
 }
 
 /// What `tls-cert` produced, for the operator and the report.
@@ -173,7 +214,7 @@ fn self_signed(cert: &Path, key: &Path, dns_name: Option<&str>) -> Result<(), St
 }
 
 /// This machine's MagicDNS name, from `tailscale status --json`.
-fn tailscale_dns_name() -> Option<String> {
+pub(crate) fn tailscale_dns_name() -> Option<String> {
     let output = Command::new("tailscale")
         .arg("status")
         .arg("--json")
@@ -187,7 +228,7 @@ fn tailscale_dns_name() -> Option<String> {
     Some(name.trim_end_matches('.').to_string())
 }
 
-fn tailscale_ipv4() -> Option<String> {
+pub(crate) fn tailscale_ipv4() -> Option<String> {
     let output = Command::new("tailscale")
         .arg("ip")
         .arg("-4")

@@ -499,7 +499,7 @@ fn token_protected_state_requires_login_and_accepts_the_cookie() {
     assert_eq!(status, 401);
 
     let response = server.handle_request(
-        &RequestHead::new("POST", "/api/login"),
+        &RequestHead::new("POST", "/api/login").with_header("sec-fetch-site", "same-origin"),
         r#"{"token":"s3cret"}"#,
     );
     assert_eq!(response.status, 200);
@@ -520,9 +520,10 @@ fn token_protected_state_requires_login_and_accepts_the_cookie() {
 #[test]
 fn cross_origin_mutations_are_refused() {
     let server = free_server(test_state());
+    let host = server.local_addr().to_string();
     let response = server.handle_request(
         &RequestHead::new("POST", "/api/turns")
-            .with_header("host", "100.64.0.5:4783")
+            .with_header("host", &host)
             .with_header("origin", "https://attacker.example"),
         r#"{"text":"hi"}"#,
     );
@@ -590,7 +591,10 @@ fn static_assets_have_types_cache_policy_and_do_not_require_unlocking() {
         );
     }
     assert_eq!(server.handle("GET", "/api/state", "").0, 401);
-    let logout = server.handle_request(&RequestHead::new("POST", "/api/logout"), "{}");
+    let logout = server.handle_request(
+        &RequestHead::new("POST", "/api/logout").with_header("sec-fetch-site", "same-origin"),
+        "{}",
+    );
     assert_eq!(logout.status, 200);
     assert!(
         logout
@@ -598,9 +602,10 @@ fn static_assets_have_types_cache_policy_and_do_not_require_unlocking() {
             .iter()
             .any(|(key, value)| key == "Set-Cookie" && value.contains("Max-Age=0"))
     );
+    let host = server.local_addr().to_string();
     let cross_origin = RequestHead::new("POST", "/api/logout")
         .with_header("Origin", "https://other.example")
-        .with_header("Host", "localhost");
+        .with_header("Host", &host);
     assert_eq!(server.handle_request(&cross_origin, "{}").status, 403);
     assert_eq!(
         free_server(ProductState::default())
@@ -631,7 +636,10 @@ fn oversized_bodies_are_rejected_before_reading() {
     let mut stream = connect(port);
     stream
         .write_all(
-            b"POST /api/turns HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 9999999\r\n\r\n",
+            format!(
+                "POST /api/turns HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 9999999\r\n\r\n"
+            )
+            .as_bytes(),
         )
         .unwrap();
     let mut response = String::new();
@@ -707,7 +715,8 @@ fn chunked_request_bodies_are_decoded() {
     stream
         .write_all(
             format!(
-                "POST /api/login HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+                "POST /api/login HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+                 Origin: http://127.0.0.1:{port}\r\n\
                  Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\
                  Connection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
                 body.len()
@@ -744,7 +753,7 @@ fn event_stream_greets_a_quiet_connection_immediately() {
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
     stream
-        .write_all(b"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        .write_all(format!("GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes())
         .unwrap();
     let mut response = String::new();
     let mut buffer = [0; 1024];
@@ -813,7 +822,7 @@ fn event_stream_replays_from_a_cursor() {
     );
     for cursor in [0, 999] {
         let mut stream = connect(port);
-        write!(stream, "GET /api/events?since={cursor} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+        write!(stream, "GET /api/events?since={cursor} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
@@ -949,7 +958,10 @@ fn think_blocks_are_split_in_sse_journal_and_persisted_reply() {
     });
     let mut stream = connect(port);
     stream
-        .write_all(b"GET /api/events?since=0 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        .write_all(
+            format!("GET /api/events?since=0 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                .as_bytes(),
+        )
         .unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -3162,7 +3174,7 @@ fn repeated_login_failures_are_throttled_per_caller() {
 
     // Another address is unaffected, so one attacker cannot lock the owner out.
     let response = server.handle_request_from(
-        &RequestHead::new("POST", "/api/login"),
+        &RequestHead::new("POST", "/api/login").with_header("sec-fetch-site", "same-origin"),
         r#"{"token":"s3cret"}"#,
         "100.64.0.9",
     );
@@ -4548,7 +4560,7 @@ fn tls_get(port: u16, path: &str) -> String {
     let output = Command::new("sh")
         .arg("-c")
         .arg(format!(
-            "printf 'GET {path} HTTP/1.1\\r\\nHost: x\\r\\nConnection: close\\r\\n\\r\\n' | \
+            "printf 'GET {path} HTTP/1.1\\r\\nHost: localhost:{port}\\r\\nConnection: close\\r\\n\\r\\n' | \
              openssl s_client -connect 127.0.0.1:{port} -quiet -servername localhost 2>/dev/null"
         ))
         .output()
@@ -4615,7 +4627,10 @@ fn tls_and_plain_http_share_one_port() {
     // Plain HTTP keeps working on the same port.
     let mut stream = connect(port);
     stream
-        .write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .write_all(
+            format!("GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
         .unwrap();
     let mut plain = String::new();
     stream.read_to_string(&mut plain).unwrap();
@@ -4627,7 +4642,7 @@ fn tls_and_plain_http_share_one_port() {
     stream
         .write_all(
             format!(
-                "GET /api/tls-proof?nonce={nonce} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+                "GET /api/tls-proof?nonce={nonce} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
             )
             .as_bytes(),
         )
@@ -5253,7 +5268,8 @@ fn device_time_zone_reaches_the_agent_shell_and_rejects_paths() {
     ] {
         let prompt = format!("Report shell time for {zone}");
         let head = glass_marble::server::RequestHead::new("POST", "/api/turns")
-            .with_header("x-marble-time-zone", zone);
+            .with_header("x-marble-time-zone", zone)
+            .with_header("sec-fetch-site", "same-origin");
         let response = fixture.server.handle_request(
             &head,
             &json!({"marbleId": fixture.marble_id, "text": prompt}).to_string(),
@@ -5282,7 +5298,9 @@ fn paused_turns_keep_the_sending_devices_time_zone() {
         ("Second phone shell time", "Etc/UTC", "+0000"),
     ];
     for (prompt, zone, _) in turns {
-        let head = RequestHead::new("POST", "/api/turns").with_header("x-marble-time-zone", zone);
+        let head = RequestHead::new("POST", "/api/turns")
+            .with_header("x-marble-time-zone", zone)
+            .with_header("sec-fetch-site", "same-origin");
         let response = fixture.server.handle_request(
             &head,
             &json!({"marbleId": fixture.marble_id, "text": prompt}).to_string(),

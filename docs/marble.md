@@ -857,7 +857,19 @@ new `text` (and optionally `kind`) keeps the same id and use count instead of
 forgetting and re-adding it. Both surfaces offer Edit next to Forget, so a fact
 that has drifted out of date is one edit away rather than a loss.
 
-Limits are explicit: 200 facts, 280 characters each, 8 suggestions waiting.
+Owner-stated behavior corrections become active memory immediately. When a
+message or running-turn correction says something like “don’t ask stupid
+questions”, “stop using tmux”, or “from now on, use rg”, the host writes an
+explicit `behaviorRule` before the turn is admitted, so the rule is already in
+the turn's memory context. The accepted response and the `memory.correction`
+event carry the redacted owner quote (at most 200 characters), scope, memory id,
+and `undoRoute`. `POST /api/memory/{id}/undo` removes that correction; ordinary
+memory cannot be undone through that correction-specific route. Capture is
+conservative: ordinary work instructions such as “delete this file” or
+“navigate to the settings page” are not stored merely because they are
+imperative.
+
+Limits are explicit: 1000 facts, 2000 characters each, 8 suggestions waiting.
 
 ## Learning rules
 
@@ -1380,6 +1392,7 @@ recognition rather than falling back to a network service.
 | `/api/memory` | GET/POST | Read memory, or remember one statement (`text`, optional `kind`) |
 | `/api/memory/{id}/update` | POST | Correct one fact in place (`text`, optional `kind`) |
 | `/api/memory/{id}/forget` | POST | Forget one fact |
+| `/api/memory/{id}/undo` | POST | Undo one active owner-stated behavior correction |
 | `/api/memory/{id}/accept` and `/dismiss` | POST | Decide one suggestion |
 | `/api/routines` | GET/POST | Read routines, or add one (`title`, `prompt`, optional `schedule` and `offsetMinutes`); omitting `schedule` creates a trigger-only routine |
 | `/api/routines/{id}/update` | POST | Update writable routine fields; explicit `schedule: null` removes the clock schedule so the routine is trigger-only |

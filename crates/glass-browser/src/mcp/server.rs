@@ -746,6 +746,7 @@ pub async fn run_mcp_server_with_backend(
 }
 
 async fn run_mcp_server_local(cli: &Cli) -> BrowserResult<()> {
+    super::login_store::migrate_legacy_logins_at_startup();
     run_mcp_server_local_with_backend(cli, None).await
 }
 

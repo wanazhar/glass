@@ -153,6 +153,11 @@ impl Vault {
         })
     }
 
+    /// The host-private root the vault key, records and broker sockets live in.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     fn record_path(&self, id: &str) -> Result<PathBuf, String> {
         if id.is_empty()
             || id.len() > 128

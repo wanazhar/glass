@@ -100,6 +100,7 @@ pub struct BrowserTool {
 
 pub struct BrowserPool {
     binary: PathBuf,
+    login_broker: std::sync::RwLock<Option<Arc<crate::login_broker::LoginBroker>>>,
     tools: Vec<BrowserTool>,
     clients: Mutex<BrowserClients>,
     client_locks: Mutex<HashMap<BrowserSessionKey, Arc<Mutex<()>>>>,
@@ -117,8 +118,51 @@ pub struct BrowserPool {
 }
 
 impl BrowserPool {
+    /// Install the host-private login broker every lane child uses for
+    /// `browser_logins`. Lanes spawned before installation simply never serve
+    /// logins through files in Marble-managed browsers: installation happens
+    /// once at startup before any lane exists.
+    pub fn install_login_broker(&self, broker: Arc<crate::login_broker::LoginBroker>) {
+        *self
+            .login_broker
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = Some(broker);
+    }
+
+    /// Ticketed broker environment for one lane child, scoped to the lane's
+    /// durable profile so parallel marbles — whose profiles differ — can
+    /// never read each other's saved logins. A profiled lane keeps its logins
+    /// across conversations; a profile-less lane falls back to its
+    /// conversation workspace, which is never broader than the marble either.
+    fn login_broker_env(
+        &self,
+        workspace: &Path,
+        options: &BrowserSessionOptions,
+    ) -> Option<(PathBuf, String)> {
+        let broker = self
+            .login_broker
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()?;
+        let scope = options
+            .profile
+            .as_deref()
+            .map(|profile| format!("profile:{profile}"))
+            .unwrap_or_else(|| {
+                format!("workspace:{}", {
+                    use std::hash::{Hash, Hasher};
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    workspace.hash(&mut hasher);
+                    format!("{:016x}", hasher.finish())
+                })
+            });
+        let ticket = broker.issue_ticket(&scope).ok()?;
+        Some((broker.socket_path().to_path_buf(), ticket))
+    }
+
     pub fn new(binary: PathBuf) -> Result<Self, String> {
-        let mut client = Client::spawn(&binary, None, &[], &BrowserSessionOptions::default())?;
+        let mut client =
+            Client::spawn(&binary, None, &[], &BrowserSessionOptions::default(), None)?;
         let result = client.request("tools/list", json!({}), Duration::from_secs(10))?;
         let tools = result["tools"]
             .as_array()
@@ -138,6 +182,7 @@ impl BrowserPool {
         }
         Ok(Self {
             binary,
+            login_broker: std::sync::RwLock::new(None),
             tools,
             clients: Mutex::new(HashMap::new()),
             client_locks: Mutex::new(HashMap::new()),
@@ -1472,11 +1517,13 @@ impl BrowserPool {
         options: &BrowserSessionOptions,
     ) -> Result<Arc<Mutex<Client>>, String> {
         let Some(owner_key) = self.shared_owner_key(options) else {
+            let login_env = self.login_broker_env(workspace, options);
             return Ok(Arc::new(Mutex::new(Client::spawn(
                 &self.binary,
                 Some(workspace),
                 allowed_hosts,
                 options,
+                login_env,
             )?)));
         };
         let (owner, port) = self.acquire_shared_owner(workspace, options, &owner_key)?;
@@ -1507,6 +1554,7 @@ impl BrowserPool {
                 "the shared browser lane could not be isolated: {error}"
             ));
         }
+        let login_env = self.login_broker_env(workspace, options);
         let client = match Client::spawn_attached(
             &self.binary,
             Some(workspace),
@@ -1514,6 +1562,7 @@ impl BrowserPool {
             options,
             port,
             &target_id,
+            login_env,
         ) {
             Ok(client) => client,
             Err(error) => {
@@ -2311,6 +2360,52 @@ fn sanitize_login_response(result: &Value, action: Option<&str>) -> String {
     if result["isError"] != true && action == Some("load") {
         return "Signed in.".into();
     }
+    // Login names and site origins are metadata the agent needs to discover
+    // what it can load in a later session; the browser-side list output is
+    // already exactly those bounded pairs. Cookies, localStorage values and
+    // payload bytes never appear in any of these results, so save/delete and
+    // every failure stay status-only.
+    if result["isError"] != true && action == Some("list") {
+        let text = result["content"][0]["text"].as_str().unwrap_or_default();
+        // Pass through only the exact bounded shape the browser side emits:
+        // one `- name (origin)` per line, where names follow the login-name
+        // rules and origins are single-token http(s) URLs. Anything carrying
+        // unexpected content collapses back to the hidden placeholder rather
+        // than risking a credential-shaped byte in the transcript.
+        let valid_line = |line: &str| {
+            let Some(rest) = line.strip_prefix("- ") else {
+                return false;
+            };
+            let Some((name, origin)) = rest.rsplit_once(" (") else {
+                return false;
+            };
+            let origin = origin.strip_suffix(')').unwrap_or_default();
+            (1..=64).contains(&name.len())
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+                && origin.starts_with("http")
+                && origin.len() <= 256
+                && !origin.chars().any(char::is_whitespace)
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        let valid_list = lines.len() <= 80
+            && match lines.as_slice() {
+                [header]
+                    if *header
+                        == "No saved logins. Sign in to a site, then call {\"action\":\"save\",\"name\":\"<site>\"}." =>
+                {
+                    true
+                }
+                [header, entries @ ..] if *header == "Saved logins:" => {
+                    !entries.is_empty() && entries.iter().all(|line| valid_line(line))
+                }
+                _ => false,
+            };
+        if valid_list {
+            return text.to_owned();
+        }
+    }
     match (result["isError"] == true, action) {
         (true, Some(action)) => {
             format!("Browser login {action} failed; credential details are hidden.")
@@ -2897,6 +2992,7 @@ impl Client {
         workspace: Option<&Path>,
         allowed_hosts: &[String],
         options: &BrowserSessionOptions,
+        login_env: Option<(PathBuf, String)>,
     ) -> Result<Self, String> {
         Self::spawn_mode(
             binary,
@@ -2906,6 +3002,7 @@ impl Client {
             BrowserClientMode::Owned {
                 control_plane: false,
             },
+            login_env,
         )
     }
 
@@ -2922,6 +3019,9 @@ impl Client {
             BrowserClientMode::Owned {
                 control_plane: true,
             },
+            // The control plane only arbitrates targets; it never serves
+            // browser_logins, so it receives no login broker access.
+            None,
         )
     }
 
@@ -2932,6 +3032,7 @@ impl Client {
         options: &BrowserSessionOptions,
         port: u16,
         target_id: &str,
+        login_env: Option<(PathBuf, String)>,
     ) -> Result<Self, String> {
         Self::spawn_mode(
             binary,
@@ -2939,6 +3040,7 @@ impl Client {
             allowed_hosts,
             options,
             BrowserClientMode::Attached { port, target_id },
+            login_env,
         )
     }
 
@@ -2948,6 +3050,7 @@ impl Client {
         allowed_hosts: &[String],
         options: &BrowserSessionOptions,
         mode: BrowserClientMode<'_>,
+        login_env: Option<(PathBuf, String)>,
     ) -> Result<Self, String> {
         let mut command = Command::new(binary);
         for host in allowed_hosts {
@@ -3030,6 +3133,10 @@ impl Client {
             command.current_dir(workspace);
             let browser_home = browser_home_for_options(workspace, options);
             configure_browser_home(&mut command, &browser_home)?;
+        }
+        if let Some((socket, ticket)) = login_env.as_ref() {
+            command.env("GLASS_LOGIN_BROKER_SOCKET", socket);
+            command.env("GLASS_LOGIN_BROKER_TICKET", ticket);
         }
         let mut child = command
             .spawn()
@@ -4259,16 +4366,43 @@ for line in sys.stdin:
             "content":[{"type":"text","text":"alice / password=secret / token=one-time"}]
         });
         assert_eq!(sanitize_login_response(&result, Some("load")), "Signed in.");
-        for (action, expected) in [
-            ("save", "Login saved."),
-            ("delete", "Login removed."),
-            ("list", "Saved login names are hidden."),
-        ] {
+        for (action, expected) in [("save", "Login saved."), ("delete", "Login removed.")] {
             let response = sanitize_login_response(&result, Some(action));
             assert_eq!(response, expected);
             assert!(!response.contains("alice"));
             assert!(!response.contains("secret"));
             assert!(!response.contains("token"));
+        }
+        // a well-formed list passes names and origins through: the agent must
+        // be able to discover what it can load in a later session
+        let list = json!({
+            "isError":false,
+            "content":[{"type":"text","text":"Saved logins:\n- work (https://github.com)\n- mail.login-2 (https://mail.example.com)"}]
+        });
+        let response = sanitize_login_response(&list, Some("list"));
+        assert!(response.contains("work"), "{response}");
+        assert!(response.contains("https://github.com"), "{response}");
+        assert!(response.contains("mail.login-2"), "{response}");
+        let empty = json!({
+            "isError":false,
+            "content":[{"type":"text","text":"No saved logins. Sign in to a site, then call {\"action\":\"save\",\"name\":\"<site>\"}."}]
+        });
+        assert!(sanitize_login_response(&empty, Some("list")).starts_with("No saved logins"));
+        // anything outside the strict shape — including credential-shaped
+        // content — collapses back to the hidden placeholder
+        for bad in [
+            "Saved logins:\n- work (https://github.com) password=secret",
+            "Saved logins:\n- bad name with spaces (https://github.com)",
+            "Saved logins:\nwork https://github.com",
+            "alice / password=secret / token=one-time",
+        ] {
+            let result = json!({
+                "isError":false,
+                "content":[{"type":"text","text":bad}]
+            });
+            let response = sanitize_login_response(&result, Some("list"));
+            assert_eq!(response, "Saved login names are hidden.", "{bad}");
+            assert!(!response.contains("secret"), "{bad}");
         }
         let failed = json!({"isError":true,"content":[{"text":"password=secret"}]});
         let response = sanitize_login_response(&failed, Some("load"));
@@ -4415,6 +4549,7 @@ for line in sys.stdin:
         )
         .unwrap();
         let pool = BrowserPool {
+            login_broker: std::sync::RwLock::new(None),
             binary: PathBuf::new(),
             tools: ["browser_navigate", "browser_snapshot", "browser_click"]
                 .into_iter()
@@ -4464,6 +4599,7 @@ for line in sys.stdin:
         ));
         std::fs::create_dir_all(&workspace).unwrap();
         let pool = BrowserPool {
+            login_broker: std::sync::RwLock::new(None),
             binary: PathBuf::new(),
             tools: Vec::new(),
             clients: Mutex::new(HashMap::new()),
@@ -5770,4 +5906,84 @@ while True:
         continue
     threading.Thread(target=serve, args=(connection,), daemon=True).start()
 "#;
+
+    #[test]
+    fn login_broker_scopes_follow_the_lane_profile() {
+        let root = std::env::temp_dir().join(format!(
+            "glass-marble-login-scope-test-{}",
+            crate::next_request_id()
+        ));
+        let vault = std::sync::Arc::new(crate::vault::Vault::open(&root.join("vault")).unwrap());
+        let broker = std::sync::Arc::new(crate::login_broker::LoginBroker::start(vault).unwrap());
+        let pool = BrowserPool {
+            login_broker: std::sync::RwLock::new(None),
+            binary: PathBuf::new(),
+            tools: Vec::new(),
+            clients: Mutex::new(HashMap::new()),
+            client_locks: Mutex::new(HashMap::new()),
+            shared_owners: Mutex::new(HashMap::new()),
+            owner_locks: Mutex::new(HashMap::new()),
+            shared_targets: Mutex::new(HashMap::new()),
+            control_locks: Mutex::new(HashMap::new()),
+            download_locks: Mutex::new(HashMap::new()),
+            chromium_available: false,
+            last_used: Mutex::new(HashMap::new()),
+            snapshots: Mutex::new(HashMap::new()),
+            sensitive_snapshots: Mutex::new(std::collections::HashSet::new()),
+            origins: Mutex::new(HashMap::new()),
+            page_urls: Mutex::new(HashMap::new()),
+        };
+        // no broker installed: lanes get no broker environment at all
+        let workspace = root.join("workspace");
+        let options = BrowserSessionOptions {
+            profile: Some("marble-atlas".into()),
+            ..BrowserSessionOptions::default()
+        };
+        assert!(pool.login_broker_env(&workspace, &options).is_none());
+
+        pool.install_login_broker(broker);
+        let (socket, atlas_ticket) = pool.login_broker_env(&workspace, &options).unwrap();
+        assert!(
+            socket.exists(),
+            "the broker socket is the one env points at"
+        );
+        let (_, atlas_again) = pool.login_broker_env(&workspace, &options).unwrap();
+        assert_ne!(atlas_ticket, atlas_again, "each child gets a fresh ticket");
+
+        // a different marble profile yields a different scope: atlas's ticket
+        // cannot read marble-scope records and vice versa
+        let marble_options = BrowserSessionOptions {
+            profile: Some("marble-main".into()),
+            ..BrowserSessionOptions::default()
+        };
+        let (_, marble_ticket) = pool.login_broker_env(&workspace, &marble_options).unwrap();
+        for (ticket, name) in [(&atlas_ticket, "shared"), (&marble_ticket, "shared")] {
+            let mut stream = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+            use std::io::Write;
+            let payload = serde_json::json!({
+                "ticket": ticket, "op": "save", "name": name,
+                "payload": {"url":"https://example.com/","origin":"https://example.com","cookies":[{"name":"s","value":"v"}],"storage":{}}
+            });
+            stream.write_all(payload.to_string().as_bytes()).unwrap();
+            stream.write_all(b"\n").unwrap();
+            let mut reply = String::new();
+            std::io::Read::read_to_string(&mut stream, &mut reply).unwrap_or_default();
+        }
+        // each scope sees exactly its own record under the same login name
+        for ticket in [&atlas_ticket, &marble_ticket] {
+            let mut stream = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+            use std::io::Write;
+            let request = serde_json::json!({"ticket": ticket, "op": "list"});
+            stream.write_all(request.to_string().as_bytes()).unwrap();
+            stream.write_all(b"\n").unwrap();
+            use std::io::BufRead;
+            let mut line = String::new();
+            std::io::BufReader::new(stream)
+                .read_line(&mut line)
+                .unwrap();
+            let reply: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(reply["logins"].as_array().unwrap().len(), 1, "{reply}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -956,12 +956,11 @@ pub(crate) fn config_dir(kind: &str) -> std::path::PathBuf {
         .join(kind)
 }
 
-fn logins_dir() -> std::path::PathBuf {
+pub(crate) fn logins_dir() -> std::path::PathBuf {
     config_dir("logins")
 }
 
-/// The JSON file for `name` under [`config_dir`], after checking the name.
-pub(crate) fn named_path(kind: &str, tool: &str, name: &str) -> Result<std::path::PathBuf, String> {
+pub(crate) fn valid_login_name(tool: &str, name: &str) -> Result<(), String> {
     let valid = (1..=64).contains(&name.len())
         && name
             .chars()
@@ -972,6 +971,12 @@ pub(crate) fn named_path(kind: &str, tool: &str, name: &str) -> Result<std::path
             "{tool} name `{name}` must be 1-64 letters, digits, '.', '_' or '-', not starting with '.'."
         ));
     }
+    Ok(())
+}
+
+/// The JSON file for `name` under [`config_dir`], after checking the name.
+pub(crate) fn named_path(kind: &str, tool: &str, name: &str) -> Result<std::path::PathBuf, String> {
+    valid_login_name(tool, name)?;
     Ok(config_dir(kind).join(format!("{name}.json")))
 }
 
@@ -994,9 +999,11 @@ pub(crate) fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Re
 /// Page script returning the URL, origin and full localStorage as JSON.
 pub(crate) const READ_LOGIN_STORAGE: &str = "JSON.stringify({url: location.href, origin: location.origin, storage: Object.fromEntries(Array.from({length: Math.min(localStorage.length, 256)}, (_, i) => localStorage.key(i)).filter(k => k !== null).map(k => [k, localStorage.getItem(k)]))})";
 
-/// Write a login file from the `cookies` result and [`READ_LOGIN_STORAGE`].
+/// Persist a login from the `cookies` result and [`READ_LOGIN_STORAGE`]:
+/// through the host login broker into Marble's vault when brokered, or as a
+/// private file in standalone mode. The result is counts-only either way.
 pub(crate) fn save_login(name: &str, cookies: &str, page: &str) -> Result<String, String> {
-    let path = login_path(name)?;
+    valid_login_name("browser_logins", name)?;
     let cookies = evaluation_value(cookies)
         .map_err(|error| format!("browser_logins: could not read cookies: {error}"))?;
     let page = evaluation_value(page)
@@ -1013,8 +1020,14 @@ pub(crate) fn save_login(name: &str, cookies: &str, page: &str) -> Result<String
     let cookie_count = cookies.as_array().map_or(0, Vec::len);
     let storage_count = page["storage"].as_object().map_or(0, |s| s.len());
     let login = json!({"url": page["url"], "origin": origin, "cookies": cookies, "storage": page["storage"]});
-    write_private(&path, login.to_string().as_bytes())
-        .map_err(|e| format!("browser_logins: cannot write {}: {e}", path.display()))?;
+    if super::login_store::brokered() {
+        super::login_store::save_login(name, &login)
+            .map_err(|error| super::login_store::face_error(&error, name))?;
+    } else {
+        let path = login_path(name)?;
+        write_private(&path, login.to_string().as_bytes())
+            .map_err(|e| format!("browser_logins: cannot write {}: {e}", path.display()))?;
+    }
     Ok(format!(
         "Saved login \"{name}\" for {origin}: {cookie_count} cookies, {storage_count} localStorage keys. Load it later with {{\"action\":\"load\",\"name\":\"{name}\"}}."
     ))
@@ -1022,6 +1035,11 @@ pub(crate) fn save_login(name: &str, cookies: &str, page: &str) -> Result<String
 
 /// The saved login named `name`.
 pub(crate) fn read_login(name: &str) -> Result<Value, String> {
+    if super::login_store::brokered() {
+        valid_login_name("browser_logins", name)?;
+        return super::login_store::read_login(name)
+            .map_err(|error| super::login_store::face_error(&error, name));
+    }
     let path = login_path(name)?;
     let text = std::fs::read_to_string(&path)
         .map_err(|_| format!("browser_logins: no saved login named \"{name}\"."))?;
@@ -1061,6 +1079,19 @@ pub(crate) fn loaded_login(name: &str, login: &Value) -> String {
 }
 
 pub(crate) fn list_logins() -> Result<String, String> {
+    if super::login_store::brokered() {
+        let logins = super::login_store::list_logins()
+            .map_err(|error| super::login_store::face_error(&error, ""))?;
+        return Ok(if logins.is_empty() {
+            "No saved logins. Sign in to a site, then call {\"action\":\"save\",\"name\":\"<site>\"}.".into()
+        } else {
+            let lines: Vec<String> = logins
+                .iter()
+                .map(|(name, origin)| format!("- {name} ({origin})"))
+                .collect();
+            format!("Saved logins:\n{}", lines.join("\n"))
+        });
+    }
     let mut names: Vec<String> = std::fs::read_dir(logins_dir())
         .into_iter()
         .flatten()
@@ -1086,6 +1117,12 @@ pub(crate) fn list_logins() -> Result<String, String> {
 }
 
 pub(crate) fn delete_login(name: &str) -> Result<String, String> {
+    if super::login_store::brokered() {
+        valid_login_name("browser_logins", name)?;
+        return super::login_store::delete_login(name)
+            .map(|()| format!("Deleted login \"{name}\"."))
+            .map_err(|error| super::login_store::face_error(&error, name));
+    }
     std::fs::remove_file(login_path(name)?)
         .map(|()| format!("Deleted login \"{name}\"."))
         .map_err(|_| format!("browser_logins: no saved login named \"{name}\"."))

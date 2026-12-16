@@ -859,6 +859,40 @@ that has drifted out of date is one edit away rather than a loss.
 
 Limits are explicit: 200 facts, 280 characters each, 8 suggestions waiting.
 
+## Learning rules
+
+Learning rules are separate from permission state. A learned rule can shape how
+Marble phrases or plans future work, but it can never grant a tool, connector,
+origin, secret, or send permission; the control layer remains owner-controlled.
+Each rule carries bounded redacted provenance so the owner can see the evidence
+behind it, and undoing a rule retires it from future prompts.
+
+The durable rule object is the parity contract shape: `kind` is one of
+`behaviorRule`, `preference`, `procedure`, `toolTip`, `person`, or `workstream`;
+`scope` is `owner`, `team`, `marble:<id>`, `tool:<name>`, or `origin:<host>`;
+`source` is `ownerStated`, `inferredFromCorrection`, `inferredFromOutcome`, or
+`dream`; and `status` is `proposed`, `active`, `retired`, or `rejected`.
+Recall is scoped to the answering Marble and bounded by relevance rather than by
+simply truncating the store.
+
+Existing per-Marble tool lessons migrate into this unified rule shape on state
+load. The legacy tool-tip collection remains as a compatibility mirror for the
+current roster API, while new tool lessons are written to both sides and the
+runtime tool manual reads the unified active rules. Clearing a Marble's tool
+tips retires the corresponding unified rules.
+
+Owner review routes are:
+
+```text
+GET /api/learning/rules?status=active&scope=team
+POST /api/learning/rules/{id}/status {"status":"active|retired|rejected"}
+POST /api/learning/rules/{id}/undo
+```
+
+The status route returns the updated rule object directly. Undo is the explicit
+reversal of a rule's prompt application; because rules never mutate permissions,
+retiring the rule is the complete reversal.
+
 ## Correcting a running turn
 
 Stopping a turn to fix a wrong assumption throws away everything it has already
@@ -1332,6 +1366,9 @@ recognition rather than falling back to a network service.
 | `/api/connectors` | GET / POST | List connectors, or add one (`kind`, `name`, transport, optional `credentialRef`) |
 | `/api/connectors/{id}/{action}` | POST | `update`, `delete`, or `test` one connector |
 | `/api/connectors/{id}/grants` | POST | Record a scope grant (`write`, `send`, or `delete`); `/grants/{grantId}/revoke` revokes |
+| `/api/learning/rules` | GET | List durable learned rules (`status` and `scope` filters) with bounded redacted provenance |
+| `/api/learning/rules/{id}/status` | POST | Owner review of one rule (`status` `active`, `retired`, or `rejected`) |
+| `/api/learning/rules/{id}/undo` | POST | Retire one rule and reverse its future prompt application |
 | `/api/memory` | GET/POST | Read memory, or remember one statement (`text`, optional `kind`) |
 | `/api/memory/{id}/update` | POST | Correct one fact in place (`text`, optional `kind`) |
 | `/api/memory/{id}/forget` | POST | Forget one fact |

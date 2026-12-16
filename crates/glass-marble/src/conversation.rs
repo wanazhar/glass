@@ -2851,15 +2851,7 @@ impl Conversation {
             .filter(|marble| self.roster.contains(&marble.name))
             .map(|marble| (marble.name.clone(), marble.role.clone()))
             .collect();
-        let tips: Vec<String> = state
-            .tool_tips
-            .get(&self.knowledge_owner)
-            .map(|tips| {
-                tips.iter()
-                    .map(|tip| format!("{}: {}", tip.tool, tip.tip))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let tips = state.learning.tool_tips_for_marble(&self.knowledge_owner);
         let secret_names =
             crate::browser_secrets::available_secret_names(state, &self.knowledge_owner);
         crate::toolbook::manual(&crate::toolbook::ManualInput {
@@ -3333,6 +3325,12 @@ impl Conversation {
                         prompt,
                     ));
                 }
+            }
+            if let Some(learned) = state
+                .learning
+                .instruction_block(&self.knowledge_owner, prompt)
+            {
+                instructions.push_str(&learned);
             }
             agent["instructions"] = value!(instructions);
         }

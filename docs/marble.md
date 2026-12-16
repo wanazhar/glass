@@ -363,12 +363,12 @@ round after the active lane exits instead of mixing it into the correction
 context. Steering and queued follow-ons reuse the existing round turn budget and
 four-at-a-time wave cap, and never duplicate a member inside one parallel wave.
 Sending a correction into an engine lane is only an offer: it is complete after
-that lane writes `turn/steer` to Core, or after a later wave boundary carries it
-into a turn that replies. Otherwise the same owner row remains queued as the
-next follow-on instead of being treated as delivered. Group-round lanes are
-memory-only across a host restart; running turns are marked interrupted and
-memory-only corrections are not treated as applied, so resend the correction
-after the restart if it is still needed.
+Core accepts the correlated `turn/steer` response, or after a later wave
+boundary carries it into a successful, non-cancelled turn reply. Otherwise the
+same owner row remains queued as the next follow-on instead of being treated as
+delivered. Group-round lanes are memory-only across a host restart; running
+turns are marked interrupted and memory-only corrections are not treated as
+applied, so resend the correction after the restart if it is still needed.
 
 ### Councils
 

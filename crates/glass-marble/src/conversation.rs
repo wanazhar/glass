@@ -538,7 +538,7 @@ impl RunBudget {
 
 /// Delivery accounting shared by every engine target of one owner correction.
 /// Sending a correction into a lane channel is only an offer; this flag flips
-/// after the lane actually writes `turn/steer` to Core.
+/// when Core acknowledges the correlated `turn/steer` response.
 #[derive(Debug, Clone)]
 pub struct SteerDelivery {
     pub entry_id: String,
@@ -580,6 +580,24 @@ pub struct SteerRequest {
     /// Exact owner-round delivery accounting. Ordinary task/pebble controls do
     /// not need it because their callers do not keep a fallback queue.
     pub delivery: Option<SteerDelivery>,
+}
+
+/// Steering metadata carried by one outstanding runtime response. The write
+/// itself proves nothing; only the correlated JSON-RPC response may settle it.
+#[derive(Debug)]
+struct PendingSteerResponse {
+    delivery: Option<SteerDelivery>,
+    text: String,
+    conversation_id: String,
+    task_id: String,
+}
+
+/// One request id this conversation issued, plus optional exact delivery
+/// accounting when that request was a steering correction.
+#[derive(Debug)]
+struct OutstandingResponse {
+    id: String,
+    steering: Option<PendingSteerResponse>,
 }
 
 /// Cooperative control aimed at one Core child. `stop` cancels the child;
@@ -1104,7 +1122,7 @@ pub struct Conversation {
     /// flight, and the two replies cross on the wire. Those replies belong to
     /// the turn that asked for them, so the next turn drops them instead of
     /// failing on a response id it never used.
-    outstanding: Vec<String>,
+    outstanding: Vec<OutstandingResponse>,
     buffered: VecDeque<Incoming>,
     /// Instructions a durable conversation opens with; `None` uses the default
     /// product posture. Set for a named marble's engine.
@@ -2558,22 +2576,87 @@ impl Conversation {
     }
 
     /// Remember one response this conversation still has to consume.
-    fn note_issued(&mut self, id: String) {
+    fn note_outstanding(&mut self, response: OutstandingResponse) {
         if self.outstanding.len() >= MAX_OUTSTANDING_RESPONSES {
             self.outstanding.remove(0);
         }
-        self.outstanding.push(id);
+        self.outstanding.push(response);
     }
 
-    /// Consume one response id; true when this conversation issued it.
-    fn note_answered(&mut self, id: &str) -> bool {
-        match self.outstanding.iter().position(|known| known == id) {
-            Some(index) => {
-                self.outstanding.remove(index);
-                true
+    fn note_issued(&mut self, id: String) {
+        self.note_outstanding(OutstandingResponse { id, steering: None });
+    }
+
+    fn note_issued_steering(&mut self, id: String, steering: PendingSteerResponse) {
+        self.note_outstanding(OutstandingResponse {
+            id,
+            steering: Some(steering),
+        });
+    }
+
+    fn settle_steering_response(
+        &mut self,
+        pending: PendingSteerResponse,
+        result: &Result<Value, glass_runtime_client::protocol::RpcError>,
+    ) {
+        let accepted = result
+            .as_ref()
+            .ok()
+            .is_some_and(|value| value["accepted"].as_bool() == Some(true));
+        if accepted {
+            if let Some(delivery) = &pending.delivery {
+                delivery.mark_delivered();
             }
-            None => false,
+            self.publish(
+                "steered",
+                value!({
+                    "text": pending.text,
+                    "conversationId": pending.conversation_id,
+                    "taskId": pending.task_id,
+                }),
+            );
+            return;
         }
+        let reason = match result {
+            Ok(_) => "runtime did not accept the correction".to_string(),
+            Err(error) => format!("runtime error {}: {}", error.code, error.message),
+        };
+        self.publish(
+            "steer_rejected",
+            value!({
+                "reason": reason,
+                "text": pending.text,
+                "conversationId": pending.conversation_id,
+                "taskId": pending.task_id,
+            }),
+        );
+    }
+
+    /// Consume one response exactly once. Auxiliary and outstanding are two
+    /// indexes of the same issued response, not independent proof: remove the
+    /// auxiliary hint when present, then remove the authoritative outstanding
+    /// entry and settle any steering metadata it carries.
+    fn consume_response(
+        &mut self,
+        auxiliary: &mut Vec<String>,
+        id: &str,
+        result: &Result<Value, glass_runtime_client::protocol::RpcError>,
+    ) -> bool {
+        let auxiliary_found = auxiliary
+            .iter()
+            .position(|known| known == id)
+            .map(|index| auxiliary.remove(index))
+            .is_some();
+        let entry = self
+            .outstanding
+            .iter()
+            .position(|known| known.id == id)
+            .map(|index| self.outstanding.remove(index));
+        let entry_found = entry.is_some();
+        if let Some(steering) = entry.and_then(|entry| entry.steering) {
+            self.settle_steering_response(steering, result);
+        }
+        auxiliary_found || entry_found
     }
 
     /// Send one request and remember the response id it will answer with.
@@ -3839,7 +3922,7 @@ impl Conversation {
                 Incoming::Response { id, result } => {
                     if id.as_str() == Some(expected) {
                         self.publish_reasoning_end(&mut reasoning_started);
-                        self.note_answered(expected);
+                        self.consume_response(&mut auxiliary, expected, &result);
                         return result.map_err(|error| {
                             MarbleError::Protocol(format!(
                                 "runtime error {}: {}",
@@ -3851,7 +3934,7 @@ impl Conversation {
                         .as_str()
                         .map(str::to_owned)
                         .unwrap_or_else(|| id.to_string());
-                    if auxiliary.contains(&text) || self.note_answered(&text) {
+                    if self.consume_response(&mut auxiliary, &text, &result) {
                         // A reply from a turn that already ended — a cancelled
                         // run settling, or the abort that raced it — is not an
                         // answer to this turn, and must not fail it.
@@ -4508,20 +4591,17 @@ impl Conversation {
                 .unwrap_or_else(|| self.active_conversation.clone());
             match self.client.steer(&engine_id, &input) {
                 Ok(id) => {
-                    if let Some(delivery) = &request.delivery {
-                        delivery.mark_delivered();
-                    }
-                    self.note_issued(id.clone());
                     if auxiliary.len() < MAX_AUXILIARY_RESPONSES {
-                        auxiliary.push(id);
+                        auxiliary.push(id.clone());
                     }
-                    self.publish(
-                        "steered",
-                        value!({
-                            "text": request.text,
-                            "conversationId": self.active_conversation,
-                            "taskId": self.active_task,
-                        }),
+                    self.note_issued_steering(
+                        id,
+                        PendingSteerResponse {
+                            delivery: request.delivery,
+                            text: request.text,
+                            conversation_id: self.active_conversation.clone(),
+                            task_id: self.active_task.clone(),
+                        },
                     );
                 }
                 Err(error) => self.publish(
@@ -7797,7 +7877,10 @@ mod tests {
 
         assert!(!delivery.delivered());
         conversation.drain_steering(&mut Vec::new());
-        assert!(delivery.delivered());
+        assert!(
+            !delivery.delivered(),
+            "writing the steer frame is not Core acceptance"
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let written = loop {
             if let Ok(written) = std::fs::read_to_string(&writes)
@@ -7851,6 +7934,112 @@ mod tests {
         conversation.drain_steering(&mut Vec::new());
 
         assert!(!delivery.delivered());
+        drop(conversation);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn successful_steering_response_marks_delivery() {
+        let root = std::env::temp_dir().join(format!(
+            "marble-steer-accepted-{}",
+            crate::next_request_id()
+        ));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let mut conversation = control_test_conversation(
+            &root,
+            &workspace,
+            ApprovalInbox::default(),
+            EventBus::default(),
+        );
+        let (steer_tx, steer_rx) = mpsc::channel();
+        let delivery = crate::SteerDelivery::new("entry-steer".into());
+        steer_tx
+            .send(SteerRequest {
+                conversation_id: "chat-1".into(),
+                task_id: "task-1".into(),
+                text: "use the other file".into(),
+                pebble: None,
+                delivery: Some(delivery.clone()),
+            })
+            .unwrap();
+        conversation.steering = Some(steer_rx);
+
+        let mut auxiliary = Vec::new();
+        conversation.drain_steering(&mut auxiliary);
+        assert!(!delivery.delivered());
+        assert_eq!(auxiliary, ["host-1"]);
+        drop(auxiliary);
+        let mut later_turn = Vec::new();
+        assert!(conversation.consume_response(
+            &mut later_turn,
+            "host-1",
+            &Ok(json!({"accepted": true})),
+        ));
+        assert!(delivery.delivered());
+        assert!(later_turn.is_empty());
+        assert!(conversation.outstanding.is_empty());
+        assert!(!conversation.consume_response(
+            &mut later_turn,
+            "host-1",
+            &Ok(json!({"accepted": true})),
+        ));
+        drop(conversation);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn error_steering_response_leaves_delivery_undelivered() {
+        let root =
+            std::env::temp_dir().join(format!("marble-steer-error-{}", crate::next_request_id()));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let mut conversation = control_test_conversation(
+            &root,
+            &workspace,
+            ApprovalInbox::default(),
+            EventBus::default(),
+        );
+        let (steer_tx, steer_rx) = mpsc::channel();
+        let delivery = crate::SteerDelivery::new("entry-steer".into());
+        steer_tx
+            .send(SteerRequest {
+                conversation_id: "chat-1".into(),
+                task_id: "task-1".into(),
+                text: "use the other file".into(),
+                pebble: None,
+                delivery: Some(delivery.clone()),
+            })
+            .unwrap();
+        conversation.steering = Some(steer_rx);
+
+        let mut auxiliary = Vec::new();
+        conversation.drain_steering(&mut auxiliary);
+        assert!(conversation.consume_response(
+            &mut auxiliary,
+            "host-1",
+            &Err(glass_runtime_client::protocol::RpcError {
+                code: -32001,
+                message: "a correction is already pending".into(),
+                data: Value::Null,
+            }),
+        ));
+        assert!(!delivery.delivered());
+        assert!(conversation.outstanding.is_empty());
+
+        let refused = crate::SteerDelivery::new("entry-refused".into());
+        conversation.settle_steering_response(
+            PendingSteerResponse {
+                delivery: Some(refused.clone()),
+                text: "use the other file".into(),
+                conversation_id: "chat-1".into(),
+                task_id: "task-1".into(),
+            },
+            &Ok(json!({"accepted": false})),
+        );
+        assert!(!refused.delivered());
         drop(conversation);
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -1,8 +1,8 @@
 use glass_marble::{
     AcceptedTurn, Approval, ApprovalInbox, CancelRegistry, ControlProfile, Conversation, EventBus,
     HostPolicy, InboundMessage, LaneFactory, LiveStore, MarbleError, MarbleReply, MarbleTurn,
-    PendingApproval, ProductState, StateStore, SteerRequest, TaskRecord, ToolRouter, TurnCommand,
-    TurnOptions, TurnPool, TurnRequest, run_turn, spawn_turn_pool, to_turn_input,
+    PendingApproval, ProductState, StateStore, SteerDelivery, SteerRequest, TaskRecord, ToolRouter,
+    TurnCommand, TurnOptions, TurnPool, TurnRequest, run_turn, spawn_turn_pool, to_turn_input,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -248,6 +248,8 @@ struct LaneSpec {
     fail: bool,
     /// Emit one unsolicited job-completion event after the first turn.
     emit_job_completion: bool,
+    /// Hold the first run open until a correction arrives.
+    wait_for_steer: bool,
 }
 
 impl Default for LaneSpec {
@@ -259,6 +261,7 @@ impl Default for LaneSpec {
             content: None,
             prompt: false,
             emit_job_completion: false,
+            wait_for_steer: false,
             die_on_run: false,
             fail: false,
         }
@@ -309,6 +312,9 @@ fn lane_factory(
         }
         if spec.emit_job_completion {
             python.arg("--emit-job-completion");
+        }
+        if spec.wait_for_steer {
+            python.arg("--wait-for-steer");
         }
         let host = if spec.prompt {
             HostPolicy::asking()
@@ -1143,7 +1149,7 @@ fn a_created_chat_steers_its_engine_session_not_its_product_id() {
         &root,
         &script,
         vec![LaneSpec {
-            delay_ms: 500,
+            wait_for_steer: true,
             ..LaneSpec::default()
         }],
         ApprovalInbox::default(),
@@ -1169,6 +1175,7 @@ fn a_created_chat_steers_its_engine_session_not_its_product_id() {
         .clone();
     assert_ne!(engine_id, "chat-created");
     assert!(!engine_id.is_empty());
+    let delivery = SteerDelivery::new("entry-steer".into());
     assert!(pool.steer.send(
         0,
         SteerRequest {
@@ -1176,10 +1183,14 @@ fn a_created_chat_steers_its_engine_session_not_its_product_id() {
             task_id: accepted.task_id.clone(),
             text: "use the other file".into(),
             pebble: None,
-            delivery: None,
+            delivery: Some(delivery.clone()),
         }
     ));
     wait_for_settled(&state, &accepted.task_id);
+    assert!(
+        delivery.delivered(),
+        "Core's correlated steer response acknowledges delivery"
+    );
     let path = root.join("sessions/lane-0/fixture-steer.json");
     wait_until("the correction to reach Core", || path.exists());
     let recorded: serde_json::Value =

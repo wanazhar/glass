@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::Read;
-use std::net::{IpAddr, ToSocketAddrs};
-use std::sync::{Mutex, OnceLock};
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const MAX_BYTES: usize = 512 * 1024;
@@ -37,6 +37,26 @@ pub fn cache(url: String, value: serde_json::Value) {
         cache.clear();
     }
     cache.insert(url, (Instant::now(), value));
+}
+
+struct PinnedResolver {
+    host: String,
+    addresses: Vec<SocketAddr>,
+}
+
+impl reqwest::dns::Resolve for PinnedResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let result: Result<reqwest::dns::Addrs, Box<dyn std::error::Error + Send + Sync>> =
+            if name.as_str().eq_ignore_ascii_case(&self.host) {
+                Ok(Box::new(self.addresses.clone().into_iter()))
+            } else {
+                Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "preview destination address is not allowed",
+                )))
+            };
+        Box::pin(std::future::ready(result))
+    }
 }
 
 pub fn fetch(url: &str) -> Result<Preview, String> {
@@ -99,13 +119,25 @@ fn request(url: &url::Url) -> Result<(Vec<u8>, Option<String>), String> {
         .to_socket_addrs()
         .map_err(|_| "Preview host could not be resolved")?
         .collect();
-    if addresses.is_empty() || addresses.iter().any(|address| !public_ip(address.ip())) {
-        return Err("Preview host resolves to a private or local address".into());
+    if addresses.is_empty()
+        || addresses
+            .iter()
+            .any(|address| !glass_net_policy::is_public_ip(address.ip()))
+    {
+        return Err("Preview destination address is not allowed".into());
     }
+    let resolver_host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none())
-        .resolve_to_addrs(host, &addresses)
+        .no_proxy()
+        .dns_resolver(Arc::new(PinnedResolver {
+            host: resolver_host,
+            addresses,
+        }))
         .build()
         .map_err(|_| "Preview client could not be created")?;
     let mut response = client
@@ -131,32 +163,6 @@ fn request(url: &url::Url) -> Result<(Vec<u8>, Option<String>), String> {
         return Err("Preview response exceeded 512 KB".into());
     }
     Ok((bytes, content_type))
-}
-
-fn public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let octets = ip.octets();
-            !(ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || ip.is_multicast()
-                || ip.is_broadcast()
-                || octets[0] == 0
-                || (octets[0] == 100 && (64..=127).contains(&octets[1]))
-                || (octets[0] == 192 && octets[1] == 0)
-                || (octets[0] == 198 && (octets[1] == 18 || octets[1] == 19)))
-        }
-        IpAddr::V6(ip) => {
-            let octets = ip.octets();
-            !ip.is_unspecified()
-                && !ip.is_loopback()
-                && !ip.is_unique_local()
-                && !ip.is_unicast_link_local()
-                && !ip.is_multicast()
-                && octets[0] & 0xe0 == 0x20
-        }
-    }
 }
 
 fn metadata(html: &str) -> (Option<String>, Option<String>, Option<String>) {
@@ -272,10 +278,14 @@ mod tests {
     #[test]
     fn only_https_and_public_addresses_are_accepted() {
         assert!(parse_url("http://example.com").is_err());
-        assert!(!public_ip("127.0.0.1".parse().unwrap()));
-        assert!(!public_ip("192.168.1.5".parse().unwrap()));
-        assert!(!public_ip("::1".parse().unwrap()));
-        assert!(public_ip("8.8.8.8".parse().unwrap()));
+        assert!(!glass_net_policy::is_public_ip(
+            "127.0.0.1".parse().unwrap()
+        ));
+        assert!(!glass_net_policy::is_public_ip(
+            "192.168.1.5".parse().unwrap()
+        ));
+        assert!(!glass_net_policy::is_public_ip("::1".parse().unwrap()));
+        assert!(glass_net_policy::is_public_ip("8.8.8.8".parse().unwrap()));
     }
 
     #[test]

@@ -7,6 +7,7 @@ members = [
     "crates/glass-core",
     "crates/glass-marble",
     "crates/glass-mod-api",
+    "crates/glass-net-policy",
     "crates/glass-redaction",
     "crates/glass-runtime-client",
     "crates/glass-tui",
@@ -29,6 +30,7 @@ homepage = "https://github.com/wanazhar/glass"
 
 [workspace.dependencies]
 glass-mod-api = { path = "crates/glass-mod-api", version = "0.3.14" }
+glass-net-policy = { path = "crates/glass-net-policy", version = "0.3.14" }
 glass-redaction = { path = "crates/glass-redaction", version = "0.3.14" }
 glass-tui = { path = "crates/glass-tui", version = "0.3.14" }
 zeroize = "1.9"

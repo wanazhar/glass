@@ -1431,10 +1431,95 @@ struct Conversation {
     stats_cache: Option<(u64, Value)>,
     durable: Option<durable_host::Context>,
 }
+
+fn same_endpoint(left: &str, right: &str) -> bool {
+    left.trim_end_matches('/') == right.trim_end_matches('/')
+}
+
+fn matching_connection<'a>(
+    store: &'a crate::auth::Store,
+    provider: &str,
+    base_url: &str,
+    model: &str,
+) -> Option<&'a crate::auth::Connection> {
+    let mut first = None;
+    let mut model_match = None;
+    for connection in store.connections.iter().filter(|connection| {
+        connection.provider == provider && same_endpoint(&connection.base_url, base_url)
+    }) {
+        if Some(&connection.id) == store.active.as_ref() {
+            return Some(connection);
+        }
+        if first.is_none() {
+            first = Some(connection);
+        }
+        if model_match.is_none() && connection.model == model {
+            model_match = Some(connection);
+        }
+    }
+    model_match.or(first)
+}
+
+fn repair_legacy_metadata_credentials(
+    p: &Value,
+    cfg: &mut config::Config,
+    inherited: &config::Config,
+) {
+    let Some(object) = p.as_object() else {
+        return;
+    };
+    if object.contains_key("connection") || object.contains_key("apiKeyEnv") {
+        return;
+    }
+    if !object.contains_key("provider") || !object.contains_key("baseUrl") {
+        return;
+    }
+
+    if let Ok(store) = crate::auth::load() {
+        if let Some(connection) =
+            matching_connection(&store, &cfg.provider, &cfg.base_url, &cfg.model)
+        {
+            let provider = cfg.provider.clone();
+            let base_url = cfg.base_url.clone();
+            let model = cfg.model.clone();
+            crate::auth::configure(cfg, connection);
+            cfg.provider = provider;
+            cfg.base_url = base_url;
+            cfg.model = model;
+            return;
+        }
+        if let Some(id) = cfg.connection.clone()
+            && let Some(saved) = store
+                .connections
+                .iter()
+                .find(|connection| connection.id == id)
+            && (saved.provider != cfg.provider || !same_endpoint(&saved.base_url, &cfg.base_url))
+        {
+            cfg.connection = None;
+            cfg.api_key_env = None;
+        }
+    }
+
+    if inherited.provider != cfg.provider || !same_endpoint(&inherited.base_url, &cfg.base_url) {
+        cfg.connection = None;
+        cfg.api_key_env = None;
+    } else if let Some(name) = cfg.api_key_env.clone() {
+        let name = name.to_ascii_uppercase();
+        let wrong_provider = (name.contains("ANTHROPIC") && cfg.provider != "anthropic")
+            || ((name.contains("OPENAI") || name.contains("CHATGPT"))
+                && cfg.provider == "anthropic");
+        if wrong_provider {
+            cfg.connection = None;
+            cfg.api_key_env = None;
+        }
+    }
+}
+
 fn metadata(
     p: &Value,
     cfg: &config::Config,
 ) -> Result<(config::Config, Option<Schemas>, ToolMode, String), String> {
+    let inherited = cfg.clone();
     let mut cfg = cfg.clone();
     if let Some(id) = p.get("connection").and_then(Value::as_str) {
         let store = crate::auth::load()?;
@@ -1582,6 +1667,7 @@ fn metadata(
             };
         }
     }
+    repair_legacy_metadata_credentials(p, &mut cfg, &inherited);
     if !matches!(
         cfg.provider.as_str(),
         "anthropic" | "openai" | "openai-responses"

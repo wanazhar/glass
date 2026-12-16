@@ -106,6 +106,17 @@ fn finish_unsettled_after_runtime(
     }
     Ok(())
 }
+fn canonical_agent_settings(agent: &mut Value, settings: &config::Config) {
+    agent["cwd"] = json!(settings.workspace);
+    agent["model"] = json!(settings.model);
+    agent["provider"] = json!(settings.provider);
+    agent["baseUrl"] = json!(settings.base_url);
+    agent["connection"] = json!(settings.connection);
+    agent["apiKeyEnv"] = json!(settings.api_key_env);
+    agent["maxTokens"] = json!(settings.max_tokens);
+    agent["imageInput"] = json!(settings.image_input);
+}
+
 impl Host {
     pub fn open(dir: &std::path::Path, fsync: bool) -> Result<Self, String> {
         let mut store = Store::open(&dir.join("durable"), fsync)?;
@@ -245,12 +256,7 @@ impl Host {
                 // authoritative commit must not leave a provisional session.
                 let id = format!("durable-{}", crate::durable::identity()?);
                 let mut agent = p.clone();
-                agent["cwd"] = json!(settings.workspace);
-                agent["model"] = json!(settings.model);
-                agent["provider"] = json!(settings.provider);
-                agent["baseUrl"] = json!(settings.base_url);
-                agent["maxTokens"] = json!(settings.max_tokens);
-                agent["imageInput"] = json!(settings.image_input);
+                canonical_agent_settings(&mut agent, &settings);
                 commit(
                     &self.store,
                     vec![Op::ConversationCreate {
@@ -339,7 +345,8 @@ impl Host {
                 for (key, value) in patch {
                     agent_object.insert(key.clone(), value.clone());
                 }
-                metadata(&agent, cfg)?;
+                let (settings, _, _, _) = metadata(&agent, cfg)?;
+                canonical_agent_settings(&mut agent, &settings);
                 commit(
                     &self.store,
                     vec![Op::Configure {

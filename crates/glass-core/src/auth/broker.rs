@@ -1,10 +1,10 @@
 //! Scoped runtimes resolve credentials over an inherited socket. The host
 //! process owns the canonical store and its refresh lock.
 use super::*;
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 use std::io::BufReader;
 use std::io::{BufRead, Read, Write};
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 
 #[derive(Serialize, Deserialize)]
@@ -69,11 +69,11 @@ fn serve(
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 static CLIENT: std::sync::OnceLock<std::sync::Mutex<BufReader<UnixStream>>> =
     std::sync::OnceLock::new();
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 pub(crate) fn install() -> Result<(), String> {
     use std::os::fd::FromRawFd;
     let Some(fd) = std::env::var_os("GLASS_CORE_AUTH_FD") else {
@@ -95,12 +95,12 @@ pub(crate) fn install() -> Result<(), String> {
         .map_err(|_| "Credential broker already installed".into())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 pub(crate) fn connected() -> bool {
     CLIENT.get().is_some()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 pub(crate) fn request<T: serde::de::DeserializeOwned>(
     request: Request,
 ) -> Option<Result<T, String>> {
@@ -114,7 +114,7 @@ pub(crate) fn request<T: serde::de::DeserializeOwned>(
     })())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 pub(crate) fn run() -> Result<(), String> {
     serve(
         std::io::stdin().lock(),

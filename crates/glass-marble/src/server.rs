@@ -1687,6 +1687,9 @@ impl MarbleServer {
         if head.method == "GET" && path == "/api/settings" {
             return Response::json(200, self.settings_document());
         }
+        if head.method == "GET" && path == "/api/host/context" {
+            return Response::json(200, self.host_context_document());
+        }
         if head.method == "POST" && path == "/api/settings" {
             return self.set_settings(body);
         }
@@ -7778,7 +7781,34 @@ impl MarbleServer {
             "autonomy": autonomy,
             "browserRestricted": state.control.browser_restricted,
             "confinement": state.control.confinement,
+            "execution": {
+                "mode": "ownerMachine",
+                "sandbox": if state.control.confinement { "on" } else { "off" },
+                "home": if state.control.confinement { "workspace" } else { "real" },
+                "env": if state.control.confinement { "scrubbed" } else { "real" },
+                "confinementOptIn": state.control.confinement,
+            },
         })
+    }
+
+    fn host_context_document(&self) -> Value {
+        let browser_available = self.browser.is_some();
+        let desktop_available = self.desktop.is_some();
+        let definitions =
+            crate::tools::ToolRouter::catalog_for_browser(&[], self.browser.as_deref())
+                .into_iter()
+                .filter(|tool| {
+                    desktop_available
+                        || !crate::desktop::DESKTOP_TOOLS.contains(&tool.name.as_str())
+                })
+                .map(|tool| tool.name)
+                .collect::<Vec<_>>();
+        crate::host_context::capability_document(
+            browser_available,
+            desktop_available,
+            self.core_binary.is_some(),
+            definitions,
+        )
     }
 
     fn set_settings(&self, body: &str) -> Response {
@@ -10877,6 +10907,47 @@ mod tests {
             policy: AccessPolicy::new(token.map(str::to_owned)),
             cancels: crate::worker::CancelRegistry::default(),
         })
+    }
+
+    #[test]
+    fn settings_report_owner_machine_execution_posture() {
+        let server = test_server(None);
+        let settings = server.settings_document();
+        assert_eq!(settings["execution"]["mode"], "ownerMachine");
+        assert_eq!(settings["execution"]["sandbox"], "off");
+        assert_eq!(settings["execution"]["home"], "real");
+        assert_eq!(settings["execution"]["env"], "real");
+        assert_eq!(settings["execution"]["confinementOptIn"], false);
+    }
+
+    #[test]
+    fn host_context_route_returns_the_machine_document() {
+        let server = test_server(None).with_core_binary(std::path::PathBuf::from("/bin/sh"));
+        let (status, body) = server.handle("GET", "/api/host/context", "");
+        assert_eq!(status, 200, "{body}");
+        let document: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(document["capabilities"]["bash"], true);
+        assert_eq!(document["capabilities"]["connectors"], true);
+        assert!(document["build"]["commit"].as_str().is_some());
+    }
+
+    #[test]
+    fn host_context_reports_the_running_host_capabilities() {
+        let server = test_server(None).with_core_binary(std::path::PathBuf::from("/bin/sh"));
+        let document = server.host_context_document();
+        assert_eq!(document["capabilities"]["bash"], true);
+        assert_eq!(document["capabilities"]["browser"], false);
+        assert_eq!(document["capabilities"]["desktop"], false);
+        assert_eq!(document["capabilities"]["webrtc"], false);
+        assert_eq!(document["capabilities"]["connectors"], true);
+        assert_eq!(document["limits"]["maxParallelEngines"], 4);
+        assert!(document["build"]["version"].as_str().is_some());
+        let tools = document["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|tool| tool == "glass.task.list"));
+        assert!(!tools.iter().any(|tool| {
+            tool.as_str()
+                .is_some_and(|name| crate::desktop::DESKTOP_TOOLS.contains(&name))
+        }));
     }
 
     fn everyone_action_surface_fixture() -> ProductState {

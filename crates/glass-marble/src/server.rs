@@ -5529,12 +5529,21 @@ impl MarbleServer {
                 client,
                 device_time_zone.map(str::to_owned),
                 attachments,
+                Self::round_message_is_independent(&parsed),
             ) {
                 Ok(round) => {
                     let mut response = json!({
                             "ok":true,"accepted":true,"answering":round.answering,"busy":[],
                             "conversationId":crate::everyone::EVERYONE_CONVERSATION,
                     });
+                    if round.steered {
+                        response["steered"] = json!(true);
+                        response["steeredTurns"] = json!(round.steered_turns);
+                    }
+                    if round.queued {
+                        response["queued"] = json!(true);
+                        response["queuedBehind"] = json!("round");
+                    }
                     if let Some(crate::prism::HeldRound { id, position }) = round.held {
                         self.events.publish(
                             "",
@@ -7488,6 +7497,20 @@ impl MarbleServer {
             events.publish_replies(&deleted);
         }
         *state = deleted;
+    }
+
+    /// Whether the owner explicitly marked a same-thread round message as a
+    /// new independent request. Without this marker a message that arrives
+    /// while its lane is active is treated as a correction and steers the round.
+    fn round_message_is_independent(value: &Value) -> bool {
+        value
+            .get("independent")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || matches!(
+                value.get("intent").and_then(Value::as_str),
+                Some("new" | "independent" | "queue" | "queued")
+            )
     }
 
     fn requested_thread(
@@ -10549,11 +10572,20 @@ impl MarbleServer {
                 client,
                 device_time_zone.map(str::to_owned),
                 attachments,
+                Self::round_message_is_independent(&parsed),
             ) {
-                Ok(()) => Response::json(
-                    202,
-                    json!({"accepted":true, "requestId":"", "taskId":"", "conversationId": crate::threads::GROUP_CONVERSATION}),
-                ),
+                Ok(round) => {
+                    let mut response = json!({"accepted":true, "requestId":"", "taskId":"", "conversationId": crate::threads::GROUP_CONVERSATION});
+                    if round.steered {
+                        response["steered"] = json!(true);
+                        response["steeredTurns"] = json!(round.steered_turns);
+                    }
+                    if round.queued {
+                        response["queued"] = json!(true);
+                        response["queuedBehind"] = json!("round");
+                    }
+                    Response::json(202, response)
+                }
                 Err((status, error)) => Response::error(status, error),
             };
         }
@@ -11193,8 +11225,9 @@ This turn retries stopped work. Use every captured teammate result below instead
                 None,
                 device_time_zone.map(str::to_owned),
                 Vec::new(),
+                false,
             ) {
-                Ok(()) => {
+                Ok(_) => {
                     self.clear_stopped_task(&retrying);
                     Response::json(
                         202,
@@ -12832,6 +12865,22 @@ mod tests {
             policy: AccessPolicy::new(token.map(str::to_owned)),
             cancels: crate::worker::CancelRegistry::default(),
         })
+    }
+
+    #[test]
+    fn round_messages_default_to_steering_and_honor_explicit_independent_intent() {
+        assert!(!MarbleServer::round_message_is_independent(
+            &json!({"text":"use the other file"})
+        ));
+        assert!(MarbleServer::round_message_is_independent(
+            &json!({"text":"new task", "independent":true})
+        ));
+        assert!(MarbleServer::round_message_is_independent(
+            &json!({"text":"new task", "intent":"new"})
+        ));
+        assert!(!MarbleServer::round_message_is_independent(
+            &json!({"text":"correct this", "intent":"steer"})
+        ));
     }
 
     #[test]

@@ -701,6 +701,11 @@ pub struct Routine {
     pub missed_last_gap: u64,
     #[serde(default)]
     pub last_missed_at: u64,
+    /// Host-managed maintenance routines run inside the quiet window because
+    /// they belong to the night itself. Every other routine keeps waiting for
+    /// morning exactly as before; nothing about the admission path differs.
+    #[serde(default)]
+    pub quiet_exempt: bool,
 }
 
 fn enabled_by_default() -> bool {
@@ -920,6 +925,7 @@ impl RoutineState {
             missed_runs: 0,
             missed_last_gap: 0,
             last_missed_at: 0,
+            quiet_exempt: false,
         };
         self.routines.push(routine.clone());
         Ok(routine)
@@ -1209,9 +1215,23 @@ impl RoutineState {
     /// Routines whose next run has arrived. Every returned routine has already
     /// been advanced, so a second call in the same tick returns nothing.
     pub fn due(&mut self, now: u64) -> Vec<Routine> {
+        self.due_within(now, false)
+    }
+
+    /// Routines whose next run has arrived, with quiet-window admission.
+    ///
+    /// When `quiet` is true the window is holding scheduled work: routines that
+    /// are not exempt are skipped before anything about them is touched, so
+    /// they keep their overdue `next_run_at` and fire once when the window
+    /// ends, exactly as if this scan had never looked at them. Exempt routines
+    /// are admitted, advanced, and counted the same way as a daytime firing.
+    pub fn due_within(&mut self, now: u64, quiet: bool) -> Vec<Routine> {
         let mut due = Vec::new();
         let offset = self.offset_minutes;
         for routine in self.routines.iter_mut() {
+            if quiet && !routine.quiet_exempt {
+                continue;
+            }
             if !routine.enabled || routine.next_run_at == 0 {
                 continue;
             }

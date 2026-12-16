@@ -476,6 +476,11 @@ pub struct LearnedRule {
     /// normalized back to proposed on load.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub owner_reviewed_at: u64,
+    /// When the rule first entered the store. Rules written before this field
+    /// existed deserialize as `0`, and consolidation backfills them from their
+    /// own evidence rather than treating them as brand new.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub created_at: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contradicted_by: Vec<String>,
 }
@@ -698,6 +703,7 @@ impl LearningState {
             last_applied_at: 0,
             last_confirmed_at,
             owner_reviewed_at,
+            created_at: now,
             contradicted_by: Vec::new(),
         };
         let id = rule.id.clone();

@@ -12,6 +12,7 @@ pub mod accounts;
 pub mod activity;
 pub mod attachments;
 pub mod browser;
+pub(crate) mod browser_challenge;
 pub(crate) mod browser_handoff;
 #[doc(hidden)]
 pub mod browser_secrets;

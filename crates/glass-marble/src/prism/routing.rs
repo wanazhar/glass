@@ -2398,6 +2398,195 @@ Task:
         });
     }
 
+    fn wait_for_sign_in_handoff_status(
+        &self,
+        handoff: &crate::accounts::SignInHandoffRecord,
+    ) -> &'static str {
+        let deadline = handoff.expires_at;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let now = now_millis();
+            let (status, snapshot) = {
+                let mut state = self.lock_state();
+                let mut expired = false;
+                if let Some(stored) = state
+                    .sign_in_handoffs
+                    .iter_mut()
+                    .find(|stored| stored.id == handoff.id)
+                    && crate::accounts::handoff_open(&stored.status)
+                    && stored.expires_at <= now
+                {
+                    stored.status = "expired".into();
+                    stored.resolved_at = now;
+                    expired = true;
+                }
+                if expired {
+                    state.resolve_human_actions(
+                        "signInHandoff",
+                        "signInHandoffId",
+                        &handoff.id,
+                        "expired",
+                    );
+                    state.bump();
+                }
+                let status = state
+                    .sign_in_handoffs
+                    .iter()
+                    .find(|stored| stored.id == handoff.id)
+                    .map(|stored| stored.status.clone())
+                    .unwrap_or_else(|| "cancelled".into());
+                (status, expired.then(|| state.clone()))
+            };
+            if let Some(snapshot) = snapshot {
+                self.persist(&snapshot);
+            }
+            match status.as_str() {
+                "completed" => return "completed",
+                "cancelled" => return "cancelled",
+                "expired" => return "expired",
+                _ if now > deadline => return "expired",
+                _ => {}
+            }
+        }
+    }
+
+    /// Raise the existing inline sign-in handoff for a conservative,
+    /// browser-generated owner-only security challenge. Unlike an interactive
+    /// sign-in request, the page already contains the challenge, so this must
+    /// not navigate away from it or open a replacement origin tab.
+    pub(crate) fn browser_security_challenge_handoff(
+        self: &Arc<Self>,
+        owner: &str,
+        scope: &ToolScope,
+        challenge: crate::browser_challenge::BrowserSecurityChallenge,
+    ) -> ToolOutcome {
+        let Some(marble) = self.marble_by_id(owner) else {
+            return ToolOutcome::error("this Marble was removed from the roster");
+        };
+        let (handoff, snapshot, created) = {
+            let mut state = self.lock_state();
+            if state
+                .browser_profiles
+                .iter()
+                .all(|profile| profile.marble_id != marble.id)
+            {
+                let name = crate::accounts::default_profile_name(&marble.id);
+                if let Ok(profile) = crate::accounts::new_browser_profile(&marble.id, &name) {
+                    state.browser_profiles.push(profile);
+                }
+            }
+            let Some(index) = state
+                .browser_profiles
+                .iter()
+                .position(|profile| {
+                    profile.marble_id == marble.id
+                        && challenge
+                            .profile
+                            .as_deref()
+                            .is_none_or(|active| profile.path_safe_name == active)
+                })
+                .or_else(|| {
+                    state
+                        .browser_profiles
+                        .iter()
+                        .position(|profile| profile.marble_id == marble.id)
+                })
+            else {
+                return ToolOutcome::error("browser profile storage is unavailable");
+            };
+            state.browser_profiles[index].last_used_at = now_millis();
+            let profile = state.browser_profiles[index].clone();
+            if let Some(existing) = state
+                .sign_in_handoffs
+                .iter()
+                .find(|stored| {
+                    crate::accounts::handoff_open(&stored.status)
+                        && stored.profile_id == profile.id
+                        && stored.origin == challenge.origin
+                        && stored.conversation_id == scope.conversation_id
+                        && stored.task_id == scope.task_id
+                })
+                .cloned()
+            {
+                (existing, state.clone(), false)
+            } else {
+                let mut handoff = crate::accounts::new_sign_in_handoff(
+                    &marble.id,
+                    &profile.id,
+                    &challenge.origin,
+                    Some(&scope.conversation_id),
+                    Some(&scope.task_id),
+                );
+                if let Some(desktop) = &self.desktop {
+                    let status = desktop.api_status();
+                    handoff.desktop_session_id = status["sessionId"]
+                        .as_str()
+                        .filter(|session| !session.is_empty())
+                        .map(str::to_owned);
+                    if status["available"].as_bool().unwrap_or(false) {
+                        handoff.status = "active".into();
+                    }
+                }
+                let host = sign_in_host(&handoff.origin);
+                let (title, body) = match challenge.kind {
+                    crate::browser_challenge::BrowserSecurityChallengeKind::Captcha => (
+                        "Your turn: security check".to_owned(),
+                        format!(
+                            "Marble reached a captcha or anti-bot challenge on {host}. Complete it in the live browser frame; Marble will wait and will not try to solve it."
+                        ),
+                    ),
+                    crate::browser_challenge::BrowserSecurityChallengeKind::TwoFactor => (
+                        "Your turn: verification code".to_owned(),
+                        format!(
+                            "Marble reached a required one-time verification code on {host}. Enter it yourself in the live browser frame; Marble will wait and will not type the code."
+                        ),
+                    ),
+                    crate::browser_challenge::BrowserSecurityChallengeKind::Passkey => (
+                        "Your turn: passkey or security key".to_owned(),
+                        format!(
+                            "Marble reached required passkey or security-key verification on {host}. Complete it yourself in the live browser frame; Marble will wait."
+                        ),
+                    ),
+                };
+                state.sign_in_handoffs.push(handoff.clone());
+                state.push_human_action(
+                    "signInHandoff",
+                    &title,
+                    &body,
+                    &scope.conversation_id,
+                    &scope.task_id,
+                    json!({
+                        "signInHandoffId":handoff.id,
+                        "profileId":handoff.profile_id,
+                        "origin":handoff.origin,
+                        "reason":challenge.kind.as_str(),
+                    }),
+                );
+                state.bump();
+                (handoff, state.clone(), true)
+            }
+        };
+        if created {
+            self.persist(&snapshot);
+            self.events.publish(
+                &scope.conversation_id,
+                &scope.task_id,
+                "signInHandoff.created",
+                json!({"handoff":handoff}),
+            );
+        }
+        match self.wait_for_sign_in_handoff_status(&handoff) {
+            "completed" => ToolOutcome::ok(
+                json!({"ok":true,"status":"completed","handoffId":handoff.id,"origin":handoff.origin})
+                    .to_string(),
+            ),
+            "cancelled" => {
+                ToolOutcome::error("the person cancelled the browser security handoff")
+            }
+            _ => ToolOutcome::error("the browser security handoff expired"),
+        }
+    }
+
     fn browser_sign_in_handoff(
         &self,
         marble: &PrismMarble,
@@ -2529,62 +2718,15 @@ Task:
             "signInHandoff.created",
             json!({"handoff":handoff}),
         );
-        let deadline = handoff.expires_at;
-        loop {
-            std::thread::sleep(std::time::Duration::from_millis(250));
-            let now = now_millis();
-            let (status, snapshot) = {
-                let mut state = self.lock_state();
-                let mut expired = false;
-                if let Some(stored) = state
-                    .sign_in_handoffs
-                    .iter_mut()
-                    .find(|stored| stored.id == handoff.id)
-                    && crate::accounts::handoff_open(&stored.status)
-                    && stored.expires_at <= now
-                {
-                    stored.status = "expired".into();
-                    stored.resolved_at = now;
-                    expired = true;
-                }
-                if expired {
-                    state.resolve_human_actions(
-                        "signInHandoff",
-                        "signInHandoffId",
-                        &handoff.id,
-                        "expired",
-                    );
-                    state.bump();
-                }
-                let status = state
-                    .sign_in_handoffs
-                    .iter()
-                    .find(|stored| stored.id == handoff.id)
-                    .map(|stored| stored.status.clone())
-                    .unwrap_or_else(|| "cancelled".into());
-                (status, expired.then(|| state.clone()))
-            };
-            if let Some(snapshot) = snapshot {
-                self.persist(&snapshot);
+        match self.wait_for_sign_in_handoff_status(&handoff) {
+            "completed" => ToolOutcome::ok(
+                json!({"ok":true,"status":"completed","handoffId":handoff.id,"origin":handoff.origin})
+                    .to_string(),
+            ),
+            "cancelled" => {
+                ToolOutcome::error("the person cancelled the browser sign-in handoff")
             }
-            match status.as_str() {
-                "completed" => {
-                    return ToolOutcome::ok(
-                        json!({"ok":true,"status":"completed","handoffId":handoff.id,"origin":handoff.origin})
-                            .to_string(),
-                    );
-                }
-                "cancelled" => {
-                    return ToolOutcome::error("the person cancelled the browser sign-in handoff");
-                }
-                "expired" => {
-                    return ToolOutcome::error("the browser sign-in handoff expired");
-                }
-                _ if now > deadline => {
-                    return ToolOutcome::error("the browser sign-in handoff expired");
-                }
-                _ => {}
-            }
+            _ => ToolOutcome::error("the browser sign-in handoff expired"),
         }
     }
 
@@ -4911,6 +5053,99 @@ fn desktop_workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_security_handoff_reuses_one_durable_sign_in_card() {
+        let root = std::env::temp_dir().join(format!(
+            "marble-security-handoff-{}",
+            crate::next_request_id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let pool = test_pool_with_core(&root, None);
+        let scope = ToolScope::new("chat-security", "task-security");
+        let challenge = crate::browser_challenge::BrowserSecurityChallenge {
+            kind: crate::browser_challenge::BrowserSecurityChallengeKind::Captcha,
+            evidence: "captcha_frame".into(),
+            origin: "https://login.example".into(),
+            profile: Some("marble-main".into()),
+        };
+        let spawn = |pool: &Arc<PrismPool>| {
+            let pool = Arc::clone(pool);
+            let scope = scope.clone();
+            let challenge = challenge.clone();
+            std::thread::spawn(move || {
+                pool.browser_security_challenge_handoff("marble", &scope, challenge)
+            })
+        };
+        let first = spawn(&pool);
+        let handoff_id = {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if let Some(id) = pool
+                    .lock_state()
+                    .sign_in_handoffs
+                    .first()
+                    .map(|handoff| handoff.id.clone())
+                {
+                    break id;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "handoff was not created"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        let second = spawn(&pool);
+        // Give the concurrent caller time to deduplicate onto the open row
+        // before the owner completes it.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        {
+            let mut state = pool.lock_state();
+            let handoff = state
+                .sign_in_handoffs
+                .iter_mut()
+                .find(|handoff| handoff.id == handoff_id)
+                .expect("handoff exists");
+            handoff.status = "completed".into();
+            handoff.resolved_at = now_millis();
+            state.resolve_human_actions(
+                "signInHandoff",
+                "signInHandoffId",
+                &handoff_id,
+                "approved",
+            );
+            state.bump();
+        }
+        for outcome in [
+            first.join().expect("first handoff"),
+            second.join().expect("second handoff"),
+        ] {
+            assert!(!outcome.is_error, "{}", outcome.text);
+            assert!(outcome.text.contains("completed"), "{}", outcome.text);
+        }
+        let state = pool.lock_state();
+        assert_eq!(state.sign_in_handoffs.len(), 1);
+        let rows = state
+            .transcript
+            .iter()
+            .filter(|entry| entry.kind == "signInHandoff")
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title.as_deref(), Some("Your turn: security check"));
+        assert_eq!(rows[0].payload["reason"], json!("captcha"));
+        assert_eq!(rows[0].payload["signInHandoffId"], json!(handoff_id));
+        assert_eq!(rows[0].payload["origin"], json!("https://login.example"));
+        assert!(
+            rows[0]
+                .body
+                .as_deref()
+                .unwrap_or_default()
+                .contains("will not try to solve it")
+        );
+        drop(state);
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     fn generated_test_png() -> Vec<u8> {
         use base64::Engine as _;

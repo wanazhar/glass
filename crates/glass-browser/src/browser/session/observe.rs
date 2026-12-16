@@ -536,6 +536,7 @@ impl CdpBrowserSession {
             },
             boundaries: page_state.boundaries,
             incomplete,
+            security_challenge: page_state.security_challenge,
         };
         if consistent
             && !include_form_values

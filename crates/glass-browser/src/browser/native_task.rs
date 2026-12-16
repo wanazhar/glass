@@ -978,6 +978,7 @@ async fn execute_pagination_collect(
             accessibility: None,
             raw_accessibility: None,
             changes: None,
+            security_challenge: None,
             limits: Default::default(),
         }
         .route

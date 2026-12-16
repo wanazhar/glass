@@ -3900,6 +3900,16 @@ impl PrismPool {
             .with_browser_opt(self.browser.clone())
             .with_browser_session(Some(browser_profile), self.desktop.is_some())
             .with_browser_secret_access(browser_secret_access)
+            .with_browser_security_handoff({
+                let pool = Arc::downgrade(self);
+                let owner = marble.id.clone();
+                move |scope, challenge| {
+                    let Some(pool) = pool.upgrade() else {
+                        return ToolOutcome::error("the marble pool is gone");
+                    };
+                    pool.browser_security_challenge_handoff(&owner, scope, challenge.clone())
+                }
+            })
             .with_desktop(self.desktop.clone())
             .with_marble({
                 let pool = Arc::downgrade(self);

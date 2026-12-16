@@ -492,12 +492,139 @@ pub(crate) const COMPACT_PAGE_STATE_EXPRESSION: &str = r#"(() => {
         document_width: Math.max(document.documentElement.scrollWidth, document.body?.scrollWidth || 0),
         document_height: Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight || 0)
     };
+    const securityChallenge = (() => {
+        try {
+            const probeLimit = 64;
+            const visible = (element) => {
+                if (!(element instanceof Element)) return false;
+                const style = window.getComputedStyle(element);
+                return style.display !== 'none' && style.visibility !== 'hidden' &&
+                    style.visibility !== 'collapse' && Array.from(element.getClientRects())
+                        .some((rect) => rect.width > 0 && rect.height > 0);
+            };
+            const enabled = (element) => !element.disabled && element.getAttribute('aria-disabled') !== 'true';
+            const metadata = (element) => [
+                element.getAttribute('src'), element.getAttribute('data'), element.getAttribute('title'),
+                element.getAttribute('aria-label'), element.id,
+                typeof element.className === 'string' ? element.className : ''
+            ].filter(Boolean).join(' ').toLowerCase();
+            const captchaEvidence = (element) => {
+                const local = element.localName;
+                const source = metadata(element);
+                if (local === 'script') {
+                    return source.includes('cdn-cgi/challenge-platform') ? 'cloudflare_challenge' : '';
+                }
+                if (!visible(element)) return '';
+                if ((local === 'iframe' || local === 'frame') &&
+                    /(?:recaptcha|hcaptcha|arkoselabs|funcaptcha|geetest|challenges\.cloudflare\.com|captcha)/.test(source)) {
+                    return 'captcha_frame';
+                }
+                if (/(?:^|[\s_-])(?:g-recaptcha|h-captcha|cf-turnstile|cf-chl-widget|cf-challenge)(?:[\s_-]|$)/.test(source)) {
+                    return 'captcha_widget';
+                }
+                if (local === 'form' && element.id === 'challenge-form') {
+                    return 'cloudflare_challenge';
+                }
+                if (/(?:^|[\s_-])cf-chl(?:[\s_-]|$)/.test(source)) {
+                    return 'cloudflare_challenge';
+                }
+                return '';
+            };
+            const captchaProbe = document.querySelectorAll(
+                'iframe,frame,script[src*="cdn-cgi/challenge-platform" i],form#challenge-form,' +
+                '[id*="recaptcha" i],[class*="recaptcha" i],[id*="hcaptcha" i],[class*="hcaptcha" i],' +
+                '[id*="turnstile" i],[class*="turnstile" i],[id*="cf-chl" i],[class*="cf-chl" i],' +
+                '[id*="captcha" i],[class*="captcha" i]'
+            );
+            for (const element of Array.from(captchaProbe).slice(0, probeLimit)) {
+                const evidence = captchaEvidence(element);
+                if (evidence) return {kind:'captcha', confidence:'high', evidence};
+            }
+
+            const fieldLabel = (element) => {
+                const pieces = [
+                    element.getAttribute('aria-label'), element.getAttribute('title'),
+                    element.getAttribute('placeholder'), element.getAttribute('name'), element.id
+                ];
+                if (element.labels) {
+                    for (const label of Array.from(element.labels).slice(0, 4)) {
+                        pieces.push(label.innerText || label.textContent || '');
+                    }
+                }
+                return pieces.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim().toLowerCase();
+            };
+            const inputs = Array.from(document.querySelectorAll('input,textarea')).slice(0, probeLimit)
+                .filter((input) => visible(input) && !input.disabled && !input.readOnly);
+            const passwordAlternative = inputs.some((input) =>
+                (input.getAttribute('type') || '').toLowerCase() === 'password');
+            for (const input of inputs) {
+                const type = (input.getAttribute('type') || 'text').toLowerCase();
+                if (['hidden','button','submit','checkbox','radio','file','image','reset','range','color'].includes(type)) {
+                    continue;
+                }
+                const required = input.required || input.getAttribute('aria-required') === 'true';
+                // A password field is a visible non-code path, so an optional
+                // OTP-looking field beside it is not yet a required handoff.
+                const requiredInteraction = required || !passwordAlternative;
+                const autocomplete = (input.getAttribute('autocomplete') || '')
+                    .toLowerCase().split(/\s+/).filter(Boolean);
+                if (requiredInteraction && autocomplete.includes('one-time-code')) {
+                    return {kind:'two_factor', confidence:'high', evidence:'one_time_code_autocomplete'};
+                }
+                const normalized = fieldLabel(input).replace(/[\s-]+/g, '_');
+                if (requiredInteraction &&
+                    (/(?:^|_)(?:otp|totp|mfa|2fa)(?:_?\d+)?(?:_?(?:code|token|digit|character))?(?:_|$)/.test(normalized) ||
+                    /(?:^|_)(?:verification|authentication|one_time)_(?:code|token)(?:_|$)/.test(normalized))) {
+                    return {kind:'two_factor', confidence:'high', evidence:'one_time_code_field'};
+                }
+            }
+
+            const actionLabel = (element) => [
+                element.innerText || '', element.getAttribute('aria-label'), element.getAttribute('title'),
+                element.localName === 'input' ? element.getAttribute('value') : ''
+            ].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim().toLowerCase();
+            const passkeyAction = (label) =>
+                /(?:use|sign in|log in|continue|verify)(?:\s+(?:with|using|a|your))*\s+(?:passkey|security key)\b/.test(label);
+            const controls = Array.from(document.querySelectorAll(
+                'button,a[href],input[type="button"],input[type="submit"],[role="button"]'
+            )).slice(0, probeLimit);
+            for (const candidate of controls) {
+                if (!visible(candidate) || !enabled(candidate)) continue;
+                const label = actionLabel(candidate);
+                if (!passkeyAction(label)) continue;
+                const scope = candidate.closest('form,[role="dialog"],main') || document.body;
+                const password = Array.from(scope.querySelectorAll('input[type="password"]'))
+                    .slice(0, probeLimit)
+                    .some((input) => visible(input) && !input.disabled);
+                if (password) continue;
+                let alternative = false;
+                const scopedControls = Array.from(scope.querySelectorAll(
+                    'button,a[href],input[type="button"],input[type="submit"],[role="button"]'
+                )).slice(0, probeLimit);
+                for (const control of scopedControls) {
+                    if (control === candidate || control.contains(candidate) || candidate.contains(control)) continue;
+                    if (!visible(control) || !enabled(control)) continue;
+                    const other = actionLabel(control);
+                    if (!/^(cancel|back|close|help|learn more|not now)$/.test(other)) {
+                        alternative = true;
+                        break;
+                    }
+                }
+                if (!alternative) {
+                    return {kind:'passkey', confidence:'high', evidence:'passkey_only_action'};
+                }
+            }
+            return null;
+        } catch (_) {
+            return null;
+        }
+    })();
     return {url:location.href, title:document.title, ready_state:document.readyState,
         page_context_id:contextId,
         text:(() => { const source=document.body ? document.body.innerText : ''; const bytes=new Uint8Array(16384);
             const encoded=new TextEncoder().encodeInto(source, bytes); summary.text_truncated=encoded.read < source.length;
             return new TextDecoder().decode(bytes.subarray(0, encoded.written)); })(),
-        mutation_revision:state.revision, boundaries:summary};
+        mutation_revision:state.revision, boundaries:summary, security_challenge:securityChallenge};
 })()"#;
 pub(crate) const OWNED_BROWSER_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const AMBIGUOUS_CANDIDATE_LIMIT: usize = 8;
@@ -1538,6 +1665,29 @@ impl ObservationCompleteness {
     }
 }
 
+/// Owner-only browser security interaction detected from structural page evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecurityChallenge {
+    pub kind: SecurityChallengeKind,
+    pub confidence: SecurityChallengeConfidence,
+    /// Stable machine-readable evidence marker; never page text or typed input.
+    pub evidence: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecurityChallengeKind {
+    Captcha,
+    TwoFactor,
+    Passkey,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecurityChallengeConfidence {
+    High,
+}
+
 /// Structured page state. Default observations omit optional deep data.
 #[derive(Debug, Clone, Serialize)]
 pub struct PageContext {
@@ -1551,6 +1701,9 @@ pub struct PageContext {
     pub boundaries: ObservationBoundarySummary,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub incomplete: Vec<ObservationIncompleteReason>,
+    /// High-confidence owner-only challenge evidence, when structurally present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub security_challenge: Option<SecurityChallenge>,
     /// Base64 PNG data is populated only when visual context is explicitly requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screenshot: Option<String>,
@@ -2589,6 +2742,7 @@ pub(crate) struct CompactPageContext {
     pub(crate) consistency: ObservationConsistency,
     pub(crate) boundaries: ObservationBoundarySummary,
     pub(crate) incomplete: Vec<ObservationIncompleteReason>,
+    pub(crate) security_challenge: Option<SecurityChallenge>,
 }
 
 impl CompactPageContext {
@@ -2601,6 +2755,7 @@ impl CompactPageContext {
             consistency: self.consistency,
             boundaries: self.boundaries,
             incomplete: self.incomplete,
+            security_challenge: self.security_challenge,
             screenshot: None,
         }
     }
@@ -2619,6 +2774,8 @@ pub(crate) struct EvaluatedPageState {
     pub(crate) text: String,
     #[serde(default)]
     pub(crate) page_context_id: String,
+    #[serde(default)]
+    pub(crate) security_challenge: Option<SecurityChallenge>,
 }
 
 impl AccessibilitySnapshot {

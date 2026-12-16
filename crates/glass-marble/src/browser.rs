@@ -528,6 +528,9 @@ impl BrowserPool {
                     }
                 }
                 let page_context_changed = browser_result_changes_page_context(&result);
+                let security_challenge = (result["isError"] != true)
+                    .then(|| browser_security_challenge_in_result(&result))
+                    .flatten();
                 cap_result(&mut result, MAX_RESULT_BYTES);
                 let mut images = Vec::new();
                 for item in result["content"].as_array().into_iter().flatten() {
@@ -583,11 +586,12 @@ impl BrowserPool {
                 let outcome = images.into_iter().fold(outcome, |outcome, (media, bytes)| {
                     outcome.with_image(&media, &bytes)
                 });
-                let outcome = if let Some(file) = downloaded_file {
+                let mut outcome = if let Some(file) = downloaded_file {
                     outcome.attach_file(file.path)
                 } else {
                     outcome
                 };
+                outcome.browser_security_challenge = security_challenge.map(Box::new);
                 if (crate::browser::is_act_tool(name)
                     && (result["isError"] == true || page_context_changed))
                     || invalidates_snapshot_before_call(&raw_name, &arguments)
@@ -654,7 +658,7 @@ impl BrowserPool {
         })
     }
 
-    fn refresh_snapshot(
+    pub(crate) fn refresh_snapshot(
         &self,
         workspace: &Path,
         allowed_hosts: &[String],
@@ -2112,6 +2116,17 @@ fn snapshot_page_url(snapshot: &str) -> Option<String> {
         .map(str::trim)
         .filter(|url| !url.is_empty())
         .map(str::to_owned)
+}
+
+fn browser_security_challenge_in_result(
+    result: &Value,
+) -> Option<crate::browser_challenge::BrowserSecurityChallenge> {
+    result["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["text"].as_str())
+        .find_map(crate::browser_challenge::parse_browser_security_challenge)
 }
 
 fn redact_sign_in_error(

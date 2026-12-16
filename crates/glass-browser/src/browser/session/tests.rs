@@ -923,6 +923,7 @@ fn structured_context_omits_screenshot_until_explicitly_populated() {
         },
         boundaries: ObservationBoundarySummary::default(),
         incomplete: Vec::new(),
+        security_challenge: None,
         screenshot: None,
     };
 

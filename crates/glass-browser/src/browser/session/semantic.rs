@@ -336,6 +336,9 @@ pub struct SemanticObservation {
     pub raw_accessibility: Option<Vec<SemanticAccessibilityNode>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<SemanticChangeSet>,
+    /// High-confidence owner-only challenge evidence from structural page markers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security_challenge: Option<super::types::SecurityChallenge>,
     pub limits: SemanticObservationLimits,
 }
 
@@ -486,6 +489,7 @@ impl SemanticObservation {
                     .collect()
             }),
             changes: None,
+            security_challenge: context.security_challenge.clone(),
             limits: SemanticObservationLimits {
                 truncated: context.accessibility.truncated
                     || context.accessibility.omitted_count > 0
@@ -778,6 +782,9 @@ impl SemanticObservation {
                     "change set does not belong to this observation",
                 ));
             }
+        }
+        if let Some(challenge) = &self.security_challenge {
+            validate_security_challenge(challenge)?;
         }
         if self.page.target_id != self.route.target_id
             || self.page.frame_id != self.route.frame_id
@@ -1225,6 +1232,35 @@ fn validate_evidence(path: &str, evidence: &[String]) -> Result<(), SemanticObse
     }
     for (index, item) in evidence.iter().enumerate() {
         validate_text(&format!("{path}[{index}]"), item, MAX_EVIDENCE_BYTES, false)?;
+    }
+    Ok(())
+}
+
+fn validate_security_challenge(
+    challenge: &super::types::SecurityChallenge,
+) -> Result<(), SemanticObservationError> {
+    validate_text(
+        "securityChallenge.evidence",
+        &challenge.evidence,
+        MAX_EVIDENCE_BYTES,
+        false,
+    )?;
+    let valid = match challenge.kind {
+        super::types::SecurityChallengeKind::Captcha => matches!(
+            challenge.evidence.as_str(),
+            "captcha_frame" | "captcha_widget" | "cloudflare_challenge"
+        ),
+        super::types::SecurityChallengeKind::TwoFactor => matches!(
+            challenge.evidence.as_str(),
+            "one_time_code_autocomplete" | "one_time_code_field"
+        ),
+        super::types::SecurityChallengeKind::Passkey => challenge.evidence == "passkey_only_action",
+    };
+    if !valid {
+        return Err(SemanticObservationError::new(
+            "securityChallenge.evidence",
+            "unknown evidence marker for challenge kind",
+        ));
     }
     Ok(())
 }
@@ -1992,6 +2028,7 @@ mod tests {
             accessibility: None,
             raw_accessibility: None,
             changes: None,
+            security_challenge: None,
             limits: SemanticObservationLimits::default(),
             route,
         }
@@ -2270,6 +2307,7 @@ mod tests {
             },
             boundaries: Default::default(),
             incomplete: Vec::new(),
+            security_challenge: None,
             screenshot: None,
         };
         context
@@ -2292,9 +2330,18 @@ mod tests {
                 read_only: false,
                 required: false,
             });
+        context.security_challenge = Some(super::super::types::SecurityChallenge {
+            kind: super::super::types::SecurityChallengeKind::TwoFactor,
+            confidence: super::super::types::SecurityChallengeConfidence::High,
+            evidence: "one_time_code_autocomplete".into(),
+        });
         let semantic =
             SemanticObservation::from_page_context(&context, SemanticObservationLevel::Summary)
                 .unwrap();
+        assert_eq!(
+            serde_json::to_value(&semantic).unwrap()["securityChallenge"]["kind"],
+            "two_factor"
+        );
         assert_eq!(semantic.page.kind, SemanticPageKind::SearchResults);
         assert_eq!(semantic.regions[0].id, "region_search_1");
         assert_eq!(semantic.regions[0].interactive_count, 1);

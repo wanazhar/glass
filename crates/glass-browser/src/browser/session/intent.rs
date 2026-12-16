@@ -1966,6 +1966,7 @@ mod tests {
             accessibility: None,
             raw_accessibility: None,
             changes: None,
+            security_challenge: None,
             limits: super::super::SemanticObservationLimits::default(),
         }
     }

@@ -3606,6 +3606,7 @@ fn build_native_semantic_observation(
         raw_accessibility: native_level_includes_raw_accessibility(level)
             .then(|| native_accessibility_nodes(frames)),
         changes: None,
+        security_challenge: None,
         limits: super::session::SemanticObservationLimits {
             truncated: frames.iter().any(|frame| {
                 frame.inspection.snapshot.title_truncated

@@ -729,6 +729,10 @@ pub struct ToolOutcome {
     /// tool succeeds. Browser downloads use this so the transcript never has
     /// to rely on a bare path as the deliverable.
     pub files_to_attach: Vec<PathBuf>,
+    /// Structured browser-generated owner-only challenge evidence carried
+    /// internally before the result is wrapped as untrusted model text.
+    pub(crate) browser_security_challenge:
+        Option<Box<crate::browser_challenge::BrowserSecurityChallenge>>,
 }
 
 impl ToolOutcome {
@@ -739,6 +743,7 @@ impl ToolOutcome {
             refused: false,
             images: Vec::new(),
             files_to_attach: Vec::new(),
+            browser_security_challenge: None,
         }
     }
 
@@ -749,6 +754,7 @@ impl ToolOutcome {
             refused: false,
             images: Vec::new(),
             files_to_attach: Vec::new(),
+            browser_security_challenge: None,
         }
     }
 
@@ -782,6 +788,12 @@ pub type MarbleHandler =
     std::sync::Arc<dyn Fn(&ToolScope, &str, &Value) -> ToolOutcome + Send + Sync>;
 
 pub(crate) type BrowserProfileSource = std::sync::Arc<dyn Fn() -> String + Send + Sync>;
+
+pub(crate) type BrowserSecurityHandoffHandler = std::sync::Arc<
+    dyn Fn(&ToolScope, &crate::browser_challenge::BrowserSecurityChallenge) -> ToolOutcome
+        + Send
+        + Sync,
+>;
 
 fn marble_schema(roster: &[String], description: &str) -> Value {
     if roster.is_empty() {
@@ -1601,6 +1613,7 @@ pub struct ToolRouter {
     browser_restricted: bool,
     browser_hosts: Vec<String>,
     browser_secrets: Option<Arc<dyn crate::browser_secrets::BrowserSecretAccess>>,
+    browser_security_handoff: Option<BrowserSecurityHandoffHandler>,
     desktop: Option<Arc<crate::desktop::DesktopProxy>>,
 }
 
@@ -1631,6 +1644,7 @@ impl ToolRouter {
             browser_restricted: false,
             browser_hosts: Vec::new(),
             browser_secrets: None,
+            browser_security_handoff: None,
             desktop: None,
         })
     }
@@ -1735,6 +1749,17 @@ impl ToolRouter {
         access: Option<Arc<dyn crate::browser_secrets::BrowserSecretAccess>>,
     ) -> Self {
         self.browser_secrets = access;
+        self
+    }
+
+    pub(crate) fn with_browser_security_handoff(
+        mut self,
+        handler: impl Fn(&ToolScope, &crate::browser_challenge::BrowserSecurityChallenge) -> ToolOutcome
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.browser_security_handoff = Some(std::sync::Arc::new(handler));
         self
     }
 
@@ -1868,6 +1893,68 @@ impl ToolRouter {
                 &self.browser_hosts,
                 &options,
             )
+    }
+
+    fn browser_security_challenge_before_call(
+        &self,
+        name: &str,
+        arguments: &Value,
+    ) -> Option<crate::browser_challenge::BrowserSecurityChallenge> {
+        if !crate::browser::is_act_tool(name) {
+            return None;
+        }
+        let snapshot = if crate::control::browser_action_needs_control_snapshot(name, arguments) {
+            self.browser_snapshot_for_control(name, arguments).ok()
+        } else {
+            self.last_browser_snapshot()
+        }?;
+        crate::browser_challenge::parse_browser_security_challenge(&snapshot)
+    }
+
+    fn complete_browser_security_handoff(
+        &self,
+        browser: &BrowserPool,
+        scope: &ToolScope,
+        name: &str,
+        challenge: crate::browser_challenge::BrowserSecurityChallenge,
+    ) -> ToolOutcome {
+        let mut challenge = challenge;
+        challenge.profile = self.current_browser_profile();
+        let Some(handler) = self.browser_security_handoff.as_ref() else {
+            return ToolOutcome::error(
+                "the browser page requires an owner-only security interaction, but this host cannot create the browser handoff",
+            );
+        };
+        let outcome = handler(scope, &challenge);
+        if outcome.is_error {
+            return outcome;
+        }
+        // The owner's input deliberately bypasses model tool execution, so the
+        // cached page evidence that triggered the handoff is stale. Refresh it
+        // once before the lane continues; if the challenge is still present,
+        // the next read/action will conservatively hand off again.
+        let _ = browser.refresh_snapshot(&self.root, &self.browser_hosts, &self.browser_options());
+        let requirement = match challenge.kind {
+            crate::browser_challenge::BrowserSecurityChallengeKind::Captcha => {
+                "an owner-only security check"
+            }
+            crate::browser_challenge::BrowserSecurityChallengeKind::TwoFactor => {
+                "a one-time verification code"
+            }
+            crate::browser_challenge::BrowserSecurityChallengeKind::Passkey => {
+                "passkey or security-key verification"
+            }
+        };
+        if crate::browser::is_act_tool(name) {
+            ToolOutcome::error(format!(
+                "the browser action was not run because the page required {requirement}; the person completed the handoff, so read the page again before acting"
+            ))
+        } else {
+            ToolOutcome::ok(
+                "the person completed the browser security handoff; read the page again before acting"
+                    .to_string(),
+            )
+        }
     }
 
     fn attach_browser_files(&self, scope: &ToolScope, mut outcome: ToolOutcome) -> ToolOutcome {
@@ -2130,16 +2217,34 @@ impl ToolRouter {
                 .browser
                 .as_ref()
                 .map(|browser| {
-                    let outcome = match self.browser_arguments_with_vault_secrets(name, arguments) {
-                        Ok(arguments) => browser.execute_configured_with_options(
-                            &self.root,
-                            name,
-                            arguments,
-                            self.browser_restricted,
-                            &self.browser_hosts,
-                            &self.browser_options(),
-                        ),
-                        Err(error) => ToolOutcome::error(error),
+                    let outcome = if let Some(challenge) =
+                        self.browser_security_challenge_before_call(name, arguments)
+                    {
+                        self.complete_browser_security_handoff(browser, scope, name, challenge)
+                    } else {
+                        match self.browser_arguments_with_vault_secrets(name, arguments) {
+                            Ok(arguments) => {
+                                let outcome = browser.execute_configured_with_options(
+                                    &self.root,
+                                    name,
+                                    arguments,
+                                    self.browser_restricted,
+                                    &self.browser_hosts,
+                                    &self.browser_options(),
+                                );
+                                if !outcome.is_error
+                                    && let Some(challenge) =
+                                        outcome.browser_security_challenge.clone()
+                                {
+                                    self.complete_browser_security_handoff(
+                                        browser, scope, name, *challenge,
+                                    )
+                                } else {
+                                    outcome
+                                }
+                            }
+                            Err(error) => ToolOutcome::error(error),
+                        }
                     };
                     self.attach_browser_files(scope, outcome)
                 })
@@ -2734,6 +2839,90 @@ mod tests {
                 .is_none()
         );
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn browser_challenge_snapshot_hands_off_and_blocks_the_next_action() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = workspace("browser-security-handoff");
+        let binary = root.join("glass-browser");
+        let calls_path = root.join("browser-calls.log");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+calls_path = {calls_path:?}
+challenge = {{
+    "page":{{"url":"https://login.example/verify"}},
+    "securityChallenge":{{"kind":"captcha","confidence":"high","evidence":"captcha_frame"}},
+    "regions":[]
+}}
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "notifications/initialized":
+        continue
+    if method == "initialize":
+        result = {{"protocolVersion":"2024-11-05","capabilities":{{}},"serverInfo":{{"name":"fake","version":"1"}}}}
+    elif method == "tools/list":
+        result = {{"tools":[
+            {{"name":"browser_snapshot","description":"Snapshot.","inputSchema":{{"type":"object","properties":{{}}}}}},
+            {{"name":"browser_verify","description":"Verify.","inputSchema":{{"type":"object","properties":{{}}}}}},
+            {{"name":"browser_click","description":"Click.","inputSchema":{{"type":"object","properties":{{}}}}}}
+        ]}}
+    elif method == "tools/call":
+        name = request["params"]["name"]
+        with open(calls_path, "a") as output:
+            output.write(name + "\n")
+        if name == "browser_snapshot":
+            result = {{"content":[{{"type":"text","text":json.dumps(challenge)}}]}}
+        elif name == "browser_verify":
+            result = {{"content":[{{"type":"text","text":"current"}}]}}
+        else:
+            result = {{"content":[{{"type":"text","text":"Clicked."}}]}}
+    else:
+        continue
+    print(json.dumps({{"jsonrpc":"2.0","id":request["id"],"result":result}}), flush=True)
+"#,
+            calls_path = calls_path.to_string_lossy()
+        );
+        fs::write(&binary, script).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        let browser = Arc::new(BrowserPool::new(binary.clone()).unwrap());
+        let handoffs = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&handoffs);
+        let router = ToolRouter::new(&root)
+            .unwrap()
+            .with_browser(Arc::clone(&browser))
+            .with_browser_security_handoff(move |_scope, challenge| {
+                recorded
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push((challenge.kind, challenge.origin.clone()));
+                ToolOutcome::ok(json!({"ok":true,"status":"completed"}).to_string())
+            });
+        let scope = ToolScope::new("chat-security", "task-security");
+
+        let snapshot = router.execute_scoped(&scope, "glass.browser.snapshot", &json!({}));
+        assert!(!snapshot.is_error, "{}", snapshot.text);
+        assert!(snapshot.text.contains("read the page again"));
+
+        let click = router.execute_scoped(&scope, "glass.browser.click", &json!({"target":"Save"}));
+        assert!(click.is_error, "{}", click.text);
+        assert!(click.text.contains("was not run"), "{}", click.text);
+
+        let handoffs = handoffs.lock().unwrap_or_else(|error| error.into_inner());
+        assert_eq!(handoffs.len(), 2);
+        assert!(handoffs.iter().all(|(kind, origin)| *kind
+            == crate::browser_challenge::BrowserSecurityChallengeKind::Captcha
+            && origin == "https://login.example"));
+        drop(handoffs);
+        let calls = fs::read_to_string(&calls_path).unwrap();
+        assert!(!calls.contains("browser_click"), "{calls}");
+        assert!(calls.matches("browser_snapshot").count() >= 2, "{calls}");
+        browser.release(&root);
         let _ = fs::remove_dir_all(&root);
     }
 

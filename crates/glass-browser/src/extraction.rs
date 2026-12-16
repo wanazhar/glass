@@ -2072,6 +2072,7 @@ mod tests {
             },
             boundaries: ObservationBoundarySummary::default(),
             incomplete: Vec::new(),
+            security_challenge: None,
             screenshot: None,
         }
     }

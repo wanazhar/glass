@@ -1251,6 +1251,138 @@ fn batch_report(raw: &str) -> Result<String, String> {
     ))
 }
 
+/// Shape the interactive-element diff between the compact observations taken
+/// immediately before and after a batch: what appeared, disappeared or
+/// changed, with fresh references the model can act on immediately. Matching
+/// is by backend node identity, which survives the revision bump an action
+/// causes; role or name drift on the same node counts as changed. Form values
+/// and typed text are never read here: the inputs are form-value-free compact
+/// observations and only reference, role and name are ever rendered.
+pub(crate) fn batch_diff_report(before_raw: &str, after_raw: &str) -> Option<String> {
+    let before = evaluation_value(before_raw).ok()?;
+    let after = evaluation_value(after_raw).ok()?;
+    fn controls(root: &Value) -> Option<Vec<(i64, &str, &str, &str)>> {
+        // A real compact observation always carries the interactive array;
+        // anything else is not a comparable observation at all.
+        root["accessibility"]["interactive"]
+            .as_array()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|entry| {
+                        Some((
+                            entry["backend_dom_node_id"].as_i64()?,
+                            entry["role"].as_str().unwrap_or("element"),
+                            entry["name"].as_str().unwrap_or_default(),
+                            entry["reference"].as_str().unwrap_or_default(),
+                        ))
+                    })
+                    .collect()
+            })
+    }
+    let before_controls = controls(&before)?;
+    let after_controls = controls(&after)?;
+    let before_by_id: std::collections::HashMap<i64, _> = before_controls
+        .iter()
+        .map(|(id, role, name, reference)| (*id, (*role, *name, *reference)))
+        .collect();
+    let after_by_id: std::collections::HashMap<i64, _> = after_controls
+        .iter()
+        .map(|(id, role, name, reference)| (*id, (*role, *name, *reference)))
+        .collect();
+    let render = |entries: Vec<(char, &str, &str, &str)>| -> String {
+        entries
+            .into_iter()
+            .take(8)
+            .map(|(marker, role, name, reference)| {
+                let name = if name.is_empty() {
+                    String::new()
+                } else {
+                    format!(" \"{}\"", name.chars().take(64).collect::<String>())
+                };
+                let reference = if reference.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ref={reference}")
+                };
+                format!("{marker} {role}{name}{reference}")
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    let root_id = |controls: &[(i64, &str, &str, &str)]| {
+        controls
+            .iter()
+            .find(|(_, role, ..)| *role == "RootWebArea")
+            .map(|(id, ..)| *id)
+    };
+    if let (Some(before_root), Some(after_root)) =
+        (root_id(&before_controls), root_id(&after_controls))
+        && before_root != after_root
+    {
+        // The batch replaced the document: per-control added/removed noise
+        // adds nothing, so report the final page's actionable controls.
+        let entries = render(
+            after_controls
+                .iter()
+                .filter(|(_, role, ..)| *role != "RootWebArea")
+                .map(|(_, role, name, reference)| ('+', *role, *name, *reference))
+                .collect(),
+        );
+        return Some(if entries.is_empty() {
+            "The batch navigated to a new document with no interactive elements.".to_owned()
+        } else {
+            format!(
+                "The batch navigated to a new document; interactive elements on the final page: {entries}."
+            )
+        });
+    }
+    // Added and changed references are fresh and actionable; removed elements
+    // no longer exist, so their stale references are noise.
+    let added = render(
+        after_controls
+            .iter()
+            .filter(|(id, ..)| !before_by_id.contains_key(id))
+            .map(|(_, role, name, reference)| ('+', *role, *name, *reference))
+            .collect(),
+    );
+    let removed = render(
+        before_controls
+            .iter()
+            .filter(|(id, ..)| !after_by_id.contains_key(id))
+            .map(|(_, role, name, _)| ('-', *role, *name, ""))
+            .collect(),
+    );
+    let mut changed_entries = Vec::new();
+    for (id, role, name, reference) in &after_controls {
+        if let Some((before_role, before_name, _)) = before_by_id.get(id)
+            && (before_role != role || before_name != name)
+        {
+            changed_entries.push(('~', *role, *name, *reference));
+        }
+    }
+    let changed = render(changed_entries);
+    if added.is_empty() && removed.is_empty() && changed.is_empty() {
+        return Some(
+            "Interactive elements after the batch: none added, removed or changed.".to_owned(),
+        );
+    }
+    let mut sections = Vec::new();
+    if !added.is_empty() {
+        sections.push(format!("added: {added}"));
+    }
+    if !removed.is_empty() {
+        sections.push(format!("removed: {removed}"));
+    }
+    if !changed.is_empty() {
+        sections.push(format!("changed: {changed}"));
+    }
+    Some(format!(
+        "Interactive elements after the batch: {}.",
+        sections.join("; ")
+    ))
+}
+
 fn consent_report(raw: &str) -> Result<String, String> {
     let value = evaluation_value(raw)?;
     match value.as_str().unwrap_or_default() {
@@ -2401,6 +2533,112 @@ mod tests {
         assert!(error.contains("no element matches target"), "{error}");
         assert!(error.contains("1 step(s) completed"), "{error}");
         assert!(error.contains("https://example.com/form"), "{error}");
+    }
+
+    fn diff_fixture(controls: Value) -> String {
+        json!({
+            "page": {"url": "https://example.com/", "title": "fixture"},
+            "accessibility": {"revision": 9, "interactive": controls}
+        })
+        .to_string()
+    }
+
+    fn control(id: i64, role: &str, name: &str, reference: &str) -> Value {
+        json!({"backend_dom_node_id": id, "role": role, "name": name, "reference": reference})
+    }
+
+    #[test]
+    fn batch_diff_reports_added_removed_and_changed_controls() {
+        let before = diff_fixture(json!([
+            control(1, "textbox", "Email", "e1"),
+            control(2, "button", "Sign in", "e2"),
+            control(3, "link", "Forgot password", "e3")
+        ]));
+        let after = diff_fixture(json!([
+            control(1, "textbox", "Email address", "e1"),
+            control(2, "button", "Sign in", "e2"),
+            control(4, "button", "Continue", "e7")
+        ]));
+        let diff = batch_diff_report(&before, &after).unwrap();
+        assert!(
+            diff.contains("added: + button \"Continue\" ref=e7"),
+            "{diff}"
+        );
+        assert!(
+            diff.contains("removed: - link \"Forgot password\""),
+            "{diff}"
+        );
+        assert!(
+            diff.contains("changed: ~ textbox \"Email address\" ref=e1"),
+            "{diff}"
+        );
+        // Removed elements no longer exist: their stale refs are noise.
+        assert!(!diff.contains("e3"), "{diff}");
+        // Unchanged controls are never repeated.
+        assert!(!diff.contains("Sign in"), "{diff}");
+    }
+
+    #[test]
+    fn batch_diff_says_plainly_when_nothing_changed() {
+        let before = diff_fixture(json!([control(1, "button", "Save", "e1")]));
+        let after = diff_fixture(json!([control(1, "button", "Save", "e2")]));
+        let diff = batch_diff_report(&before, &after).unwrap();
+        assert_eq!(
+            diff,
+            "Interactive elements after the batch: none added, removed or changed."
+        );
+    }
+
+    #[test]
+    fn batch_diff_bounds_each_section_and_never_renders_values() {
+        let mut many = Vec::new();
+        for id in 1..12 {
+            many.push(control(id, "button", &format!("B{id}"), &format!("e{id}")));
+        }
+        let mut after_many = many.clone();
+        after_many.push(control(99, "textbox", "Query", "e99"));
+        let before = diff_fixture(json!([]));
+        let mut entry = after_many[0].clone();
+        entry["value"] = json!("a typed secret");
+        after_many[0] = entry;
+        let diff = batch_diff_report(&before, &diff_fixture(json!(after_many))).unwrap();
+        assert_eq!(diff.matches("+ button").count(), 8, "{diff}");
+        assert!(!diff.contains("typed secret"), "{diff}");
+        assert!(!diff.contains("value"), "{diff}");
+    }
+
+    #[test]
+    fn batch_diff_is_absent_for_malformed_observations() {
+        assert!(batch_diff_report("not json", "{}").is_none());
+        assert!(batch_diff_report("{}", "{}").is_none());
+    }
+
+    #[test]
+    fn batch_diff_reports_document_navigation_without_removed_noise() {
+        let before = diff_fixture(json!([
+            control(1, "RootWebArea", "old", "root-old"),
+            control(2, "button", "Old button", "e2")
+        ]));
+        let after = diff_fixture(json!([
+            control(50, "RootWebArea", "new", "root-new"),
+            control(51, "link", "Fresh link", "e9")
+        ]));
+        let diff = batch_diff_report(&before, &after).unwrap();
+        assert!(diff.contains("navigated to a new document"), "{diff}");
+        assert!(diff.contains("+ link \"Fresh link\" ref=e9"), "{diff}");
+        assert!(!diff.contains("Old button"), "{diff}");
+        assert!(!diff.contains("removed"), "{diff}");
+    }
+
+    #[test]
+    fn batch_diff_reports_empty_document_navigation() {
+        let before = diff_fixture(json!([control(1, "RootWebArea", "old", "root-old")]));
+        let after = diff_fixture(json!([control(50, "RootWebArea", "new", "root-new")]));
+        let diff = batch_diff_report(&before, &after).unwrap();
+        assert_eq!(
+            diff,
+            "The batch navigated to a new document with no interactive elements."
+        );
     }
 
     #[test]

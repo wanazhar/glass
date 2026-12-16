@@ -1,30 +1,42 @@
 //! `{{secret:NAME}}` placeholders for the agent profile. Values come from
-//! `GLASS_SECRET_<NAME>` environment variables, are substituted only into the
-//! text that `browser_type` and `browser_fill_form` enter, and are replaced by
-//! their placeholder in every agent tool result.
+//! `GLASS_SECRET_<NAME>` environment variables or a host-supplied hidden
+//! per-request payload, are substituted only into the text that `browser_type`
+//! and `browser_fill_form` enter, and are replaced by their placeholder in
+//! every agent tool result.
 
 use serde_json::Value;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 const PREFIX: &str = "GLASS_SECRET_";
 const OPEN: &str = "{{secret:";
-/// Shorter values are ignored: redacting them would rewrite ordinary text.
+const REQUEST_SECRETS_FIELD: &str = "_glassSecrets";
+/// Shorter environment values are ignored: redacting them would rewrite
+/// ordinary text. Host-resolved per-request secrets are exact brokered values
+/// and may legitimately be short (for example a card verification code).
 const MIN_LEN: usize = 4;
 
 type Secrets = Vec<(String, String)>;
 
-fn valid_name(name: &str) -> bool {
+fn valid_env_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
+fn valid_placeholder_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
 fn from_vars(vars: impl Iterator<Item = (String, String)>) -> Secrets {
     let mut secrets: Secrets = vars
         .filter_map(|(key, value)| {
             let name = key.strip_prefix(PREFIX)?;
-            (valid_name(name) && value.chars().count() >= MIN_LEN).then(|| (name.to_owned(), value))
+            (valid_env_name(name) && value.chars().count() >= MIN_LEN)
+                .then(|| (name.to_owned(), value))
         })
         .collect();
     // Longest values first, so a secret that contains another is redacted whole.
@@ -35,6 +47,43 @@ fn from_vars(vars: impl Iterator<Item = (String, String)>) -> Secrets {
 fn loaded() -> &'static Secrets {
     static SECRETS: OnceLock<Secrets> = OnceLock::new();
     SECRETS.get_or_init(|| from_os_vars(std::env::vars_os()))
+}
+
+fn dynamic_redactions() -> &'static Mutex<Secrets> {
+    static SECRETS: OnceLock<Mutex<Secrets>> = OnceLock::new();
+    SECRETS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn remember_dynamic_redactions(secrets: &Secrets) {
+    let mut remembered = dynamic_redactions()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    for (name, value) in secrets {
+        if !remembered
+            .iter()
+            .any(|(existing, existing_value)| existing == name && existing_value == value)
+        {
+            remembered.push((name.clone(), value.clone()));
+        }
+    }
+    remembered.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+}
+
+fn redaction_secrets() -> Secrets {
+    let mut secrets = loaded().clone();
+    let dynamic = dynamic_redactions()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    for (name, value) in dynamic.iter() {
+        if !secrets
+            .iter()
+            .any(|(existing, existing_value)| existing == name && existing_value == value)
+        {
+            secrets.push((name.clone(), value.clone()));
+        }
+    }
+    secrets.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+    secrets
 }
 
 fn from_os_vars(vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> Secrets {
@@ -94,6 +143,72 @@ fn substitute(secrets: &Secrets, text: &str) -> Result<String, String> {
     Ok(out)
 }
 
+fn placeholder_names(text: &str) -> Vec<&str> {
+    let mut names = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(OPEN) {
+        let after = &rest[start + OPEN.len()..];
+        let Some(end) = after.find("}}") else {
+            break;
+        };
+        let name = &after[..end];
+        if valid_placeholder_name(name) && !names.contains(&name) {
+            names.push(name);
+        }
+        rest = &after[end + 2..];
+    }
+    names
+}
+
+fn only_placeholders(text: &str) -> bool {
+    let mut rest = text;
+    let mut count = 0usize;
+    while let Some(after) = rest.strip_prefix(OPEN) {
+        let Some(end) = after.find("}}") else {
+            return false;
+        };
+        if !valid_placeholder_name(&after[..end]) {
+            return false;
+        }
+        count += 1;
+        rest = &after[end + 2..];
+    }
+    count > 0 && rest.is_empty()
+}
+
+fn validate_dynamic_placeholders(
+    tool: &str,
+    arguments: &Value,
+    dynamic: &Secrets,
+) -> Result<(), String> {
+    if dynamic.is_empty() {
+        return Ok(());
+    }
+    let mut values = Vec::new();
+    if tool == "browser_type"
+        && let Some(text) = arguments["text"].as_str()
+    {
+        values.push(text);
+    }
+    if tool == "browser_fill_form"
+        && let Some(fields) = arguments["fields"].as_array()
+    {
+        values.extend(fields.iter().filter_map(|field| field["value"].as_str()));
+    }
+    if values.iter().any(|text| {
+        placeholder_names(text)
+            .iter()
+            .any(|name| dynamic.iter().any(|(secret, _)| secret == name))
+            && !only_placeholders(text)
+    }) {
+        return Err(
+            "a vault placeholder must be the complete field value; never mix it with typed text"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 fn inject_with(secrets: &Secrets, tool: &str, arguments: &Value) -> Result<Value, String> {
     let mut arguments = arguments.clone();
     match tool {
@@ -121,12 +236,52 @@ fn inject_with(secrets: &Secrets, tool: &str, arguments: &Value) -> Result<Value
     Ok(arguments)
 }
 
-/// Replace placeholders in the text an agent tool will enter.
-pub(crate) fn inject(tool: &str, arguments: &Value) -> Result<Value, String> {
-    if loaded().is_empty() && !arguments.to_string().contains(OPEN) {
-        return Ok(arguments.clone());
+fn take_request_secrets(arguments: &Value) -> Result<(Value, Secrets), String> {
+    let mut arguments = arguments.clone();
+    let Some(object) = arguments.as_object_mut() else {
+        return Ok((arguments, Vec::new()));
+    };
+    let Some(payload) = object.remove(REQUEST_SECRETS_FIELD) else {
+        return Ok((arguments, Vec::new()));
+    };
+    let entries = payload
+        .as_object()
+        .ok_or_else(|| "the vault secret payload is malformed".to_owned())?;
+    if entries.is_empty() || entries.len() > 16 {
+        return Err("the vault secret payload is malformed".into());
     }
-    inject_with(loaded(), tool, arguments)
+    let mut secrets = Vec::new();
+    for (name, value) in entries {
+        let value = value
+            .as_str()
+            .filter(|value| !value.is_empty() && value.len() <= 8192)
+            .ok_or_else(|| "the vault secret payload is malformed".to_owned())?;
+        if !valid_placeholder_name(name) {
+            return Err("the vault secret payload is malformed".into());
+        }
+        secrets.push((name.clone(), value.to_owned()));
+    }
+    remember_dynamic_redactions(&secrets);
+    Ok((arguments, secrets))
+}
+
+/// Replace placeholders in the text an agent tool will enter. A hidden
+/// host-only `_glassSecrets` object carries brokered per-request values; it is
+/// stripped before the public tool schema sees the call and never becomes a
+/// reusable substitution secret outside this request.
+pub(crate) fn inject(tool: &str, arguments: &Value) -> Result<Value, String> {
+    let (arguments, dynamic) = take_request_secrets(arguments)?;
+    if loaded().is_empty() && dynamic.is_empty() && !arguments.to_string().contains(OPEN) {
+        return Ok(arguments);
+    }
+    validate_dynamic_placeholders(tool, &arguments, &dynamic)?;
+    let mut secrets = loaded().clone();
+    for (name, value) in dynamic {
+        secrets.retain(|(existing, _)| existing != &name);
+        secrets.push((name, value));
+    }
+    secrets.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+    inject_with(&secrets, tool, &arguments)
 }
 
 fn redact_with(secrets: &Secrets, text: &str) -> String {
@@ -184,11 +339,11 @@ fn redact_with(secrets: &Secrets, text: &str) -> String {
 
 /// Replace every secret value in a tool result with its placeholder.
 pub(crate) fn redact(text: &str) -> String {
-    redact_with(loaded(), text)
+    redact_with(&redaction_secrets(), text)
 }
 
 pub(crate) fn redact_value(value: &mut Value) {
-    redact_value_with(loaded(), value);
+    redact_value_with(&redaction_secrets(), value);
 }
 
 fn redact_value_with(secrets: &Secrets, value: &mut Value) {
@@ -209,7 +364,7 @@ fn redact_value_with(secrets: &Secrets, value: &mut Value) {
 }
 
 pub(crate) fn redact_mcp_result(value: &mut Value) {
-    redact_mcp_result_with(loaded(), value);
+    redact_mcp_result_with(&redaction_secrets(), value);
 }
 
 fn redact_mcp_result_with(secrets: &Secrets, value: &mut Value) {
@@ -370,6 +525,43 @@ mod tests {
         )
         .unwrap_err();
         assert!(navigate.contains("browser_type"), "{navigate}");
+    }
+
+    #[test]
+    fn hidden_host_secrets_are_request_scoped_and_must_fill_whole_values() {
+        let injected = inject(
+            "browser_type",
+            &json!({
+                "target":"name=Password",
+                "text":"{{secret:github.password}}",
+                "_glassSecrets":{"github.password":"brokered-dynamic-value-9f"}
+            }),
+        )
+        .unwrap();
+        assert_eq!(injected["text"], "brokered-dynamic-value-9f");
+        assert!(injected.get("_glassSecrets").is_none());
+
+        let mixed = inject(
+            "browser_type",
+            &json!({
+                "target":"name=Password",
+                "text":"Bearer {{secret:github.password}}",
+                "_glassSecrets":{"github.password":"brokered-dynamic-value-9f"}
+            }),
+        )
+        .unwrap_err();
+        assert!(mixed.contains("complete field value"), "{mixed}");
+
+        let malformed = inject(
+            "browser_type",
+            &json!({
+                "target":"name=Password",
+                "text":"{{secret:github.password}}",
+                "_glassSecrets":{"github.password":""}
+            }),
+        )
+        .unwrap_err();
+        assert!(malformed.contains("malformed"), "{malformed}");
     }
 
     #[test]

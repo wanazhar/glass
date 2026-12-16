@@ -224,9 +224,10 @@ pub fn answer(ticket: &str, secret: Option<String>) -> Result<(), &'static str> 
 }
 
 /// Exact operations the owner approved with remember, newest last. Bounded:
-/// memory of "yes, this exact command" must never grow into a blanket. The
-/// mandatory-review categories — payment and sign-in — are never rememberable,
-/// so nothing here can pre-authorize spending money or authenticating.
+/// memory of "yes, this exact command" must never grow into a blanket. Money,
+/// deletion and sending as the owner are never rememberable. Sign-in memory is
+/// handled only by the browser's origin-and-vault-bound grants, so a shell
+/// sign-in command cannot bypass review through this exact-operation store.
 static REMEMBERED_APPROVALS: LazyLock<Mutex<Vec<(String, String)>>> =
     LazyLock::new(Default::default);
 
@@ -236,7 +237,7 @@ const REMEMBERED_APPROVAL_LIMIT: usize = 256;
 /// not merely the inverse of mandatory review: a missing or unfamiliar
 /// category is malformed input and must never become standing consent.
 fn rememberable_category(category: &str) -> bool {
-    matches!(category, "delete" | "send_as_user" | "irreversible")
+    matches!(category, "irreversible")
 }
 
 fn approval_key(operation: &str, category: &str) -> (String, String) {
@@ -259,8 +260,8 @@ pub fn approval_remembered(operation: &str, category: &str) -> bool {
 
 /// Record the person's decision on one exact-operation approval. Approval
 /// answers carry no credential material, so they are plain booleans. When the
-/// person asked to remember, the exact operation auto-answers next time —
-/// except in the mandatory-review categories, which no memory can settle.
+/// person asked to remember, the exact operation auto-answers next time when
+/// its category is allowed to be remembered at all.
 pub fn answer_approval(ticket: &str, allow: bool, remember: bool) -> Result<(), &'static str> {
     let mut map = pending_map();
     let Some(pending) = map.get_mut(ticket) else {

@@ -13,6 +13,8 @@ pub mod activity;
 pub mod attachments;
 pub mod browser;
 pub(crate) mod browser_handoff;
+#[doc(hidden)]
+pub mod browser_secrets;
 pub mod build_info;
 pub mod capture;
 pub mod chart;
@@ -41,6 +43,7 @@ pub mod presence;
 pub mod prism;
 pub mod routine;
 pub mod scheduler;
+pub(crate) mod secret_placeholder;
 pub mod server;
 pub mod service;
 pub mod skills;

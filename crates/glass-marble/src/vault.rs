@@ -335,6 +335,72 @@ fn broker_response(stream: &mut UnixStream, value: Value) {
     let _ = stream.write_all(b"\n");
 }
 
+fn brokered_credential(
+    socket: &Path,
+    ticket: &str,
+    credential_id: &str,
+) -> Result<Vec<u8>, String> {
+    let mut stream =
+        UnixStream::connect(socket).map_err(|_| "the vault broker is unavailable".to_string())?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|_| "the vault broker is unavailable".to_string())?;
+    stream
+        .write_all(
+            serde_json::json!({"ticket": ticket, "credentialId": credential_id})
+                .to_string()
+                .as_bytes(),
+        )
+        .and_then(|_| stream.write_all(b"\n"))
+        .map_err(|_| "the vault broker request could not be sent".to_string())?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|_| "the vault broker reply could not be read".to_string())?;
+    if line.len() > 128 * 1024 {
+        return Err("the vault broker reply is too large".into());
+    }
+    let reply: Value = serde_json::from_str(line.trim())
+        .map_err(|_| "the vault broker reply was malformed".to_string())?;
+    if reply["ok"].as_bool() != Some(true) {
+        return Err("the vault broker refused the credential".into());
+    }
+    let encoded = reply["secretBase64"]
+        .as_str()
+        .ok_or_else(|| "the vault broker reply was malformed".to_string())?;
+    let secret = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| "the vault broker reply was malformed".to_string())?;
+    register_secret_material(&secret);
+    Ok(secret)
+}
+
+/// Resolve exact credential ids through the broker. The ticket is scoped to
+/// those ids and expires quickly; no vault key or long-lived ticket is shared
+/// with the caller. Returned bytes are registered for exact redaction before
+/// use.
+pub(crate) fn brokered_credentials(
+    broker: &VaultBroker,
+    credential_ids: &[String],
+    credential_expiry: HashMap<String, u64>,
+) -> Result<HashMap<String, Vec<u8>>, String> {
+    if credential_ids.is_empty() || credential_ids.len() > 16 {
+        return Err("one vault fill resolves one to sixteen credentials".into());
+    }
+    let ticket = broker.issue_ticket_with_expiry(
+        credential_ids.to_vec(),
+        Duration::from_secs(15),
+        credential_expiry,
+    )?;
+    let mut resolved = HashMap::new();
+    for credential_id in credential_ids {
+        let secret = brokered_credential(broker.socket_path(), &ticket, credential_id)?;
+        resolved.insert(credential_id.clone(), secret);
+    }
+    Ok(resolved)
+}
+
 fn handle_client(
     mut stream: UnixStream,
     vault: Arc<Vault>,

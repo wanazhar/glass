@@ -358,6 +358,7 @@ reviews, merge state, and relevant commits, and reports only actionable changes.
   "updatedAt":0,
   "lastUsedAt":0,
   "expiresAt":0,
+  "origins":["https://github.com"],
   "secretRef":"marble-vault://credentials/credential-…"
 }
 ```
@@ -365,8 +366,8 @@ reviews, merge state, and relevant commits, and reports only actionable changes.
 Routes:
 
 - `GET /api/credentials` → `{"credentials":[CredentialMetadata]}`; no secret values
-- `POST /api/credentials` with `{label,kind,ownerMarbleId?,connectorId?,secret}` → metadata; `secret` is write-only
-- `POST /api/credentials/{id}/update` with `{label?,secret?,expiresAt?}` → metadata
+- `POST /api/credentials` with `{label,kind,ownerMarbleId?,connectorId?,origins?,secret}` → metadata; `secret` is write-only
+- `POST /api/credentials/{id}/update` with `{label?,secret?,expiresAt?,origins?}` → metadata
 - `POST /api/credentials/{id}/delete` → `{"ok":true,"deleted":true}`
 - `POST /api/credentials/{id}/rotate` → metadata with a new secret version
 
@@ -374,6 +375,17 @@ Credential bytes live in the host's encrypted store. They are never readable by
 the model, sandboxed bash, skill files, connector process arguments, logs, or
 API responses. Connector processes receive brokered access or short-lived
 environment injection outside the model-visible transcript.
+
+`origins` is a deduplicated list of exact normalized HTTPS origins (loopback HTTP
+is allowed) whose login or checkout secret fields may be filled from a password
+or token credential. Empty means the credential is not browser-fillable. The
+model may write only a whole-value `{{secret:NAME}}` placeholder for a usable,
+unexpired, unambiguous credential bound to the current exact origin. The host
+validates the target against the fresh page snapshot, resolves the value through
+the ticketed vault broker immediately before execution, passes it only in the
+browser child's hidden per-request envelope, and redacts the exact value from
+results. Usernames and email addresses remain ordinary plain text; passwords,
+passcodes, OTPs and checkout card secrets cannot be model-authored literals.
 
 ### Connector object
 
@@ -512,8 +524,8 @@ frame inline on iPhone. Interactive viewing and owner input use the
 authenticated WebRTC signaling, media, and data-channel transport advertised by
 `/api/desktop/status`; `/api/desktop/frame`, `/api/desktop/stream`,
 `/api/desktop/control`, and `/api/desktop/input` remain the fallback transport.
-Passwords and one-time codes are typed only by the owner or by a secret-fill
-approval, never by the model.
+Passwords and one-time codes are typed only by the owner or by an origin-bound
+vault placeholder fill, never as model-authored text.
 
 ## Memory, recall, and transcript search
 
@@ -1188,7 +1200,10 @@ by removing basic tools.
 3. Prompt-injected browser content cannot authorize connector use, grants,
    credential access, desktop control, or send-as-owner actions.
 4. `signIn`, `payment`, and `sendAsUser` always require the owner first, even in
-   Unattended mode.
+   Unattended mode. Remembered approvals never cover payment, send-as-owner or
+   deletion; browser sign-in may be remembered only per exact origin while a
+   usable vault credential is bound to that origin, and irreversible actions may
+   be remembered only within their approved scope.
 5. The existing “Marble and your host are on different builds.” warning remains
    intact and unchanged in clients.
 6. Human-action items are transcript-native inline cards in chat on web and

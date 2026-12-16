@@ -1201,6 +1201,7 @@ pub struct ToolRouter {
     browser_headed: bool,
     browser_restricted: bool,
     browser_hosts: Vec<String>,
+    browser_secrets: Option<Arc<dyn crate::browser_secrets::BrowserSecretAccess>>,
     desktop: Option<Arc<crate::desktop::DesktopProxy>>,
 }
 
@@ -1229,6 +1230,7 @@ impl ToolRouter {
             browser_headed: false,
             browser_restricted: false,
             browser_hosts: Vec::new(),
+            browser_secrets: None,
             desktop: None,
         })
     }
@@ -1309,6 +1311,15 @@ impl ToolRouter {
     ) -> Self {
         self.browser_restricted = restricted;
         self.browser_hosts = allowed_hosts;
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn with_browser_secret_access(
+        mut self,
+        access: Option<Arc<dyn crate::browser_secrets::BrowserSecretAccess>>,
+    ) -> Self {
+        self.browser_secrets = access;
         self
     }
 
@@ -1420,6 +1431,12 @@ impl ToolRouter {
             .target_label(session_id, revision, target_id)
     }
 
+    pub(crate) fn browser_origin_has_vault_credential(&self, origin: &str) -> bool {
+        self.browser_secrets
+            .as_ref()
+            .is_some_and(|access| access.has_origin_credential(origin))
+    }
+
     pub(crate) fn fill_browser_credentials(
         &self,
         origin: &str,
@@ -1438,6 +1455,65 @@ impl ToolRouter {
             )
     }
 
+    fn browser_arguments_with_vault_secrets(
+        &self,
+        name: &str,
+        arguments: &Value,
+    ) -> Result<Value, String> {
+        if arguments.get("_glassSecrets").is_some() {
+            return Err("the browser secret envelope is host-internal".into());
+        }
+        let names = crate::secret_placeholder::names_in_browser_arguments(arguments);
+        if names.is_empty() {
+            return Ok(arguments.clone());
+        }
+        if !crate::secret_placeholder::browser_placeholders_are_whole(arguments) {
+            return Err(
+                "a vault placeholder must be the complete field value; never mix it with typed text"
+                    .into(),
+            );
+        }
+        let snapshot = self.browser_snapshot_for_control(name, arguments)?;
+        if !crate::control::browser_vault_fill_targets_valid(
+            name,
+            arguments,
+            Some(snapshot.as_str()),
+        ) {
+            return Err(
+                "vault placeholders may fill only login or checkout secret fields visible in the current page"
+                    .into(),
+            );
+        }
+        if crate::control::browser_secret_entry(name, arguments, Some(snapshot.as_str())) {
+            return Err(
+                "model-authored passwords, passcodes and verification codes cannot be typed".into(),
+            );
+        }
+        let access = self
+            .browser_secrets
+            .as_ref()
+            .ok_or_else(|| "vault secret fill is unavailable in this browser session".to_owned())?;
+        let origin = self
+            .last_browser_origin()
+            .ok_or_else(|| "the browser page origin is unavailable".to_owned())?;
+        access.validate(&origin, &names)?;
+        let resolved = access.resolve(&origin, &names)?;
+        let mut arguments = arguments.clone();
+        let object = arguments
+            .as_object_mut()
+            .ok_or_else(|| "browser tool arguments must be an object".to_owned())?;
+        object.insert(
+            "_glassSecrets".to_owned(),
+            Value::Object(
+                resolved
+                    .into_iter()
+                    .map(|(name, value)| (name, Value::String(value)))
+                    .collect(),
+            ),
+        );
+        Ok(arguments)
+    }
+
     pub(crate) fn in_workspace(&self, root: &Path) -> Result<Self, MarbleError> {
         let mut router = Self::new(root)?;
         router.ask = self.ask.clone();
@@ -1447,6 +1523,7 @@ impl ToolRouter {
         router.browser_headed = self.browser_headed;
         router.browser_restricted = self.browser_restricted;
         router.browser_hosts = self.browser_hosts.clone();
+        router.browser_secrets = self.browser_secrets.clone();
         router.desktop = self.desktop.clone();
         Ok(router)
     }
@@ -1589,16 +1666,19 @@ impl ToolRouter {
             name if name.starts_with("glass.browser.") => self
                 .browser
                 .as_ref()
-                .map(|browser| {
-                    browser.execute_configured_with_options(
-                        &self.root,
-                        name,
-                        arguments.clone(),
-                        self.browser_restricted,
-                        &self.browser_hosts,
-                        &self.browser_options(),
-                    )
-                })
+                .map(
+                    |browser| match self.browser_arguments_with_vault_secrets(name, arguments) {
+                        Ok(arguments) => browser.execute_configured_with_options(
+                            &self.root,
+                            name,
+                            arguments,
+                            self.browser_restricted,
+                            &self.browser_hosts,
+                            &self.browser_options(),
+                        ),
+                        Err(error) => ToolOutcome::error(error),
+                    },
+                )
                 .unwrap_or_else(|| {
                     ToolOutcome::error("browser tools are unavailable on this host")
                 }),

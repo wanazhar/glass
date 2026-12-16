@@ -605,6 +605,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     let lane_approvals = approvals.clone();
     let lane_events = events.clone();
     let lane_state = Arc::clone(&state);
+    let lane_store = Arc::clone(&store);
     let lane_browser = browser.clone();
     let lane_desktop = desktop.clone();
     let browser_env = browser_path.clone();
@@ -668,6 +669,21 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
             Some(browser) => router.with_browser(browser),
             None => router,
         };
+        let router = router.with_browser_secret_access(Some(Arc::new(
+            glass_marble::browser_secrets::BrowserSecretStore::new(
+                Arc::clone(&lane_state),
+                Arc::clone(&lane_store),
+                {
+                    let turn_marble = turn_marble.clone();
+                    move || {
+                        turn_marble
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .clone()
+                    }
+                },
+            ),
+        )));
         let conversation = Conversation::spawn_with_router(
             command,
             &lane_cwd,

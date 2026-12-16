@@ -49,6 +49,10 @@ pub struct CredentialMetadata {
     pub last_used_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
+    /// Exact normalized origins whose sign-in or checkout forms may be filled
+    /// from this record. Empty means the credential is not browser-fillable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub origins: Vec<String>,
     pub secret_ref: String,
 }
 
@@ -845,12 +849,40 @@ pub(crate) fn remove_control_grant(state: &mut ProductState, grant: &crate::cont
     }
 }
 
+pub fn normalize_credential_origins(value: Option<&Value>) -> Result<Vec<String>, String> {
+    let mut origins = Vec::new();
+    let Some(value) = value else {
+        return Ok(origins);
+    };
+    if value.is_null() {
+        return Ok(origins);
+    }
+    let entries = value
+        .as_array()
+        .ok_or_else(|| "credential origins must be an array".to_string())?;
+    if entries.len() > 16 {
+        return Err("a credential can bind at most sixteen origins".into());
+    }
+    for entry in entries {
+        let origin = entry
+            .as_str()
+            .ok_or_else(|| "credential origins must be strings".to_string())
+            .and_then(crate::accounts::normalize_origin)?;
+        if !origins.contains(&origin) {
+            origins.push(origin);
+        }
+    }
+    origins.sort();
+    Ok(origins)
+}
+
 pub fn new_credential(
     label: &str,
     kind: &str,
     owner_marble_id: Option<String>,
     connector_id: Option<String>,
     expires_at: Option<u64>,
+    origins: Vec<String>,
 ) -> Result<CredentialMetadata, String> {
     if !valid_name(label, 160) || !valid_name(kind, 64) {
         return Err("credential label and kind are required".into());
@@ -868,6 +900,7 @@ pub fn new_credential(
         updated_at: now,
         last_used_at: None,
         expires_at,
+        origins,
     })
 }
 
@@ -975,6 +1008,36 @@ mod tests {
             spec["env"]["GOOGLE_ACCESS_TOKEN"],
             "marble-vault://credentials/credential-1"
         );
+    }
+
+    #[test]
+    fn credential_origins_are_exact_normalized_unique_and_bounded() {
+        let origins = super::normalize_credential_origins(Some(&serde_json::json!([
+            "https://GitHub.com/login?x=1",
+            "github.com",
+            "http://localhost:3000/path",
+        ])))
+        .unwrap();
+        assert_eq!(
+            origins,
+            [
+                "http://localhost:3000".to_owned(),
+                "https://github.com".to_owned()
+            ]
+        );
+        assert!(
+            super::normalize_credential_origins(Some(&serde_json::json!(["https://"]))).is_err()
+        );
+        assert!(
+            super::normalize_credential_origins(Some(&serde_json::json!(["http://example.com"])))
+                .is_err()
+        );
+        assert!(
+            super::normalize_credential_origins(Some(&serde_json::json!("https://github.com")))
+                .is_err()
+        );
+        let too_many = serde_json::json!(vec!["github.com"; 17]);
+        assert!(super::normalize_credential_origins(Some(&too_many)).is_err());
     }
 
     #[test]

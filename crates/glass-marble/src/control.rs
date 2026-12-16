@@ -23,8 +23,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const LEDGER_LIMIT: usize = 200;
 /// Messages a paused instance holds before it refuses new ones.
 pub const QUEUE_LIMIT: usize = 100;
-/// Standing grants one instance remembers at a time.
-pub const GRANT_LIMIT: usize = 32;
+/// Standing grants one instance remembers at a time. Grants are broad
+/// capabilities rather than one row per tool, so this bound exists to keep
+/// durable state bounded without recreating per-tool approval fatigue.
+pub const GRANT_LIMIT: usize = 256;
+
+pub const GRANT_CAPABILITY_BROWSE: &str = "browse";
+pub const GRANT_CAPABILITY_TYPE: &str = "type";
+pub const GRANT_CAPABILITY_DOWNLOAD: &str = "download";
+pub const GRANT_CAPABILITY_UPLOAD: &str = "upload";
+pub const GRANT_CAPABILITY_DESKTOP: &str = "desktop";
+pub const GRANT_CAPABILITY_SIGN_IN: &str = "sign_in";
 
 /// Paths refused by default: revision metadata, keys, and dependencies that are
 /// generated or secret rather than authored.
@@ -197,6 +206,54 @@ pub fn directory_scope(path: &str) -> String {
     }
 }
 
+fn browser_grant_capability(tool: &str) -> Option<&'static str> {
+    let suffix = tool.strip_prefix("glass.browser.")?;
+    Some(match suffix {
+        "type" | "fill_form" | "press_key" | "select_option" | "check" => GRANT_CAPABILITY_TYPE,
+        "download" => GRANT_CAPABILITY_DOWNLOAD,
+        "upload_file" => GRANT_CAPABILITY_UPLOAD,
+        _ => GRANT_CAPABILITY_BROWSE,
+    })
+}
+
+/// Capability represented by one grant row. Legacy exact `glass.*` rows are
+/// still honored, but new browser and desktop approvals use these broad
+/// capabilities instead of one grant per tool name.
+pub fn grant_capability(tool: &str) -> Option<&'static str> {
+    if crate::desktop::DESKTOP_TOOLS.contains(&tool) {
+        return Some(GRANT_CAPABILITY_DESKTOP);
+    }
+    browser_grant_capability(tool)
+}
+
+fn is_capability_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        GRANT_CAPABILITY_BROWSE
+            | GRANT_CAPABILITY_TYPE
+            | GRANT_CAPABILITY_DOWNLOAD
+            | GRANT_CAPABILITY_UPLOAD
+            | GRANT_CAPABILITY_DESKTOP
+            | GRANT_CAPABILITY_SIGN_IN
+    )
+}
+
+fn grant_tool_matches(grant_tool: &str, call_tool: &str) -> bool {
+    grant_tool == call_tool || grant_capability(call_tool) == Some(grant_tool)
+}
+
+/// Tool name recorded for a newly remembered approval. Sign-in is its own
+/// origin-bound capability because it must be tied to a vault record; other
+/// browser and desktop approvals use their broad capability.
+pub fn approval_grant_tool(tool: &str, category: Option<&str>) -> String {
+    if tool.starts_with("glass.browser.") && category == Some("sign_in") {
+        return GRANT_CAPABILITY_SIGN_IN.to_owned();
+    }
+    grant_capability(tool)
+        .map(str::to_owned)
+        .unwrap_or_else(|| tool.to_owned())
+}
+
 fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -322,6 +379,11 @@ pub struct ControlGrant {
     /// grants leave this empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
+    /// Risk category this grant answers. Empty grants cover only ordinary
+    /// low-risk uses; a remembered sign-in or irreversible action never widens
+    /// into consent for payment, deletion or sending as the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<String>,
 }
 
 impl ControlGrant {
@@ -330,10 +392,7 @@ impl ControlGrant {
             .is_some_and(|expires| expires <= now_millis())
     }
 
-    fn covers(&self, tool: &str, path: &str) -> bool {
-        if self.expired() || self.tool != tool {
-            return false;
-        }
+    fn scope_covers(&self, path: &str) -> bool {
         match self.scope_kind {
             GrantScopeKind::Path => scope_contains(
                 if self.scope_value.is_empty() {
@@ -351,6 +410,25 @@ impl ControlGrant {
                 path == self.scope_value
             }
         }
+    }
+
+    fn covers_with_risk(&self, tool: &str, path: &str, risk: Option<&str>) -> bool {
+        !self.expired()
+            && self.risk.as_deref() == risk
+            && grant_tool_matches(&self.tool, tool)
+            && self.scope_covers(path)
+    }
+
+    fn covers(&self, tool: &str, path: &str) -> bool {
+        self.covers_with_risk(tool, path, None)
+    }
+
+    fn covers_sign_in(&self, path: &str) -> bool {
+        !self.expired()
+            && self.tool == GRANT_CAPABILITY_SIGN_IN
+            && self.risk.as_deref() == Some("sign_in")
+            && self.scope_kind == GrantScopeKind::Origin
+            && self.scope_covers(path)
     }
 
     /// Human-readable scope, used by the surfaces.
@@ -388,15 +466,32 @@ pub enum Verdict {
     Deny { reason: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+/// Owner-tunable autonomy settings. Sign-in, payment and send-as-owner review
+/// are mandatory product invariants rather than booleans that can be flipped
+/// off in memory or durable state; they are serialized for client
+/// compatibility, but this type cannot represent an unsafe false value.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutonomySettings {
-    pub sign_in: bool,
-    pub payment: bool,
-    pub send_as_user: bool,
     pub delete: bool,
     pub irreversible: bool,
     pub ask_before_everything: bool,
+}
+
+impl Serialize for AutonomySettings {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+        let mut value = serializer.serialize_struct("AutonomySettings", 6)?;
+        value.serialize_field("signIn", &true)?;
+        value.serialize_field("payment", &true)?;
+        value.serialize_field("sendAsUser", &true)?;
+        value.serialize_field("delete", &self.delete)?;
+        value.serialize_field("irreversible", &self.irreversible)?;
+        value.serialize_field("askBeforeEverything", &self.ask_before_everything)?;
+        value.end()
+    }
 }
 
 #[derive(Deserialize)]
@@ -432,10 +527,11 @@ impl<'de> Deserialize<'de> for AutonomySettings {
         D: serde::Deserializer<'de>,
     {
         let input = AutonomySettingsInput::deserialize(deserializer)?;
+        // Older documents may carry false for the mandatory categories. Those
+        // bits were never permission to bypass review, so they are explicitly
+        // dropped instead of round-tripping a lie back to clients.
+        let _ = (input.sign_in, input.payment, input.send_as_user);
         Ok(Self {
-            sign_in: true,
-            payment: true,
-            send_as_user: true,
             delete: input.delete,
             irreversible: input.irreversible,
             ask_before_everything: input.ask_before_everything,
@@ -446,9 +542,6 @@ impl<'de> Deserialize<'de> for AutonomySettings {
 impl Default for AutonomySettings {
     fn default() -> Self {
         Self {
-            sign_in: true,
-            payment: true,
-            send_as_user: true,
             delete: true,
             irreversible: true,
             ask_before_everything: false,
@@ -457,15 +550,18 @@ impl Default for AutonomySettings {
 }
 
 impl AutonomySettings {
-    pub fn normalize(&mut self) {
-        self.sign_in = true;
-        self.payment = true;
-        self.send_as_user = true;
+    /// Mandatory categories are encoded in the type, so normalization has no
+    /// unsafe bits left to repair. The method remains for existing document
+    /// upgrade paths.
+    pub fn normalize(&mut self) {}
+
+    pub fn mandatory_review(category: &str) -> bool {
+        matches!(category, "sign_in" | "payment" | "send_as_user")
     }
 
     pub fn asks_for(&self, category: &str) -> bool {
         match category {
-            "sign_in" | "payment" | "send_as_user" => true,
+            category if Self::mandatory_review(category) => true,
             "delete" => self.delete,
             "irreversible" => self.irreversible,
             // Ordinary control of the managed desktop is a known low-risk
@@ -510,9 +606,16 @@ fn browser_target_label_text(tool: &str, arguments: &Value, snapshot: &str) -> S
     fn collect(value: &Value, target: &str, labels: &mut Vec<String>) {
         match value {
             Value::Object(object) => {
-                if object.get("role").is_some_and(Value::is_string)
-                    && form_target_matches(value, target)
-                {
+                let commit_role = object
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .map(str::to_ascii_lowercase)
+                    .is_some_and(|role| {
+                        ["button", "link", "menuitem", "option", "tab", "switch"]
+                            .iter()
+                            .any(|kind| role.contains(kind))
+                    });
+                if commit_role && form_target_matches(value, target) {
                     for key in ["name", "label", "title", "ariaLabel", "aria_label", "text"] {
                         if let Some(text) = value.get(key).and_then(Value::as_str) {
                             labels.push(text.to_owned());
@@ -535,7 +638,223 @@ fn browser_target_label_text(tool: &str, arguments: &Value, snapshot: &str) -> S
     if let Ok(parsed) = serde_json::from_str::<Value>(snapshot) {
         collect(&parsed, &target, &mut labels);
     }
+    if labels.is_empty() && tool == "glass.browser.click" {
+        let pairs = locator_selector_pairs(&target);
+        for (key, value) in &pairs {
+            if matches!(key.as_str(), "name" | "text") && !value.trim().is_empty() {
+                labels.push(value.trim().to_owned());
+            }
+        }
+    }
     labels.join(" ")
+}
+
+fn action_label_tokens(label: &str) -> Vec<String> {
+    label
+        .to_ascii_lowercase()
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn tokens_have_phrase(tokens: &[String], phrase: &[&str]) -> bool {
+    !phrase.is_empty()
+        && tokens
+            .windows(phrase.len())
+            .any(|window| window.iter().map(String::as_str).eq(phrase.iter().copied()))
+}
+
+fn tokens_have_any_phrase(tokens: &[String], phrases: &[&[&str]]) -> bool {
+    phrases
+        .iter()
+        .any(|phrase| tokens_have_phrase(tokens, phrase))
+}
+
+fn destructive_action_label(label: &str) -> bool {
+    let tokens = action_label_tokens(label);
+    let Some(first) = tokens.first().map(String::as_str) else {
+        return false;
+    };
+    let exact = matches!(
+        tokens.as_slice(),
+        [token]
+            if matches!(
+                token.as_str(),
+                "delete" | "remove" | "trash" | "discard" | "erase" | "destroy" | "wipe"
+            )
+    );
+    let phrase = tokens_have_any_phrase(
+        &tokens,
+        &[
+            &["empty", "trash"],
+            &["move", "to", "trash"],
+            &["permanently", "remove"],
+            &["format", "disk"],
+        ],
+    );
+    let object_is_user_data = tokens.iter().any(|token| {
+        matches!(
+            token.as_str(),
+            "account"
+                | "file"
+                | "files"
+                | "folder"
+                | "document"
+                | "item"
+                | "items"
+                | "data"
+                | "photo"
+                | "photos"
+                | "video"
+                | "videos"
+                | "message"
+                | "messages"
+                | "email"
+                | "emails"
+                | "conversation"
+                | "record"
+                | "records"
+                | "database"
+                | "disk"
+                | "volume"
+                | "backup"
+                | "change"
+                | "changes"
+        )
+    });
+    exact
+        || phrase
+        || (matches!(
+            first,
+            "delete" | "remove" | "trash" | "discard" | "erase" | "destroy" | "wipe"
+        ) && object_is_user_data)
+}
+
+fn send_action_label(label: &str) -> bool {
+    let tokens = action_label_tokens(label);
+    let Some(first) = tokens.first().map(String::as_str) else {
+        return false;
+    };
+    let exact = matches!(
+        tokens.as_slice(),
+        [token]
+            if matches!(
+                token.as_str(),
+                "send" | "post" | "publish" | "share" | "tweet" | "reply"
+            )
+    );
+    let phrase = tokens_have_any_phrase(
+        &tokens,
+        &[
+            &["send", "now"],
+            &["send", "message"],
+            &["send", "email"],
+            &["post", "comment"],
+            &["push", "changes"],
+        ],
+    );
+    let recipient_object = tokens.iter().any(|token| {
+        matches!(
+            token.as_str(),
+            "message" | "email" | "comment" | "reply" | "recipient" | "post" | "tweet"
+        )
+    });
+    exact
+        || phrase
+        || (matches!(
+            first,
+            "send" | "post" | "publish" | "share" | "tweet" | "reply"
+        ) && recipient_object)
+}
+
+fn irreversible_action_label(label: &str) -> bool {
+    let tokens = action_label_tokens(label);
+    tokens_have_any_phrase(
+        &tokens,
+        &[
+            &["close", "account"],
+            &["delete", "forever"],
+            &["permanently", "delete"],
+            &["permanently", "remove"],
+            &["cancel", "account"],
+            &["unsubscribe"],
+            &["irreversible"],
+            &["cannot", "be", "undone"],
+        ],
+    )
+}
+
+fn command_uploads_or_publishes(command_line: &str, lower: &str, tokens: &[&str]) -> bool {
+    let has_token = |wanted: &str| tokens.contains(&wanted);
+    if lower.contains("git push")
+        || lower.contains("npm publish")
+        || lower.contains("docker push")
+        || lower.contains("gh pr create")
+        || has_token("ssh")
+        || has_token("scp")
+        || has_token("sftp")
+        || has_token("rsync")
+        || has_token("nc")
+        || has_token("netcat")
+    {
+        return true;
+    }
+    if has_token("curl") {
+        let words = command_line.split_whitespace().collect::<Vec<_>>();
+        let upload_flag = words.iter().any(|word| {
+            matches!(
+                word.trim_matches(['\'', '"']),
+                "-T" | "--upload-file"
+                    | "-F"
+                    | "--form"
+                    | "-d"
+                    | "--data"
+                    | "--data-binary"
+                    | "--data-raw"
+                    | "--data-urlencode"
+            ) || word.starts_with("--data=")
+                || word.starts_with("--data-binary=")
+                || word.starts_with("--data-raw=")
+                || word.starts_with("--data-urlencode=")
+                || word.starts_with("--upload-file=")
+                || word.starts_with("--form=")
+        });
+        let mut method = None;
+        for (index, word) in words.iter().enumerate() {
+            let word = word.trim_matches(['\'', '"']);
+            if matches!(word, "-X" | "--request") {
+                method = words
+                    .get(index + 1)
+                    .map(|value| value.trim_matches(['\'', '"']).to_ascii_lowercase());
+            } else if let Some(value) = word
+                .strip_prefix("--request=")
+                .or_else(|| word.strip_prefix("-X"))
+                .filter(|value| !value.is_empty())
+            {
+                method = Some(value.trim_matches(['\'', '"']).to_ascii_lowercase());
+            }
+        }
+        return upload_flag
+            || method.is_some_and(|method| {
+                matches!(method.as_str(), "post" | "put" | "patch" | "delete")
+            });
+    }
+    if has_token("wget") {
+        return [
+            "--post-data",
+            "--post-file",
+            "--body-data",
+            "--body-file",
+            "--method=post",
+            "--method=put",
+            "--method=patch",
+            "--method=delete",
+        ]
+        .iter()
+        .any(|flag| lower.contains(flag));
+    }
+    false
 }
 
 pub fn desktop_command_program(command_line: &str) -> String {
@@ -671,9 +990,7 @@ pub fn classify_desktop_action_with_target(
                 .join("+")
         });
     let interface_label = target_label.unwrap_or_default().trim();
-    let target = if !text.is_empty() {
-        text
-    } else if tool == crate::desktop::DESKTOP_LAUNCH_APP && !command_line.is_empty() {
+    let target = if tool == crate::desktop::DESKTOP_LAUNCH_APP && !command_line.is_empty() {
         command_line
     } else if !keys.is_empty() {
         &keys
@@ -687,10 +1004,14 @@ pub fn classify_desktop_action_with_target(
     if redacted_target.chars().count() > 96 {
         shown.push('…');
     }
+    // Typed text is content, not a committed action. Shell commands are only
+    // command evidence when Marble itself launches them; typing the same text
+    // into an existing terminal remains ordinary desktop control until the
+    // owner-visible control or command execution commits it.
     let lower = if tool == crate::desktop::DESKTOP_LAUNCH_APP {
         command_line.to_ascii_lowercase()
     } else {
-        text.to_ascii_lowercase()
+        String::new()
     };
     let tokens: Vec<&str> = lower
         .split(|character: char| !character.is_ascii_alphanumeric())
@@ -707,57 +1028,43 @@ pub fn classify_desktop_action_with_target(
         || lower.contains("dd if=")
         || lower.contains("kubectl delete")
         || lower.contains("docker system prune");
-    let external = has_token("ssh")
-        || has_token("scp")
-        || has_token("sftp")
-        || has_token("rsync")
-        || has_token("nc")
-        || has_token("netcat")
-        || has_token("curl")
-        || has_token("wget")
-        || lower.contains("git push")
-        || lower.contains("npm publish")
-        || lower.contains("docker push")
-        || lower.contains("gh pr create");
+    let external = command_uploads_or_publishes(command_line, &lower, &tokens);
     let interface_lower = interface_label.to_ascii_lowercase();
-    let interface_tokens: Vec<&str> = interface_lower
-        .split(|character: char| !character.is_ascii_alphanumeric())
-        .filter(|token| !token.is_empty())
-        .collect();
-    let interface_token = |wanted: &str| interface_tokens.contains(&wanted);
+    let interface_tokens = action_label_tokens(interface_label);
+    let interface_first = interface_tokens.first().map(String::as_str);
     // These labels come from the fresh accessibility node, not from the opaque
-    // target id. They are deliberately approval-biased: a false positive costs
-    // one card, while a clicked Delete/Send cannot be undone by Marble.
-    let destructive_control = interface_token("delete")
-        || interface_token("trash")
-        || interface_token("erase")
-        || interface_token("discard")
-        || interface_token("destroy")
-        || interface_token("wipe")
-        || interface_token("remove")
-        || interface_lower.contains("format disk")
-        || interface_lower.contains("move to trash")
-        || interface_lower.contains("permanently remove");
-    let payment_control = interface_token("buy")
-        || interface_token("pay")
-        || interface_token("checkout")
-        || interface_token("purchase")
-        || interface_token("subscribe")
-        || interface_lower.contains("place order")
-        || interface_lower.contains("complete payment");
-    let sign_in_control = interface_token("login")
-        || interface_lower.contains("log in")
+    // target id or typed content. Verb/object or exact-button matching keeps
+    // benign labels such as "Remove filter" and "Messages" ordinary.
+    let destructive_control = destructive_action_label(interface_label);
+    let payment_control = matches!(
+        interface_tokens.as_slice(),
+        [token]
+            if matches!(
+                token.as_str(),
+                "buy" | "pay" | "checkout" | "purchase" | "subscribe"
+            )
+    ) || tokens_have_any_phrase(
+        &interface_tokens,
+        &[
+            &["place", "order"],
+            &["complete", "payment"],
+            &["pay", "now"],
+            &["buy", "now"],
+            &["pay", "invoice"],
+        ],
+    ) || (matches!(interface_first, Some("pay" | "buy" | "purchase"))
+        && interface_tokens.iter().any(|token| {
+            matches!(
+                token.as_str(),
+                "order" | "invoice" | "payment" | "cart" | "subscription"
+            )
+        }));
+    let sign_in_control = interface_lower.contains("log in")
         || interface_lower.contains("sign in")
-        || interface_lower.contains("signin");
-    let external_control = interface_token("send")
-        || interface_token("post")
-        || interface_token("publish")
-        || interface_token("share")
-        || interface_token("upload")
-        || interface_token("submit")
-        || interface_token("tweet")
-        || interface_lower.contains("push changes")
-        || interface_lower.contains("message as");
+        || interface_lower.contains("signin")
+        || matches!(interface_tokens.as_slice(), [token] if token == "login");
+    let external_control = send_action_label(interface_label);
+    let irreversible_control = irreversible_action_label(interface_label);
     let command_sign_in = lower.contains("log in")
         || lower.contains("sign in")
         || lower.contains("signin")
@@ -765,78 +1072,78 @@ pub fn classify_desktop_action_with_target(
         || lower.contains("aws sso login")
         || lower.contains("gcloud auth login");
     let command_payment = has_token("pay") || has_token("payment") || has_token("purchase");
-    let (category, detail) = if tool == crate::desktop::DESKTOP_LAUNCH_APP
-        && !command_line.is_empty()
-    {
-        if destructive {
+    let (category, detail) =
+        if tool == crate::desktop::DESKTOP_LAUNCH_APP && !command_line.is_empty() {
+            if destructive {
+                (
+                    "delete",
+                    format!("run a destructive command in {app}: {shown}"),
+                )
+            } else if command_payment {
+                (
+                    "payment",
+                    format!("run a payment or purchase command in {app}: {shown}"),
+                )
+            } else if command_sign_in {
+                (
+                    "sign_in",
+                    format!("run a sign-in command in {app}: {shown}"),
+                )
+            } else if external {
+                (
+                    "send_as_user",
+                    format!("run a command in {app} that reaches outside this computer: {shown}"),
+                )
+            } else {
+                ("desktop_control", format!("run {shown} on the computer"))
+            }
+        } else if tool == crate::desktop::DESKTOP_LAUNCH_APP {
+            ("desktop_control", format!("open {app} on the computer"))
+        } else if destructive_control {
             (
                 "delete",
-                format!("run a destructive command in {app}: {shown}"),
+                format!("use a destructive control in {app}: {shown}"),
             )
-        } else if command_payment {
+        } else if irreversible_control {
+            (
+                "irreversible",
+                format!("use an irreversible control in {app}: {shown}"),
+            )
+        } else if payment_control {
             (
                 "payment",
-                format!("run a payment or purchase command in {app}: {shown}"),
+                format!("use a payment or purchase control in {app}: {shown}"),
             )
-        } else if command_sign_in {
+        } else if sign_in_control {
             (
                 "sign_in",
-                format!("run a sign-in command in {app}: {shown}"),
+                format!("use a sign-in control in {app}: {shown}"),
             )
-        } else if external {
+        } else if external || external_control {
             (
                 "send_as_user",
-                format!("run a command in {app} that reaches outside this computer: {shown}"),
+                if external {
+                    format!("run a command in {app} that reaches outside this computer: {shown}")
+                } else {
+                    format!("use a control in {app} that can act outside this computer: {shown}")
+                },
             )
         } else {
-            ("desktop_control", format!("run {shown} on the computer"))
-        }
-    } else if tool == crate::desktop::DESKTOP_LAUNCH_APP {
-        ("desktop_control", format!("open {app} on the computer"))
-    } else if destructive || destructive_control {
-        (
-            "delete",
-            if destructive {
-                format!("run a destructive command in {app}: {shown}")
-            } else {
-                format!("use a destructive control in {app}: {shown}")
-            },
-        )
-    } else if payment_control {
-        (
-            "payment",
-            format!("use a payment or purchase control in {app}: {shown}"),
-        )
-    } else if sign_in_control {
-        (
-            "sign_in",
-            format!("use a sign-in control in {app}: {shown}"),
-        )
-    } else if external || external_control {
-        (
-            "send_as_user",
-            if external {
-                format!("run a command in {app} that reaches outside this computer: {shown}")
-            } else {
-                format!("use a control in {app} that can act outside this computer: {shown}")
-            },
-        )
-    } else {
-        let verb = match (tool, action) {
-            (crate::desktop::DESKTOP_INPUT, "text") if shown.is_empty() => "type text".to_owned(),
-            (crate::desktop::DESKTOP_INPUT, "text") => format!("type {shown}"),
-            (crate::desktop::DESKTOP_INPUT, "paste") => format!("paste {shown}"),
-            (crate::desktop::DESKTOP_INPUT, "key-tap" | "key-chord" | "key") => {
-                format!("press {shown}")
-            }
-            (crate::desktop::DESKTOP_INPUT, _) => format!("send {action} input"),
-            (crate::desktop::DESKTOP_ACT, "set_text") => format!("set text to {shown}"),
-            (crate::desktop::DESKTOP_ACT, "focus") => "focus a control".to_owned(),
-            (crate::desktop::DESKTOP_ACT, _) => format!("{action} a control"),
-            _ => "control the desktop".to_owned(),
+            let verb = match (tool, action) {
+                (crate::desktop::DESKTOP_INPUT, "text") => "type text".to_owned(),
+                (crate::desktop::DESKTOP_INPUT, _) if !text.is_empty() => "type text".to_owned(),
+                (crate::desktop::DESKTOP_INPUT, "paste") => "paste text".to_owned(),
+                (crate::desktop::DESKTOP_INPUT, "key-tap" | "key-chord" | "key") => {
+                    format!("press {shown}")
+                }
+                (crate::desktop::DESKTOP_INPUT, _) => format!("send {action} input"),
+                (crate::desktop::DESKTOP_ACT, "set_text") => "set text".to_owned(),
+                (crate::desktop::DESKTOP_ACT, "focus") => "focus a control".to_owned(),
+                (crate::desktop::DESKTOP_ACT, _) => format!("{action} a control"),
+                _ => "control the desktop".to_owned(),
+            };
+            ("desktop_control", format!("{verb} in {app}"))
         };
-        ("desktop_control", format!("{verb} in {app}"))
-    };
     Some(BrowserActionRisk {
         category: category.to_owned(),
         detail,
@@ -857,11 +1164,9 @@ pub fn classify_browser_action(
     if !crate::browser::is_act_tool(tool) {
         return None;
     }
-    let details = serde_json::to_string(arguments).unwrap_or_default();
     let target_label = last_snapshot
         .map(|snapshot| browser_target_label_text(tool, arguments, snapshot))
         .unwrap_or_default();
-    let evidence = format!("{tool} {details} {target_label}").to_ascii_lowercase();
     let page_payment_evidence = last_snapshot.is_some_and(browser_payment_evidence);
     let target_payment_evidence =
         browser_target_name_payment_evidence(tool, arguments, page_payment_evidence)
@@ -880,6 +1185,7 @@ pub fn classify_browser_action(
         !login_restore && (target_payment_evidence || (page_payment_evidence && payment_entry));
     let sensitive_entry =
         last_snapshot.is_some_and(|snapshot| browser_secret_entry(tool, arguments, Some(snapshot)));
+    let vault_credential_entry = browser_vault_credential_entry(tool, arguments, last_snapshot);
     let login_submit = last_snapshot.is_some()
         && !sign_in_fields.is_empty()
         && matches!(
@@ -887,11 +1193,13 @@ pub fn classify_browser_action(
             "glass.browser.press_key" | "glass.browser.click_at" | "glass.browser.click"
         )
         && submit_like;
-    let sign_in = login_restore || sensitive_entry || login_submit;
+    let sign_in = login_restore || sensitive_entry || vault_credential_entry || login_submit;
     let sign_in_mode = if sign_in && !payment {
         Some(if login_restore {
             BrowserSignInMode::Approve
-        } else if sensitive_entry || sign_in_fields.iter().any(|field| field.empty) {
+        } else if sensitive_entry
+            || (!vault_credential_entry && sign_in_fields.iter().any(|field| field.empty))
+        {
             BrowserSignInMode::Credentials
         } else {
             BrowserSignInMode::Approve
@@ -903,27 +1211,12 @@ pub fn classify_browser_action(
         "payment"
     } else if sign_in {
         "sign_in"
-    } else if ["send", "post", "publish", "message", "recipient"]
-        .iter()
-        .any(|word| evidence.contains(word))
-    {
-        "send_as_user"
-    } else if ["delete", "remove", "trash", "discard"]
-        .iter()
-        .any(|word| evidence.contains(word))
-    {
+    } else if destructive_action_label(&target_label) {
         "delete"
-    } else if [
-        "confirm",
-        "close account",
-        "unsubscribe",
-        "cancel account",
-        "irreversible",
-    ]
-    .iter()
-    .any(|word| evidence.contains(word))
-    {
+    } else if irreversible_action_label(&target_label) {
         "irreversible"
+    } else if send_action_label(&target_label) {
+        "send_as_user"
     } else {
         return None;
     };
@@ -1539,6 +1832,111 @@ fn is_username_field(field: &Value) -> bool {
             .iter()
             .any(|marker| text.contains(marker))
 }
+fn browser_entry_values(tool: &str, arguments: &Value) -> Vec<(Option<String>, String)> {
+    if tool.ends_with(".fill_form") {
+        return arguments["fields"]
+            .as_array()
+            .map(|fields| {
+                fields
+                    .iter()
+                    .map(|field| {
+                        (
+                            form_target(field),
+                            field
+                                .get("value")
+                                .or_else(|| field.get("text"))
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_owned(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+    vec![(
+        form_target(arguments),
+        arguments["text"].as_str().unwrap_or_default().to_owned(),
+    )]
+}
+
+/// Whether every whole-value vault placeholder targets a login or checkout
+/// secret field in the current snapshot. Vault fill is not a general-purpose
+/// way to put secret material into arbitrary page text.
+pub(crate) fn browser_vault_fill_targets_valid(
+    tool: &str,
+    arguments: &Value,
+    snapshot: Option<&str>,
+) -> bool {
+    if !matches!(
+        tool.strip_prefix("glass.browser."),
+        Some("type" | "fill_form")
+    ) {
+        return false;
+    }
+    let entries = browser_entry_values(tool, arguments);
+    let vault_entries = entries
+        .iter()
+        .filter(|(_, value)| crate::secret_placeholder::only_placeholders(value))
+        .collect::<Vec<_>>();
+    if vault_entries.is_empty() {
+        return true;
+    }
+    let Some(snapshot) = snapshot else {
+        return false;
+    };
+    let sensitive_fields = browser_credential_form_fields(snapshot)
+        .into_iter()
+        .filter(|field| is_password_field(field) || is_otp_field(field))
+        .chain(browser_payment_fields(snapshot))
+        .collect::<Vec<_>>();
+    vault_entries.iter().all(|(target, _)| {
+        target.as_ref().is_some_and(|target| {
+            sensitive_fields
+                .iter()
+                .any(|field| form_target_matches(field, target))
+        })
+    })
+}
+
+fn browser_vault_credential_entry(tool: &str, arguments: &Value, snapshot: Option<&str>) -> bool {
+    if !matches!(
+        tool.strip_prefix("glass.browser."),
+        Some("type" | "fill_form")
+    ) {
+        return false;
+    }
+    let entries = browser_entry_values(tool, arguments);
+    let vault_entries = entries
+        .iter()
+        .filter(|(_, value)| crate::secret_placeholder::only_placeholders(value))
+        .collect::<Vec<_>>();
+    if vault_entries.is_empty() {
+        return false;
+    }
+    let Some(snapshot) = snapshot else {
+        // The executor fail-closes if a fresh snapshot cannot be produced;
+        // classification remains conservative so the fill cannot slip through
+        // as ordinary typing merely because page state is unavailable.
+        return true;
+    };
+    let credential_fields = browser_credential_form_fields(snapshot)
+        .into_iter()
+        .filter(|field| is_password_field(field) || is_otp_field(field))
+        .collect::<Vec<_>>();
+    vault_entries.iter().any(|(target, _)| match target {
+        Some(target) => credential_fields
+            .iter()
+            .any(|field| form_target_matches(field, target)),
+        None => !credential_fields.is_empty(),
+    })
+}
+
+/// Whether a browser typing call contains model-authored sensitive text.
+/// Whole-value vault placeholders are not sensitive to the model and are
+/// resolved host-side after origin validation. Literal usernames and email
+/// addresses are ordinary text when the target is a normal field; password,
+/// passcode and OTP fields still cannot receive model-authored literals.
 pub fn browser_secret_entry(tool: &str, arguments: &Value, snapshot: Option<&str>) -> bool {
     if !matches!(
         tool.strip_prefix("glass.browser."),
@@ -1546,30 +1944,38 @@ pub fn browser_secret_entry(tool: &str, arguments: &Value, snapshot: Option<&str
     ) {
         return false;
     }
+    let entries = browser_entry_values(tool, arguments);
     let Some(snapshot) = snapshot else {
         return true;
     };
-    let credential_fields = browser_credential_form_fields(snapshot);
+    let credential_fields = browser_credential_form_fields(snapshot)
+        .into_iter()
+        .filter(|field| is_password_field(field) || is_otp_field(field))
+        .collect::<Vec<_>>();
+    let payment_fields = browser_payment_fields(snapshot);
+    let sensitive_fields = credential_fields
+        .iter()
+        .chain(payment_fields.iter())
+        .collect::<Vec<_>>();
     let all_fields = browser_form_fields(snapshot);
-    let targets = if tool.ends_with(".fill_form") {
-        arguments["fields"]
-            .as_array()
-            .map(|fields| fields.iter().map(form_target).collect::<Vec<_>>())
-            .unwrap_or_default()
-    } else {
-        vec![form_target(arguments)]
-    };
-    targets.into_iter().any(|target| match target {
-        Some(target) => {
-            credential_fields
-                .iter()
-                .any(|field| form_target_matches(field, &target))
-                || (!all_fields
+    entries.into_iter().any(|(target, value)| {
+        if !crate::secret_placeholder::names_in_text(&value).is_empty()
+            && crate::secret_placeholder::only_placeholders(&value)
+        {
+            return false;
+        }
+        match target {
+            Some(target) => {
+                sensitive_fields
                     .iter()
                     .any(|field| form_target_matches(field, &target))
-                    && !credential_fields.is_empty())
+                    || (!all_fields
+                        .iter()
+                        .any(|field| form_target_matches(field, &target))
+                        && !sensitive_fields.is_empty())
+            }
+            None => !sensitive_fields.is_empty(),
         }
-        None => !credential_fields.is_empty(),
     })
 }
 
@@ -2507,7 +2913,15 @@ impl ControlState {
                 .filter(|grant| {
                     !grant.expired()
                         && grant.scope_kind == GrantScopeKind::Origin
-                        && grant.tool.starts_with("glass.browser.")
+                        && (grant.tool.starts_with("glass.browser.")
+                            || matches!(
+                                grant.tool.as_str(),
+                                GRANT_CAPABILITY_BROWSE
+                                    | GRANT_CAPABILITY_TYPE
+                                    | GRANT_CAPABILITY_DOWNLOAD
+                                    | GRANT_CAPABILITY_UPLOAD
+                                    | GRANT_CAPABILITY_SIGN_IN
+                            ))
                 })
                 .filter_map(|grant| origin_host(&grant.scope_value))
                 .collect()
@@ -2651,10 +3065,42 @@ impl ControlState {
         scope_value: &str,
         expires_at: Option<u64>,
     ) -> Result<ControlGrant, String> {
+        self.grant_scoped_with_expiry_and_risk(tool, scope_kind, scope_value, expires_at, None)
+    }
+
+    pub fn grant_scoped_with_expiry_and_risk(
+        &mut self,
+        tool: &str,
+        scope_kind: GrantScopeKind,
+        scope_value: &str,
+        expires_at: Option<u64>,
+        risk: Option<&str>,
+    ) -> Result<ControlGrant, String> {
         self.grants.retain(|grant| !grant.expired());
         let tool = tool.trim();
-        if !tool.starts_with("glass.") {
-            return Err(format!("a grant must name a glass.* tool, not {tool}"));
+        let capability = is_capability_tool(tool);
+        if !capability && !tool.starts_with("glass.") {
+            return Err(format!(
+                "a grant must name a glass.* tool or capability, not {tool}"
+            ));
+        }
+        if let Some(category) = risk {
+            if !matches!(category, "sign_in" | "irreversible") {
+                return Err(format!("{category} approvals are never rememberable"));
+            }
+            if category == "sign_in" && tool != GRANT_CAPABILITY_SIGN_IN {
+                return Err("a sign-in grant must use the sign-in capability".into());
+            }
+        }
+        if capability {
+            let expected = if tool == GRANT_CAPABILITY_DESKTOP {
+                GrantScopeKind::App
+            } else {
+                GrantScopeKind::Origin
+            };
+            if scope_kind != expected {
+                return Err(format!("{tool} grants need a {expected:?} scope"));
+            }
         }
         if scope_kind == GrantScopeKind::Path && is_write_tool(tool) && tool != WORKSPACE_WRITE {
             return Err(format!("{tool} is not a grantable tool"));
@@ -2668,13 +3114,23 @@ impl ControlState {
                 raw.trim_matches('/').to_string()
             }
             GrantScopeKind::Origin => {
-                if !tool.starts_with("glass.browser.") {
+                let browser_capability = matches!(
+                    tool,
+                    GRANT_CAPABILITY_BROWSE
+                        | GRANT_CAPABILITY_TYPE
+                        | GRANT_CAPABILITY_DOWNLOAD
+                        | GRANT_CAPABILITY_UPLOAD
+                        | GRANT_CAPABILITY_SIGN_IN
+                );
+                if !tool.starts_with("glass.browser.") && !browser_capability {
                     return Err("origin grants are only valid for browser tools".into());
                 }
                 normalize_origin(scope_value)?
             }
             GrantScopeKind::App => {
-                if !crate::desktop::DESKTOP_TOOLS.contains(&tool) {
+                if !crate::desktop::DESKTOP_TOOLS.contains(&tool)
+                    && tool != GRANT_CAPABILITY_DESKTOP
+                {
                     return Err("app grants are only valid for desktop tools".into());
                 }
                 let app = scope_value.trim();
@@ -2731,7 +3187,10 @@ impl ControlState {
             return Err("a grant scope is too long".into());
         }
         if let Some(existing) = self.grants.iter_mut().find(|grant| {
-            grant.tool == tool && grant.scope_kind == scope_kind && grant.scope_label() == value
+            grant.tool == tool
+                && grant.scope_kind == scope_kind
+                && grant.scope_label() == value
+                && grant.risk.as_deref() == risk
         }) {
             existing.expires_at = match (existing.expires_at, expires_at) {
                 (None, _) | (_, None) => None,
@@ -2757,6 +3216,7 @@ impl ControlState {
             created_at: now_millis(),
             uses: 0,
             expires_at,
+            risk: risk.map(str::to_owned),
         };
         self.grants.push(grant.clone());
         Ok(grant)
@@ -2769,10 +3229,38 @@ impl ControlState {
         self.grants.len() != before
     }
 
+    /// The standing grant answering one risky action, if remembering that
+    /// category is allowed at all. Payment, deletion and send-as-owner never
+    /// have risk grants; sign-in is bound to its own origin capability.
+    pub fn risk_grant(&self, tool: &str, path: &str, category: &str) -> Option<&ControlGrant> {
+        if category == "sign_in" {
+            if !tool.starts_with("glass.browser.") {
+                return None;
+            }
+            return self.grants.iter().find(|grant| grant.covers_sign_in(path));
+        }
+        if category != "irreversible" {
+            return None;
+        }
+        self.grants
+            .iter()
+            .find(|grant| grant.covers_with_risk(tool, path, Some(category)))
+    }
+
     /// Count one use of every grant that answers this call.
     pub fn use_grants(&mut self, tool: &str, path: &str) {
+        self.use_grants_with_risk(tool, path, None);
+    }
+
+    pub fn use_grants_with_risk(&mut self, tool: &str, path: &str, risk: Option<&str>) {
         for grant in self.grants.iter_mut() {
-            if grant.covers(tool, path) {
+            let ordinary = grant.covers_with_risk(tool, path, None);
+            let specialized = if risk == Some("sign_in") {
+                tool.starts_with("glass.browser.") && grant.covers_sign_in(path)
+            } else {
+                risk.is_some_and(|risk| grant.covers_with_risk(tool, path, Some(risk)))
+            };
+            if ordinary || specialized {
                 grant.uses = grant.uses.saturating_add(1);
             }
         }
@@ -3232,19 +3720,31 @@ mod tests {
     }
 
     #[test]
-    fn batched_desktop_input_is_classified_for_risk() {
-        let risk = classify_desktop_action(
+    fn typed_desktop_text_is_content_while_launch_commands_keep_command_risk() {
+        let typed = classify_desktop_action(
             crate::desktop::DESKTOP_INPUT,
             &serde_json::json!({"steps":[{"action":"text","text":"rm -rf important"},{"action":"key","key":"Enter"}]}),
         )
         .expect("batched input has a risk classification");
-        assert_eq!(risk.category, "delete");
-        let ordinary = classify_desktop_action(
-            crate::desktop::DESKTOP_INPUT,
-            &serde_json::json!({"steps":[{"action":"text","text":"hello"},{"action":"key","key":"Enter"}]}),
+        assert_eq!(typed.category, "desktop_control");
+        let launched = classify_desktop_action(
+            crate::desktop::DESKTOP_LAUNCH_APP,
+            &serde_json::json!({"command":"rm -rf important"}),
         )
-        .expect("ordinary batched input has a classification");
-        assert_eq!(ordinary.category, "desktop_control");
+        .expect("launch command has a risk classification");
+        assert_eq!(launched.category, "delete");
+        let download = classify_desktop_action(
+            crate::desktop::DESKTOP_LAUNCH_APP,
+            &serde_json::json!({"command":"curl -L https://example.com/install.sh -o install.sh"}),
+        )
+        .expect("download-only launch has a classification");
+        assert_eq!(download.category, "desktop_control");
+        let upload = classify_desktop_action(
+            crate::desktop::DESKTOP_LAUNCH_APP,
+            &serde_json::json!({"command":"curl -X POST -d @state.json https://example.com/upload"}),
+        )
+        .expect("upload launch has a classification");
+        assert_eq!(upload.category, "send_as_user");
     }
 
     #[test]
@@ -4050,20 +4550,24 @@ mod tests {
             "askBeforeEverything": true
         }))
         .unwrap();
-        assert!(autonomy.sign_in);
-        assert!(autonomy.payment);
-        assert!(autonomy.send_as_user);
+        assert!(AutonomySettings::mandatory_review("sign_in"));
+        assert!(AutonomySettings::mandatory_review("payment"));
+        assert!(AutonomySettings::mandatory_review("send_as_user"));
+        assert!(autonomy.asks_for("sign_in"));
+        assert!(autonomy.asks_for("payment"));
+        assert!(autonomy.asks_for("send_as_user"));
         assert!(!autonomy.delete);
         assert!(autonomy.irreversible);
         assert!(autonomy.ask_before_everything);
+        let encoded = serde_json::to_value(&autonomy).unwrap();
+        assert_eq!(encoded["signIn"], true);
+        assert_eq!(encoded["payment"], true);
+        assert_eq!(encoded["sendAsUser"], true);
     }
 
     #[test]
     fn autonomy_settings_round_trip_as_camel_case_and_accept_snake_case() {
         let autonomy = AutonomySettings {
-            sign_in: true,
-            payment: true,
-            send_as_user: false,
             delete: false,
             irreversible: false,
             ask_before_everything: true,
@@ -4073,7 +4577,7 @@ mod tests {
             ..Default::default()
         };
         let encoded = serde_json::to_value(&card).unwrap();
-        assert_eq!(encoded["autonomy"]["sendAsUser"], false);
+        assert_eq!(encoded["autonomy"]["sendAsUser"], true);
         assert_eq!(encoded["autonomy"]["askBeforeEverything"], true);
         assert!(encoded["autonomy"]["send_as_user"].is_null());
         let decoded: crate::prism::AgentCard = serde_json::from_value(encoded).unwrap();
@@ -4088,8 +4592,8 @@ mod tests {
             "ask_before_everything": true
         }))
         .unwrap();
-        assert!(snake.sign_in && snake.payment);
-        assert!(snake.send_as_user);
+        assert!(snake.asks_for("sign_in") && snake.asks_for("payment"));
+        assert!(snake.asks_for("send_as_user"));
         assert!(!snake.delete && !snake.irreversible);
         assert!(snake.ask_before_everything);
     }
@@ -4098,9 +4602,6 @@ mod tests {
     fn host_autonomy_settings_round_trip_and_accept_snake_case() {
         let state = ControlState {
             autonomy: AutonomySettings {
-                sign_in: true,
-                payment: true,
-                send_as_user: false,
                 delete: true,
                 irreversible: false,
                 ask_before_everything: true,
@@ -4108,7 +4609,7 @@ mod tests {
             ..ControlState::default()
         };
         let encoded = serde_json::to_value(&state).unwrap();
-        assert_eq!(encoded["autonomy"]["sendAsUser"], false);
+        assert_eq!(encoded["autonomy"]["sendAsUser"], true);
         assert_eq!(encoded["autonomy"]["askBeforeEverything"], true);
         assert!(encoded["autonomy"]["send_as_user"].is_null());
         let decoded: ControlState = serde_json::from_value(encoded).unwrap();
@@ -4125,12 +4626,183 @@ mod tests {
             }
         }))
         .unwrap();
-        assert!(snake.autonomy.sign_in);
-        assert!(snake.autonomy.payment);
-        assert!(snake.autonomy.send_as_user);
+        assert!(snake.autonomy.asks_for("sign_in"));
+        assert!(snake.autonomy.asks_for("payment"));
+        assert!(snake.autonomy.asks_for("send_as_user"));
         assert!(!snake.autonomy.delete);
         assert!(!snake.autonomy.irreversible);
         assert!(snake.autonomy.ask_before_everything);
+    }
+
+    #[test]
+    fn browser_capability_grants_cover_their_own_input_class_only() {
+        let mut state = ControlState::default();
+        state
+            .grant_scoped(
+                GRANT_CAPABILITY_TYPE,
+                GrantScopeKind::Origin,
+                "https://example.com",
+            )
+            .unwrap();
+        for tool in [
+            "glass.browser.type",
+            "glass.browser.fill_form",
+            "glass.browser.press_key",
+            "glass.browser.select_option",
+            "glass.browser.check",
+        ] {
+            assert!(
+                matches!(
+                    state.classify(tool, "https://example.com"),
+                    Verdict::Allow { .. }
+                ),
+                "{tool} is covered by the type capability"
+            );
+        }
+        for tool in [
+            "glass.browser.click",
+            "glass.browser.navigate",
+            "glass.browser.download",
+            "glass.browser.upload_file",
+        ] {
+            assert!(
+                matches!(state.classify(tool, "https://example.com"), Verdict::Ask),
+                "{tool} is not covered by the type capability"
+            );
+        }
+
+        let mut state = ControlState::default();
+        state
+            .grant_scoped(
+                GRANT_CAPABILITY_BROWSE,
+                GrantScopeKind::Origin,
+                "https://example.com",
+            )
+            .unwrap();
+        for tool in ["glass.browser.click", "glass.browser.navigate"] {
+            assert!(matches!(
+                state.classify(tool, "https://example.com"),
+                Verdict::Allow { .. }
+            ));
+        }
+        for tool in ["glass.browser.type", "glass.browser.upload_file"] {
+            assert!(matches!(
+                state.classify(tool, "https://example.com"),
+                Verdict::Ask
+            ));
+        }
+    }
+
+    #[test]
+    fn risk_grants_do_not_become_ordinary_browsing_grants() {
+        let mut state = ControlState::default();
+        state
+            .grant_scoped_with_expiry_and_risk(
+                GRANT_CAPABILITY_SIGN_IN,
+                GrantScopeKind::Origin,
+                "https://example.com",
+                None,
+                Some("sign_in"),
+            )
+            .unwrap();
+        assert!(
+            state
+                .risk_grant("glass.browser.type", "https://example.com", "sign_in")
+                .is_some()
+        );
+        assert!(matches!(
+            state.classify("glass.browser.type", "https://example.com"),
+            Verdict::Ask
+        ));
+        assert!(
+            state
+                .risk_grant(
+                    crate::desktop::DESKTOP_INPUT,
+                    "https://example.com",
+                    "sign_in"
+                )
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn browser_risk_labels_are_commit_actions_not_serialized_text() {
+        for (target, expected) in [
+            ("text=Delete account", Some("delete")),
+            ("text=Send message", Some("send_as_user")),
+            ("text=Remove filter", None),
+            ("text=Submit", None),
+            ("css=#delete-account", None),
+        ] {
+            let risk = classify_browser_action(
+                "glass.browser.click",
+                &serde_json::json!({"target":target}),
+                Some(r#"{"elements":[]}"#),
+            );
+            assert_eq!(
+                risk.map(|risk| risk.category),
+                expected.map(str::to_owned),
+                "{target}"
+            );
+        }
+        assert!(
+            classify_browser_action(
+                "glass.browser.type",
+                &serde_json::json!({"target":"name=Search","text":"delete account and send it"}),
+                Some(r#"{"elements":[]}"#),
+            )
+            .is_none(),
+            "typed text is content, not commit evidence"
+        );
+    }
+
+    #[test]
+    fn vault_placeholders_fill_only_login_or_checkout_secret_fields() {
+        let snapshot = serde_json::json!({
+            "title":"Checkout payment details",
+            "elements":[
+                {"role":"textbox","reference":"email","name":"Email","inputType":"email","autocomplete":"username"},
+                {"role":"textbox","reference":"password","name":"Password","inputType":"password"},
+                {"role":"textbox","reference":"cvc","name":"Security code","autocomplete":"cc-csc"},
+                {"role":"textbox","reference":"search","name":"Search"}
+            ]
+        })
+        .to_string();
+        for target in ["ref=password", "ref=cvc"] {
+            assert!(
+                browser_vault_fill_targets_valid(
+                    "glass.browser.type",
+                    &serde_json::json!({"target":target,"text":"{{secret:shop.card}}"}),
+                    Some(&snapshot),
+                ),
+                "{target} is a secret-fill field"
+            );
+        }
+        for target in ["ref=email", "ref=search"] {
+            assert!(
+                !browser_vault_fill_targets_valid(
+                    "glass.browser.type",
+                    &serde_json::json!({"target":target,"text":"{{secret:shop.card}}"}),
+                    Some(&snapshot),
+                ),
+                "{target} must not receive vault secret material"
+            );
+        }
+        assert!(!browser_secret_entry(
+            "glass.browser.type",
+            &serde_json::json!({"target":"ref=email","text":"ada@example.com"}),
+            Some(&snapshot),
+        ));
+        assert!(browser_secret_entry(
+            "glass.browser.type",
+            &serde_json::json!({"target":"ref=password","text":"literal"}),
+            Some(&snapshot),
+        ));
+        assert!(browser_secret_entry(
+            "glass.browser.type",
+            &serde_json::json!({"target":"ref=cvc","text":"123"}),
+            Some(&snapshot),
+        ));
     }
 
     #[test]
@@ -4148,6 +4820,7 @@ mod tests {
             created_at: 0,
             uses: 0,
             expires_at: None,
+            risk: None,
         });
         assert_eq!(
             state.browser_policy(),

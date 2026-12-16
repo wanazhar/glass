@@ -56,7 +56,7 @@ enum MarbleHumanActionReceipts {
         var values: Set<String> = [action.id]
         for key in [
             "id", "requestId", "approvalId", "callId", "toolCallId", "ticket",
-            "humanInputRequestId", "humanInputId", "consentId", "memoryConsentId",
+            "humanInputRequestId", "humanInputId", "consentId", "memoryConsentId", "pruningId",
             "handoffId", "signInHandoffId", "oauthId", "draftId", "channelDraftId",
         ] {
             if let value = action.payload?.string([key]), !value.isEmpty {

@@ -220,7 +220,7 @@ struct MarbleInlineNeedsYou: View {
             "secret": humanInputRequests.filter { !$0.isQuestion }.count,
             "approval": ordinaryApprovals,
             "sendConfirmation": sendApprovals,
-            "memoryConsent": memoryConsents.count,
+            "memoryConsent": unbackedMemoryConsents.count + unbackedMemoryPruning.count,
             "signInHandoff": signInApprovals,
             "desktopControl": desktopStatus?.available == true && desktopStatus?.visibleHolder != nil ? 1 : 0,
         ]
@@ -265,7 +265,9 @@ struct MarbleInlineNeedsYou: View {
             case "question", "secret":
                 exactlyRepresented = backingHumanInput(for: action) != nil
             case "memoryConsent":
-                exactlyRepresented = backingMemoryConsent(for: action) != nil
+                // Durable memory rows are canonical. A matching backing object
+                // specializes the row below instead of suppressing it here.
+                exactlyRepresented = false
             case "desktopControl":
                 exactlyRepresented = desktopStatus?.available == true && desktopStatus?.visibleHolder != nil
             default:
@@ -295,7 +297,7 @@ struct MarbleInlineNeedsYou: View {
 
     private var hasActions: Bool {
         !visibleApprovals.isEmpty || !humanInputRequests.isEmpty || !memorySuggestions.isEmpty
-            || !memoryConsents.isEmpty || !memoryPruning.isEmpty
+            || !unbackedMemoryConsents.isEmpty || !unbackedMemoryPruning.isEmpty
             || (desktopStatus?.available == true && desktopStatus?.visibleHolder != nil)
             || !pendingTranscriptActions.isEmpty
     }
@@ -372,7 +374,20 @@ struct MarbleInlineNeedsYou: View {
 
     @ViewBuilder private var transcriptActionRows: some View {
         ForEach(pendingTranscriptActions, id: \.id) { action in
-            if action.kind == "signInHandoff" {
+            if action.kind == "memoryConsent" {
+                if let proposal = backingMemoryPruning(for: action) {
+                    MarblePruningCard(proposal: proposal)
+                } else if let consent = backingMemoryConsent(for: action) {
+                    MemoryConsentInlineCard(
+                        consent: consent,
+                        ownerName: ownerName(consent.owner, agentId: consent.agentId, agentName: consent.agentName),
+                        hasMemory: hasMemory(for: consent.owner),
+                        chooseMemory: { memoryConsent = consent }
+                    )
+                } else {
+                    PendingHumanActionCard(action: action)
+                }
+            } else if action.kind == "signInHandoff" {
                 SignInHandoffInlineCard(action: action) {
                     desktopSignInNote = true
                     showsDesktop = true
@@ -400,13 +415,6 @@ struct MarbleInlineNeedsYou: View {
                 approvalCardRow(approval)
             } else if let request = backingHumanInput(for: action) {
                 humanInputCardRow(request)
-            } else if let consent = backingMemoryConsent(for: action) {
-                MemoryConsentInlineCard(
-                    consent: consent,
-                    ownerName: ownerName(consent.owner, agentId: consent.agentId, agentName: consent.agentName),
-                    hasMemory: hasMemory(for: consent.owner),
-                    chooseMemory: { memoryConsent = consent }
-                )
             } else {
                 PendingHumanActionCard(action: action)
             }
@@ -417,10 +425,10 @@ struct MarbleInlineNeedsYou: View {
         ForEach(memorySuggestions, id: \.id) { suggestion in
             SuggestionCard(suggestion: suggestion)
         }
-        ForEach(memoryPruning, id: \.id) { proposal in
+        ForEach(unbackedMemoryPruning, id: \.id) { proposal in
             MarblePruningCard(proposal: proposal)
         }
-        ForEach(memoryConsents, id: \.id) { consent in
+        ForEach(unbackedMemoryConsents, id: \.id) { consent in
             MemoryConsentInlineCard(
                 consent: consent,
                 ownerName: ownerName(consent.owner, agentId: consent.agentId, agentName: consent.agentName),
@@ -469,11 +477,13 @@ struct MarbleInlineNeedsYou: View {
         case "question", "secret":
             keys = ["ticket", "humanInputRequestId", "humanInputId", "humanInput", "requestId", "request", "questionId", "secretId", "id"]
         case "memoryConsent":
-            keys = ["consentId", "memoryConsentId", "memoryConsent", "requestId", "request", "id"]
+            keys = ["consentId", "memoryConsentId", "pruningId", "memoryConsent", "requestId", "request", "id"]
         default:
             keys = ["id", "requestId", "request", "oauthId", "connectorOAuthId", "handoffId", "signInHandoffId", "draftId", "channelDraftId"]
         }
-        return keys.contains { action.payload?.string([$0])?.isEmpty == false }
+        let hasPayloadKey = keys.contains { action.payload?.string([$0])?.isEmpty == false }
+        guard action.kind == "memoryConsent", !hasPayloadKey else { return hasPayloadKey }
+        return backingMemoryConsent(for: action) != nil || backingMemoryPruning(for: action) != nil
     }
 
     private func backingApproval(for action: MarbleHumanAction) -> MarbleApproval? {
@@ -509,13 +519,46 @@ struct MarbleInlineNeedsYou: View {
         return humanInputRequests.first { ids.contains($0.ticket) }
     }
 
+    private var transcriptMemoryActions: [MarbleHumanAction] {
+        entries.compactMap(\.humanAction).filter { $0.kind == "memoryConsent" && $0.isPending }
+    }
+
+    private var transcriptBackedMemoryConsentIDs: Set<String> {
+        Set(transcriptMemoryActions.compactMap { backingMemoryConsent(for: $0)?.id })
+    }
+
+    private var transcriptBackedMemoryPruningIDs: Set<String> {
+        Set(transcriptMemoryActions.compactMap { backingMemoryPruning(for: $0)?.id })
+    }
+
+    private var unbackedMemoryConsents: [MarbleMemoryConsent] {
+        memoryConsents.filter { !transcriptBackedMemoryConsentIDs.contains($0.id) }
+    }
+
+    private var unbackedMemoryPruning: [MarblePruningProposal] {
+        memoryPruning.filter { !transcriptBackedMemoryPruningIDs.contains($0.id) }
+    }
+
+    private func memoryDecision(for action: MarbleHumanAction) -> String? {
+        action.payload?.string(["decision"])
+    }
+
     private func backingMemoryConsent(for action: MarbleHumanAction) -> MarbleMemoryConsent? {
-        guard action.kind == "memoryConsent" else { return nil }
+        guard action.kind == "memoryConsent", memoryDecision(for: action) != "pruneMemory" else { return nil }
         let ids = marbleActionIdentifiers(
             action,
             keys: ["consentId", "memoryConsentId", "memoryConsent", "requestId", "request", "id"]
         )
-        return memoryConsents.first { ids.contains($0.id) }
+        return (store.memory.consentRequests ?? []).first { ids.contains($0.id) }
+    }
+
+    private func backingMemoryPruning(for action: MarbleHumanAction) -> MarblePruningProposal? {
+        guard action.kind == "memoryConsent", memoryDecision(for: action) != "shareMemory" else { return nil }
+        let ids = marbleActionIdentifiers(
+            action,
+            keys: ["pruningId", "memoryConsentId", "memoryConsent", "requestId", "request", "id"]
+        )
+        return (store.memory.pruningProposals ?? []).first { ids.contains($0.id) }
     }
 
     private func answerSecret(_ request: MarbleHumanInputRequest, secret: String?) async -> String? {

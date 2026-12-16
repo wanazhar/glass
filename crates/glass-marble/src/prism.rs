@@ -1564,6 +1564,7 @@ pub struct PrismPool {
     approvals: ApprovalInbox,
     browser: Option<Arc<crate::browser::BrowserPool>>,
     desktop: Option<Arc<crate::desktop::DesktopProxy>>,
+    cli: Option<crate::cli::CliManager>,
     oauth_redirect_port: Arc<AtomicU16>,
     /// Each marble's engines by slot, started on first use. A chat keeps the
     /// slot its first turn ran on (its `lane`), because its Core session lives
@@ -1797,6 +1798,7 @@ impl PrismPool {
             approvals: parts.approvals,
             browser: None,
             desktop: None,
+            cli: None,
             oauth_redirect_port: Arc::new(AtomicU16::new(0)),
             engines: Mutex::new(HashMap::new()),
             slot_turns: Mutex::new(HashMap::new()),
@@ -1832,6 +1834,16 @@ impl PrismPool {
     ) -> Self {
         self.desktop = desktop;
         self
+    }
+
+    /// Share the host's durable CLI registry with Marble-owned tool routing.
+    pub fn with_cli_manager(mut self, cli: crate::cli::CliManager) -> Self {
+        self.cli = Some(cli);
+        self
+    }
+
+    pub fn cli_manager(&self) -> Option<crate::cli::CliManager> {
+        self.cli.clone()
     }
 
     pub(crate) fn release_browser_workspace(&self, workspace: &Path) {

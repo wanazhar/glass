@@ -1,0 +1,3196 @@
+//! Coding-CLI session orchestration through Herdr panes.
+//!
+//! Marble owns the session registry and HTTP contract; Herdr owns the terminal
+//! multiplexer lifecycle. Prompts and terminal bytes are transported to the CLI
+//! process but are never written to diagnostics or the durable host journal.
+
+use crate::events::EventBus;
+use crate::state::ProductState;
+use crate::store::StateStore;
+use crate::terminal::{HerdrTerminalSpawn, TerminalManager};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+pub const CLI_SESSION_ACTIVE_LIMIT: usize = 16;
+const CLI_SESSION_RETAINED_LIMIT: usize = 32;
+const MAX_CLI_PROMPT_BYTES: usize = 64 * 1024;
+const MAX_CLI_TEXT_BYTES: usize = 64 * 1024;
+const MAX_CLI_READ_CHARS: usize = 64 * 1024;
+const HERDR_COMMAND_TIMEOUT: Duration = Duration::from_secs(35);
+const HERDR_QUICK_TIMEOUT: Duration = Duration::from_secs(8);
+const HERDR_MONITOR_INTERVAL: Duration = Duration::from_millis(900);
+const MAX_HERDR_CAPTURE_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Clone, Copy)]
+enum ForegroundSignal {
+    Terminate,
+    Kill,
+}
+
+#[derive(Debug, Clone)]
+pub struct CliError {
+    code: &'static str,
+    message: String,
+}
+
+impl CliError {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_input_tokens: u64,
+    pub reasoning_tokens: u64,
+    pub total_tokens: u64,
+    pub cost_micros: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CliQuota {
+    pub status: String,
+    pub message: String,
+}
+
+impl Default for CliQuota {
+    fn default() -> Self {
+        Self {
+            status: "unknown".into(),
+            message: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliQuotaReport {
+    pub cli: String,
+    pub available: bool,
+    pub status: String,
+    pub message: String,
+    pub free: bool,
+}
+
+impl CliQuotaReport {
+    fn session_quota(&self) -> CliQuota {
+        CliQuota {
+            status: self.status.clone(),
+            message: self.message.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull_request_url: Option<String>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliSession {
+    pub id: String,
+    pub marble_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    pub cli: String,
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    pub workspace: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pane_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_id: Option<String>,
+    pub status: String,
+    pub waiting_reason: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+    pub prompt_preview: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<CliResult>,
+    pub usage: CliUsage,
+    pub quota: CliQuota,
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub finished_at: u64,
+}
+
+impl CliSession {
+    fn active(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "starting" | "running" | "waitingForInput"
+        )
+    }
+
+    fn final_status(&self) -> bool {
+        matches!(self.status.as_str(), "finished" | "failed" | "stopped")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliReadOutput {
+    pub cursor: u64,
+    pub text: String,
+    pub truncated: bool,
+    pub waiting_for_input: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CliCreateRequest {
+    pub marble_id: String,
+    pub conversation_id: Option<String>,
+    pub task_id: Option<String>,
+    pub cli: String,
+    pub model: Option<String>,
+    pub profile: Option<String>,
+    pub workspace: PathBuf,
+    pub prompt: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliRuntime {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub herdr_workspace_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub herdr_tab_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub herdr_pane_id: String,
+    /// Fresh Herdr terminal target for the controller; never Marble's public terminal id.
+    #[serde(skip)]
+    pub herdr_terminal_id: String,
+    #[serde(skip)]
+    pub agent_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_session_id: Option<String>,
+    #[serde(skip)]
+    pub result_collected: bool,
+    #[serde(skip)]
+    pub closing: bool,
+    #[serde(skip)]
+    pub shell_observed_running: bool,
+    #[serde(skip)]
+    pub shell_started_at: u64,
+    #[serde(skip)]
+    pub read_version: u64,
+    #[serde(skip)]
+    pub read_snapshot: String,
+    #[serde(skip)]
+    pub read_window_truncated: bool,
+    #[serde(skip)]
+    pub read_needs_baseline: bool,
+    #[serde(skip)]
+    pub read_baseline_captured: bool,
+    #[serde(skip)]
+    pub read_baseline: String,
+    /// Runtime-only exact input lines used to remove terminal echo before reads.
+    #[serde(skip)]
+    pub submitted_echo_lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliSessionRecord {
+    pub session: CliSession,
+    #[serde(default)]
+    pub runtime: CliRuntime,
+}
+
+#[derive(Debug, Default)]
+struct CliManagerInner {
+    sessions: BTreeMap<String, CliSession>,
+    runtime: BTreeMap<String, CliRuntime>,
+    recovery_started: bool,
+}
+
+/// Durable CLI session registry backed by Herdr workspaces and panes.
+#[derive(Debug, Clone)]
+pub struct CliManager {
+    inner: Arc<Mutex<CliManagerInner>>,
+    terminals: TerminalManager,
+    events: EventBus,
+    state: Arc<Mutex<ProductState>>,
+    store: Option<Arc<StateStore>>,
+}
+
+impl CliManager {
+    pub fn new(
+        events: EventBus,
+        terminals: TerminalManager,
+        state: Arc<Mutex<ProductState>>,
+        store: Option<Arc<StateStore>>,
+    ) -> Self {
+        let mut initial = CliManagerInner::default();
+        for record in state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .cli_sessions
+            .iter()
+        {
+            let mut runtime = record.runtime.clone();
+            if runtime.agent_name.is_empty() && is_agent_cli(&record.session.cli) {
+                runtime.agent_name = format!("marble-{}", short_id(&record.session.id));
+            }
+            let mut session = record.session.clone();
+            if session.active() {
+                session.terminal_id = None;
+                runtime.read_needs_baseline = true;
+            }
+            initial.sessions.insert(record.session.id.clone(), session);
+            initial.runtime.insert(record.session.id.clone(), runtime);
+        }
+        Self {
+            inner: Arc::new(Mutex::new(initial)),
+            terminals,
+            events,
+            state,
+            store,
+        }
+    }
+
+    fn lock_inner(&self) -> std::sync::MutexGuard<'_, CliManagerInner> {
+        self.inner.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub fn list(&self, active_only: bool, marble_id: Option<&str>) -> Vec<CliSession> {
+        let mut sessions: Vec<_> = self
+            .lock_inner()
+            .sessions
+            .values()
+            .filter(|session| {
+                (!active_only || session.active())
+                    && marble_id.is_none_or(|id| session.marble_id == id)
+            })
+            .cloned()
+            .collect();
+        sessions.sort_by(|left, right| {
+            right
+                .active()
+                .cmp(&left.active())
+                .then_with(|| right.updated_at.cmp(&left.updated_at))
+                .then_with(|| right.id.cmp(&left.id))
+        });
+        sessions
+    }
+
+    pub fn get(&self, id: &str) -> Option<CliSession> {
+        self.lock_inner().sessions.get(id).cloned()
+    }
+
+    pub fn read(
+        &self,
+        id: &str,
+        cursor: Option<u64>,
+        limit: usize,
+    ) -> Result<(CliSession, CliReadOutput), CliError> {
+        let (session, runtime) = self.session_runtime(id)?;
+        if runtime.herdr_pane_id.is_empty() {
+            return Err(CliError::new(
+                "cli_not_ready",
+                "CLI pane has not finished starting",
+            ));
+        }
+        let limit = limit.clamp(1, 500);
+        if session.final_status()
+            && let Some(output) = self.cached_read_output(id, cursor, limit, &session)
+        {
+            return Ok((session, output));
+        }
+        let args = if is_agent_cli(&session.cli) {
+            if runtime.agent_name.is_empty() {
+                return Err(CliError::new(
+                    "cli_not_ready",
+                    "CLI agent has not finished starting",
+                ));
+            }
+            vec![
+                "agent".to_string(),
+                "read".to_string(),
+                runtime.agent_name.clone(),
+                "--source".to_string(),
+                "recent-unwrapped".to_string(),
+                "--lines".to_string(),
+                "501".to_string(),
+            ]
+        } else {
+            vec![
+                "pane".to_string(),
+                "read".to_string(),
+                runtime.herdr_pane_id.clone(),
+                "--source".to_string(),
+                "recent-unwrapped".to_string(),
+                "--lines".to_string(),
+                "501".to_string(),
+            ]
+        };
+        let raw = match herdr_text(&args, HERDR_QUICK_TIMEOUT) {
+            Ok(raw) => raw,
+            Err(error) => {
+                if let Some(output) = self.cached_read_output(id, cursor, limit, &session) {
+                    return Ok((session, output));
+                }
+                return Err(error);
+            }
+        };
+        let redacted = self.sanitized_semantic_output(id, &raw);
+        self.remember_read_output(id, &redacted);
+        let output = self
+            .cached_read_output(id, cursor, limit, &session)
+            .ok_or_else(|| CliError::new("cli_not_ready", "CLI output is not available"))?;
+        Ok((session, output))
+    }
+
+    fn remember_submitted_input(&self, id: &str, text: &str) {
+        let lines = input_echo_lines(text);
+        if lines.is_empty() {
+            return;
+        }
+        self.update_runtime_ephemeral(id, |runtime| {
+            runtime.submitted_echo_lines.extend(lines.clone());
+            runtime.result_collected = false;
+        });
+    }
+
+    fn sanitized_semantic_output(&self, id: &str, raw: &str) -> String {
+        let (echo_lines, needs_baseline, baseline_captured, baseline) = self
+            .lock_inner()
+            .runtime
+            .get(id)
+            .map(|runtime| {
+                (
+                    runtime.submitted_echo_lines.clone(),
+                    runtime.read_needs_baseline,
+                    runtime.read_baseline_captured,
+                    runtime.read_baseline.clone(),
+                )
+            })
+            .unwrap_or_default();
+        let mut semantic = raw.to_string();
+        if needs_baseline {
+            if !baseline_captured {
+                let (captured, _) = bounded_lines(raw, 500);
+                self.update_runtime_ephemeral(id, |runtime| {
+                    runtime.read_baseline = captured;
+                    runtime.read_baseline_captured = true;
+                });
+                semantic.clear();
+            } else if baseline.is_empty() {
+                semantic = raw.to_string();
+            } else {
+                semantic = strip_baseline_overlap(raw, &baseline);
+            }
+        }
+        glass_redaction::redact_text(&strip_submitted_echo_lines(&semantic, &echo_lines))
+    }
+
+    fn remember_read_output(&self, id: &str, redacted: &str) {
+        let (snapshot, truncated) = bounded_lines(redacted, 500);
+        self.update_runtime_ephemeral(id, |runtime| {
+            let changed =
+                runtime.read_snapshot != snapshot || runtime.read_window_truncated != truncated;
+            if runtime.read_version == 0 || changed {
+                runtime.read_version = runtime.read_version.saturating_add(1);
+                runtime.read_snapshot = snapshot;
+                runtime.read_window_truncated = truncated;
+            }
+        });
+    }
+
+    fn cached_read_output(
+        &self,
+        id: &str,
+        cursor: Option<u64>,
+        limit: usize,
+        session: &CliSession,
+    ) -> Option<CliReadOutput> {
+        let runtime = self.lock_inner().runtime.get(id).cloned()?;
+        if runtime.read_version == 0 && runtime.read_snapshot.is_empty() {
+            return None;
+        }
+        let (window, window_truncated) = bounded_lines(&runtime.read_snapshot, limit);
+        let include_window = match cursor {
+            None | Some(0) => true,
+            Some(previous) => previous < runtime.read_version,
+        };
+        let truncated = include_window && (window_truncated || runtime.read_window_truncated);
+        Some(CliReadOutput {
+            cursor: runtime.read_version,
+            text: if include_window {
+                window
+            } else {
+                String::new()
+            },
+            truncated,
+            waiting_for_input: session.status == "waitingForInput",
+        })
+    }
+
+    pub fn create(&self, request: CliCreateRequest) -> Result<CliSession, CliError> {
+        let prepared = validate_create(request)?;
+        let quota_report = probe_cli_quota(
+            &prepared.cli,
+            prepared.model.as_deref(),
+            prepared.profile.as_deref(),
+        );
+        if quota_report.status == "exceeded" {
+            return Err(CliError::new(
+                "cli_quota_exceeded",
+                quota_report.message.clone(),
+            ));
+        }
+        if prepared
+            .profile
+            .as_deref()
+            .is_some_and(|profile| !profile.is_empty())
+        {
+            ensure_sw_profile_launcher(&prepared.cli)?;
+        }
+        let now = crate::worker::now_millis();
+        let id = format!("cli-{}", crate::next_request_id());
+        let agent_name = format!("marble-{}", short_id(&id));
+        let session = CliSession {
+            id: id.clone(),
+            marble_id: prepared.marble_id.clone(),
+            conversation_id: prepared.conversation_id.clone(),
+            task_id: prepared.task_id.clone(),
+            cli: prepared.cli.clone(),
+            model: prepared.model.clone().unwrap_or_default(),
+            profile: prepared.profile.clone(),
+            workspace: prepared.workspace.display().to_string(),
+            pane_id: None,
+            terminal_id: None,
+            status: "starting".into(),
+            waiting_reason: "none".into(),
+            error: String::new(),
+            prompt_preview: prompt_preview(&prepared.prompt),
+            result: None,
+            usage: CliUsage::default(),
+            quota: quota_report.session_quota(),
+            created_at: now,
+            updated_at: now,
+            finished_at: 0,
+        };
+        {
+            let mut inner = self.lock_inner();
+            prune_cli_sessions(&mut inner);
+            let active = inner
+                .sessions
+                .values()
+                .filter(|session| session.active())
+                .count();
+            if active >= CLI_SESSION_ACTIVE_LIMIT {
+                return Err(CliError::new(
+                    "cli_capacity_reached",
+                    "the host already runs the maximum number of CLI sessions",
+                ));
+            }
+            inner.sessions.insert(id.clone(), session.clone());
+            inner.runtime.insert(
+                id.clone(),
+                CliRuntime {
+                    agent_name: agent_name.clone(),
+                    submitted_echo_lines: input_echo_lines(&prepared.prompt),
+                    ..CliRuntime::default()
+                },
+            );
+        }
+        self.sync_durable();
+        self.publish_session(&session);
+        let worker = self.clone();
+        let worker_id = id.clone();
+        if std::thread::Builder::new()
+            .name(format!("marble-cli-start-{}", short_id(&id)))
+            .spawn(move || worker.start_session(worker_id, prepared, None))
+            .is_err()
+        {
+            let _ = self.finish_session(&id, "failed", "could not start the CLI worker thread");
+        }
+        Ok(session)
+    }
+
+    pub fn send(&self, id: &str, text: &str) -> Result<CliSession, CliError> {
+        if text.is_empty() || text.len() > MAX_CLI_TEXT_BYTES {
+            return Err(CliError::new(
+                "invalid_cli_input",
+                "text must be non-empty and at most 65536 bytes",
+            ));
+        }
+        let (session, runtime) = self.session_runtime(id)?;
+        if !session.active() {
+            return Err(CliError::new(
+                "cli_not_running",
+                "CLI session is not active",
+            ));
+        }
+        if is_agent_cli(&session.cli) {
+            if runtime.agent_name.is_empty() {
+                return Err(CliError::new(
+                    "cli_not_ready",
+                    "CLI agent has not finished starting",
+                ));
+            }
+            self.herdr_json(
+                &[
+                    "agent".into(),
+                    "prompt".into(),
+                    runtime.agent_name.clone(),
+                    text.to_string(),
+                ],
+                HERDR_QUICK_TIMEOUT,
+            )
+            .map_err(|error| {
+                if error.code == "agent_not_found" {
+                    CliError::new("cli_not_running", "CLI agent is no longer running")
+                } else {
+                    error
+                }
+            })?;
+            self.remember_submitted_input(id, text);
+            self.update_session(id, |session| {
+                session.status = "running".into();
+                session.waiting_reason = "none".into();
+            });
+        } else {
+            let terminal_id = session.terminal_id.clone().ok_or_else(|| {
+                CliError::new("cli_not_ready", "CLI terminal has not finished starting")
+            })?;
+            self.terminals
+                .write_input(&terminal_id, text.as_bytes())
+                .map_err(|error| CliError::new("cli_terminal_input_failed", error.message()))?;
+            self.remember_submitted_input(id, text);
+        }
+        self.get(id)
+            .ok_or_else(|| CliError::new("cli_not_found", "CLI session was not found"))
+    }
+
+    pub fn stop(&self, id: &str, reason: Option<&str>) -> Result<CliSession, CliError> {
+        let (session, runtime) = self.session_runtime(id)?;
+        if session.final_status() {
+            return Ok(session);
+        }
+        self.mark_closing(id);
+        self.stop_cli_processes(&session, &runtime);
+        if !runtime.herdr_workspace_id.is_empty() {
+            let _ = self.herdr_json(
+                &[
+                    "workspace".into(),
+                    "close".into(),
+                    runtime.herdr_workspace_id.clone(),
+                ],
+                HERDR_QUICK_TIMEOUT,
+            );
+        }
+        if let Some(terminal_id) = &session.terminal_id {
+            let _ = self.terminals.stop(terminal_id);
+        }
+        let detail = reason
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+            .unwrap_or("stopped by owner");
+        self.finish_session(id, "stopped", detail)
+    }
+
+    pub fn resume(&self, id: &str) -> Result<CliSession, CliError> {
+        let (session, runtime) = self.session_runtime(id)?;
+        if session.active() {
+            return Ok(session);
+        }
+        if !is_agent_cli(&session.cli) {
+            return Err(CliError::new(
+                "cli_resume_unsupported",
+                "only devin, codex, and claude sessions can be resumed",
+            ));
+        }
+        let Some(session_ref) = runtime.resume_session_id.clone() else {
+            return Err(CliError::new(
+                "cli_resume_unavailable",
+                "this CLI did not expose a resumable session id",
+            ));
+        };
+        let request = CliCreateRequest {
+            marble_id: session.marble_id.clone(),
+            conversation_id: session.conversation_id.clone(),
+            task_id: session.task_id.clone(),
+            cli: session.cli.clone(),
+            model: (!session.model.is_empty()).then_some(session.model.clone()),
+            profile: session.profile.clone(),
+            workspace: PathBuf::from(&session.workspace),
+            prompt: session.prompt_preview.clone(),
+        };
+        let workspace = request.workspace.canonicalize().map_err(|error| {
+            CliError::new(
+                "invalid_workspace",
+                format!("workspace is unavailable: {error}"),
+            )
+        })?;
+        if !workspace.is_dir() {
+            return Err(CliError::new(
+                "invalid_workspace",
+                "CLI workspace is not a directory",
+            ));
+        }
+        self.update_session(id, |session| {
+            session.status = "starting".into();
+            session.waiting_reason = "none".into();
+            session.error.clear();
+            session.finished_at = 0;
+            session.pane_id = None;
+            session.terminal_id = None;
+        });
+        self.mark_runtime_reset(id);
+        let worker = self.clone();
+        let worker_id = id.to_string();
+        let resume_args = resume_args(&session.cli, &session_ref);
+        std::thread::Builder::new()
+            .name(format!("marble-cli-resume-{}", short_id(id)))
+            .spawn(move || worker.start_session(worker_id, request, Some(resume_args)))
+            .map_err(|error| {
+                CliError::new(
+                    "cli_start_failed",
+                    format!("could not start the CLI worker thread: {error}"),
+                )
+            })?;
+        self.get(id)
+            .ok_or_else(|| CliError::new("cli_not_found", "CLI session was not found"))
+    }
+
+    fn session_runtime(&self, id: &str) -> Result<(CliSession, CliRuntime), CliError> {
+        let inner = self.lock_inner();
+        let session = inner
+            .sessions
+            .get(id)
+            .cloned()
+            .ok_or_else(|| CliError::new("cli_not_found", "CLI session was not found"))?;
+        let runtime = inner.runtime.get(id).cloned().unwrap_or_default();
+        Ok((session, runtime))
+    }
+
+    fn start_session(
+        &self,
+        id: String,
+        request: CliCreateRequest,
+        resume_arguments: Option<Vec<String>>,
+    ) {
+        if let Err(error) = self.start_session_inner(&id, &request, resume_arguments) {
+            if self.session_is_final(&id) {
+                self.cleanup_failed_start(&id);
+                return;
+            }
+            let message = error.message().to_string();
+            self.cleanup_failed_start(&id);
+            let _ = self.finish_session(&id, "failed", &message);
+        }
+    }
+
+    fn session_is_final(&self, id: &str) -> bool {
+        self.lock_inner()
+            .sessions
+            .get(id)
+            .is_some_and(CliSession::final_status)
+    }
+
+    fn herdr_control_target(&self, id: &str, pane_id: &str) -> String {
+        self.lock_inner()
+            .runtime
+            .get(id)
+            .map(|runtime| {
+                if runtime.herdr_terminal_id.is_empty() {
+                    pane_id.to_string()
+                } else {
+                    runtime.herdr_terminal_id.clone()
+                }
+            })
+            .unwrap_or_else(|| pane_id.to_string())
+    }
+
+    fn stop_requested_error(&self, id: &str) -> Result<(), CliError> {
+        if self.session_is_final(id) {
+            return Err(CliError::new(
+                "cli_stop_requested",
+                "CLI session was stopped",
+            ));
+        }
+        Ok(())
+    }
+
+    fn start_session_inner(
+        &self,
+        id: &str,
+        request: &CliCreateRequest,
+        resume_arguments: Option<Vec<String>>,
+    ) -> Result<(), CliError> {
+        let create = self.workspace_create(request)?;
+        let result = create.get("result").cloned().unwrap_or(create);
+        let workspace_id = string_path(&result, &["workspace", "workspace_id"])
+            .or_else(|| string_path(&result, &["workspace", "id"]))
+            .or_else(|| string_path(&result, &["workspace_id"]))
+            .ok_or_else(|| {
+                CliError::new(
+                    "herdr_invalid_response",
+                    "Herdr did not return a workspace id",
+                )
+            })?;
+        let pane_id = string_path(&result, &["root_pane", "pane_id"])
+            .or_else(|| string_path(&result, &["rootPane", "pane_id"]))
+            .ok_or_else(|| {
+                CliError::new("herdr_invalid_response", "Herdr did not return a pane id")
+            })?;
+        let tab_id = string_path(&result, &["tab", "tab_id"])
+            .or_else(|| string_path(&result, &["tab", "id"]))
+            .or_else(|| string_path(&result, &["tab_id"]))
+            .ok_or_else(|| {
+                CliError::new("herdr_invalid_response", "Herdr did not return a tab id")
+            })?;
+        let pane_terminal_id = string_path(&result, &["root_pane", "terminal_id"])
+            .or_else(|| string_path(&result, &["rootPane", "terminalId"]))
+            .unwrap_or_default();
+        self.update_runtime(id, |runtime| {
+            runtime.herdr_workspace_id = workspace_id.clone();
+            runtime.herdr_tab_id = tab_id.clone();
+            runtime.herdr_pane_id = pane_id.clone();
+            runtime.herdr_terminal_id = pane_terminal_id.clone();
+        });
+        self.update_session(id, |session| {
+            session.pane_id = Some(pane_id.clone());
+        });
+        self.stop_requested_error(id)?;
+
+        let resume_mode = resume_arguments.is_some();
+        if is_agent_cli(&request.cli) {
+            let runtime = self
+                .lock_inner()
+                .runtime
+                .get(id)
+                .cloned()
+                .unwrap_or_default();
+            let mut argv = vec![
+                "agent".to_string(),
+                "start".to_string(),
+                runtime.agent_name.clone(),
+                "--kind".to_string(),
+                request.cli.clone(),
+                "--pane".to_string(),
+                pane_id.clone(),
+                "--timeout".to_string(),
+                "30000".to_string(),
+            ];
+            let agent_args =
+                resume_arguments.unwrap_or_else(|| agent_start_args(request.model.as_deref()));
+            let mut agent_target = runtime.agent_name.clone();
+            let started = if let Some(profile) = request
+                .profile
+                .as_deref()
+                .filter(|profile| !profile.is_empty())
+            {
+                let command = sw_run_command(&request.cli, profile, &agent_args)?;
+                self.remember_submitted_input(id, &command);
+                self.herdr_json(
+                    &["pane".into(), "run".into(), pane_id.clone(), command],
+                    HERDR_QUICK_TIMEOUT,
+                )?;
+                agent_target = pane_id.clone();
+                self.update_runtime_ephemeral(id, |runtime| {
+                    runtime.agent_name = pane_id.clone();
+                });
+                self.wait_for_detected_agent(id, &agent_target)?
+            } else {
+                if !agent_args.is_empty() {
+                    argv.push("--".to_string());
+                    argv.extend(agent_args);
+                }
+                self.herdr_json(&argv, HERDR_COMMAND_TIMEOUT)?
+            };
+            self.stop_requested_error(id)?;
+            if let Some(session_ref) = find_agent_session_id(&started) {
+                self.update_runtime(id, |runtime| {
+                    runtime.resume_session_id = Some(session_ref);
+                });
+            }
+            if let Some(herdr_terminal_id) = find_herdr_terminal_id(&started) {
+                self.update_runtime_ephemeral(id, |runtime| {
+                    runtime.herdr_terminal_id = herdr_terminal_id;
+                });
+            }
+            if !resume_mode {
+                self.herdr_json(
+                    &[
+                        "agent".into(),
+                        "prompt".into(),
+                        agent_target.clone(),
+                        request.prompt.clone(),
+                    ],
+                    HERDR_QUICK_TIMEOUT,
+                )?;
+                self.stop_requested_error(id)?;
+            }
+            self.update_session(id, |session| {
+                session.status = if resume_mode {
+                    "waitingForInput"
+                } else {
+                    "running"
+                }
+                .into();
+                session.waiting_reason = if resume_mode { "input" } else { "none" }.into();
+            });
+        } else {
+            let command = match request.cli.as_str() {
+                "gh" => format!("gh {}", request.prompt),
+                "git" => format!("git {}", request.prompt),
+                _ => request.prompt.clone(),
+            };
+            if command != request.prompt {
+                self.remember_submitted_input(id, &command);
+            }
+            self.herdr_json(
+                &["pane".into(), "run".into(), pane_id.clone(), command],
+                HERDR_QUICK_TIMEOUT,
+            )?;
+            self.update_runtime_ephemeral(id, |runtime| {
+                runtime.shell_started_at = crate::worker::now_millis();
+                runtime.shell_observed_running = false;
+            });
+            self.update_session(id, |session| {
+                session.status = "running".into();
+                session.waiting_reason = "none".into();
+            });
+        }
+        self.stop_requested_error(id)?;
+        let control_target = self.herdr_control_target(id, &pane_id);
+        let terminal = self
+            .terminals
+            .spawn_herdr_control(
+                HerdrTerminalSpawn::new(
+                    control_target,
+                    request.workspace.clone(),
+                    Some(request.marble_id.clone()),
+                    "cli",
+                )
+                .titled(format!("{} CLI", cli_label(&request.cli)))
+                .cli_session(id)
+                .size(120, 32),
+            )
+            .map_err(|error| CliError::new("cli_terminal_start_failed", error.message()))?;
+        self.update_session(id, |session| {
+            session.terminal_id = Some(terminal.id.clone());
+        });
+        self.stop_requested_error(id)?;
+        self.start_monitor(id)
+    }
+
+    pub fn recover_active_sessions(&self) {
+        let pending: Vec<String> = {
+            let mut inner = self.lock_inner();
+            if inner.recovery_started {
+                return;
+            }
+            inner.recovery_started = true;
+            inner
+                .sessions
+                .values()
+                .filter(|session| session.active())
+                .map(|session| session.id.clone())
+                .collect()
+        };
+        for id in pending {
+            let worker = self.clone();
+            let worker_id = id.clone();
+            if std::thread::Builder::new()
+                .name(format!("marble-cli-recover-{}", short_id(&id)))
+                .spawn(move || worker.recover_session(worker_id))
+                .is_err()
+            {
+                let _ = self.finish_session(&id, "failed", "could not recover the CLI session");
+            }
+        }
+    }
+
+    fn wait_for_detected_agent(&self, id: &str, target: &str) -> Result<Value, CliError> {
+        let deadline = Instant::now() + HERDR_COMMAND_TIMEOUT;
+        let args = ["agent".to_string(), "get".to_string(), target.to_string()];
+        loop {
+            self.stop_requested_error(id)?;
+            match self.herdr_json(&args, HERDR_QUICK_TIMEOUT) {
+                Ok(value) => {
+                    let status = find_agent_status(&value).unwrap_or_else(|| "unknown".into());
+                    if matches!(status.as_str(), "idle" | "working" | "blocked" | "done") {
+                        return Ok(value);
+                    }
+                }
+                Err(error)
+                    if matches!(
+                        error.code(),
+                        "agent_not_found" | "herdr_command_failed" | "herdr_timeout"
+                    ) => {}
+                Err(error) => return Err(error),
+            }
+            if Instant::now() >= deadline {
+                return Err(CliError::new(
+                    "herdr_timeout",
+                    "Herdr did not detect the isolated CLI agent before the startup timeout",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
+    fn start_monitor(&self, id: &str) -> Result<(), CliError> {
+        let monitor = self.clone();
+        let monitor_id = id.to_string();
+        std::thread::Builder::new()
+            .name(format!("marble-cli-monitor-{}", short_id(id)))
+            .spawn(move || monitor.monitor_session(monitor_id))
+            .map_err(|error| {
+                CliError::new(
+                    "cli_start_failed",
+                    format!("could not start the CLI monitor thread: {error}"),
+                )
+            })?;
+        Ok(())
+    }
+
+    fn recover_session(&self, id: String) {
+        let (session, runtime) = match self.session_runtime(&id) {
+            Ok(pair) => pair,
+            Err(_) => return,
+        };
+        if !session.active() {
+            return;
+        }
+        if runtime.herdr_pane_id.is_empty() || runtime.herdr_workspace_id.is_empty() {
+            let _ = self.finish_session(
+                &id,
+                "failed",
+                "the host restarted before the CLI finished starting",
+            );
+            return;
+        }
+        if is_agent_cli(&session.cli) {
+            if runtime.agent_name.is_empty() {
+                let _ = self.finish_session(
+                    &id,
+                    "failed",
+                    "the host restarted before the CLI agent was ready",
+                );
+                return;
+            }
+            let args = [
+                "agent".to_string(),
+                "get".to_string(),
+                runtime.agent_name.clone(),
+            ];
+            let value = match self.herdr_json(&args, HERDR_QUICK_TIMEOUT) {
+                Ok(value) => Some(value),
+                Err(error) if error.code == "server_not_running" => {
+                    if start_herdr_server().is_ok() {
+                        self.herdr_json(&args, HERDR_QUICK_TIMEOUT).ok()
+                    } else {
+                        None
+                    }
+                }
+                Err(error) if error.code == "agent_not_found" => {
+                    let _ = self.finish_session(&id, "finished", "");
+                    return;
+                }
+                Err(error) => {
+                    let _ = self.finish_session(&id, "failed", error.message());
+                    return;
+                }
+            };
+            let Some(value) = value else {
+                let _ = self.finish_session(&id, "failed", "Herdr is unavailable");
+                return;
+            };
+            if let Some(session_ref) = find_agent_session_id(&value) {
+                self.update_runtime(&id, |runtime| {
+                    runtime.resume_session_id = Some(session_ref);
+                });
+            }
+            if let Some(herdr_terminal_id) = find_herdr_terminal_id(&value) {
+                self.update_runtime_ephemeral(&id, |runtime| {
+                    runtime.herdr_terminal_id = herdr_terminal_id;
+                });
+            }
+            if self.pane_has_shell_foreground(&runtime.herdr_pane_id) {
+                self.finish_process_exit(&id, "finished", "CLI session finished");
+                return;
+            }
+            let mut status = find_agent_status(&value).unwrap_or_else(|| "unknown".into());
+            if status == "unknown" && find_completion_seq(&value).is_some() {
+                status = "done".into();
+            }
+            self.apply_agent_status(&id, &status, &runtime.agent_name);
+        }
+        if !is_agent_cli(&session.cli)
+            && self
+                .lock_inner()
+                .runtime
+                .get(&id)
+                .is_none_or(|runtime| runtime.herdr_terminal_id.is_empty())
+            && let Ok(value) = self.herdr_json(
+                &["pane".into(), "get".into(), runtime.herdr_pane_id.clone()],
+                HERDR_QUICK_TIMEOUT,
+            )
+            && let Some(herdr_terminal_id) = find_herdr_terminal_id(&value)
+        {
+            self.update_runtime_ephemeral(&id, |runtime| {
+                runtime.herdr_terminal_id = herdr_terminal_id;
+            });
+        }
+        if self.session_is_final(&id) {
+            return;
+        }
+        let target = self.herdr_control_target(&id, &runtime.herdr_pane_id);
+        let spawn = HerdrTerminalSpawn::new(
+            target,
+            PathBuf::from(&session.workspace),
+            Some(session.marble_id.clone()),
+            "cli",
+        )
+        .titled(format!("{} CLI", cli_label(&session.cli)))
+        .cli_session(&id)
+        .size(120, 32);
+        match self.terminals.spawn_herdr_control(spawn) {
+            Ok(terminal) => {
+                if self.session_is_final(&id) {
+                    let _ = self.terminals.stop(&terminal.id);
+                    return;
+                }
+                self.update_session(&id, |session| {
+                    session.terminal_id = Some(terminal.id.clone());
+                });
+                if self.session_is_final(&id) {
+                    let _ = self.terminals.stop(&terminal.id);
+                    return;
+                }
+                if self.start_monitor(&id).is_err() {
+                    let _ = self.finish_session(
+                        &id,
+                        "failed",
+                        "could not start the CLI monitor thread",
+                    );
+                }
+            }
+            Err(error) => {
+                let _ = self.finish_session(&id, "failed", error.message());
+            }
+        }
+    }
+
+    fn apply_agent_status(&self, id: &str, status: &str, agent_name: &str) {
+        if status == "unknown" {
+            return;
+        }
+        let (next_status, waiting) = match status {
+            "working" => ("running", "none"),
+            "blocked" => ("waitingForInput", "approval"),
+            "idle" | "done" => ("waitingForInput", "input"),
+            _ => ("running", "none"),
+        };
+        if matches!(status, "working" | "blocked") {
+            self.update_runtime_ephemeral(id, |runtime| {
+                runtime.result_collected = false;
+            });
+        }
+        self.update_session(id, |session| {
+            session.status = next_status.into();
+            session.waiting_reason = waiting.into();
+        });
+        if matches!(status, "idle" | "done") {
+            self.collect_agent_result(id, agent_name);
+        }
+    }
+
+    fn workspace_create(&self, request: &CliCreateRequest) -> Result<Value, CliError> {
+        let label = format!("Marble {} CLI", cli_label(&request.cli));
+        let args = vec![
+            "workspace".to_string(),
+            "create".to_string(),
+            "--cwd".to_string(),
+            request.workspace.display().to_string(),
+            "--label".to_string(),
+            label,
+            "--no-focus".to_string(),
+        ];
+        match self.herdr_json(&args, HERDR_QUICK_TIMEOUT) {
+            Ok(value) => Ok(value),
+            Err(error)
+                if error.code == "server_not_running" || error.code == "herdr_unavailable" =>
+            {
+                if error.code == "herdr_unavailable" {
+                    return Err(error);
+                }
+                start_herdr_server()?;
+                self.herdr_json(&args, HERDR_QUICK_TIMEOUT)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn stop_cli_processes(&self, session: &CliSession, runtime: &CliRuntime) {
+        if runtime.herdr_pane_id.is_empty() {
+            return;
+        }
+        if is_agent_cli(&session.cli) && !runtime.agent_name.is_empty() {
+            let _ = self.herdr_json(
+                &[
+                    "agent".into(),
+                    "send-keys".into(),
+                    runtime.agent_name.clone(),
+                    "ctrl+c".into(),
+                ],
+                HERDR_QUICK_TIMEOUT,
+            );
+            if self.wait_for_pane_shell(&runtime.herdr_pane_id, Duration::from_millis(1_200)) {
+                return;
+            }
+        }
+        if !self.signal_pane_foreground(&runtime.herdr_pane_id, ForegroundSignal::Terminate) {
+            return;
+        }
+        if self.wait_for_pane_shell(&runtime.herdr_pane_id, Duration::from_millis(900)) {
+            return;
+        }
+        // The process-group id is reread inside this helper immediately before
+        // the kill, so a recycled foreground id is never signalled blindly.
+        let _ = self.signal_pane_foreground(&runtime.herdr_pane_id, ForegroundSignal::Kill);
+    }
+
+    fn wait_for_pane_shell(&self, pane_id: &str, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.herdr_json(
+                &["pane".into(), "process-info".into(), pane_id.to_string()],
+                HERDR_QUICK_TIMEOUT,
+            ) {
+                Ok(value) if pane_shell_is_idle(&value) == Some(true) => return true,
+                Err(error) if error.code == "pane_not_found" => return true,
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn signal_pane_foreground(&self, pane_id: &str, signal: ForegroundSignal) -> bool {
+        let Ok(value) = self.herdr_json(
+            &["pane".into(), "process-info".into(), pane_id.to_string()],
+            HERDR_QUICK_TIMEOUT,
+        ) else {
+            return false;
+        };
+        let Some(process_group) = foreground_stop_target(&value) else {
+            return false;
+        };
+        let Ok(process_group) = i32::try_from(process_group) else {
+            return false;
+        };
+        #[cfg(unix)]
+        {
+            let signal = match signal {
+                ForegroundSignal::Terminate => libc::SIGTERM,
+                ForegroundSignal::Kill => libc::SIGKILL,
+            };
+            // Safety: the negative pid form targets exactly the process group
+            // that Herdr reread as this pane's foreground group. It never
+            // targets the pane shell itself; shell foreground means the CLI
+            // already exited.
+            unsafe { libc::kill(-process_group, signal) == 0 }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (process_group, signal);
+            false
+        }
+    }
+
+    fn pane_has_shell_foreground(&self, pane_id: &str) -> bool {
+        if pane_id.is_empty() {
+            return false;
+        }
+        self.herdr_json(
+            &["pane".into(), "process-info".into(), pane_id.to_string()],
+            HERDR_QUICK_TIMEOUT,
+        )
+        .ok()
+        .is_some_and(|value| pane_shell_is_idle(&value) == Some(true))
+    }
+
+    fn finish_process_exit(&self, id: &str, status: &str, message: &str) {
+        let Ok((session, runtime)) = self.session_runtime(id) else {
+            return;
+        };
+        self.mark_closing(id);
+        if !runtime.herdr_workspace_id.is_empty() {
+            let _ = self.herdr_json(
+                &[
+                    "workspace".into(),
+                    "close".into(),
+                    runtime.herdr_workspace_id.clone(),
+                ],
+                HERDR_QUICK_TIMEOUT,
+            );
+        }
+        if let Some(terminal_id) = &session.terminal_id {
+            let _ = self.terminals.stop(terminal_id);
+        }
+        let _ = self.finish_session(id, status, message);
+    }
+
+    fn monitor_session(&self, id: String) {
+        loop {
+            std::thread::sleep(HERDR_MONITOR_INTERVAL);
+            let (session, runtime) = match self.session_runtime(&id) {
+                Ok(pair) => pair,
+                Err(_) => return,
+            };
+            if session.final_status() || runtime.closing {
+                return;
+            }
+            if is_agent_cli(&session.cli) {
+                if runtime.agent_name.is_empty() {
+                    continue;
+                }
+                match self.herdr_json(
+                    &["agent".into(), "get".into(), runtime.agent_name.clone()],
+                    HERDR_QUICK_TIMEOUT,
+                ) {
+                    Ok(value) => {
+                        if self.pane_has_shell_foreground(&runtime.herdr_pane_id) {
+                            self.finish_process_exit(&id, "finished", "CLI session finished");
+                            return;
+                        }
+                        if let Some(session_ref) = find_agent_session_id(&value) {
+                            self.update_runtime(&id, |runtime| {
+                                runtime.resume_session_id = Some(session_ref);
+                            });
+                        }
+                        let mut status =
+                            find_agent_status(&value).unwrap_or_else(|| "unknown".into());
+                        if status == "unknown" && find_completion_seq(&value).is_some() {
+                            status = "done".into();
+                        }
+                        self.apply_agent_status(&id, &status, &runtime.agent_name);
+                    }
+                    Err(error) if error.code == "agent_not_found" => {
+                        self.finish_process_exit(&id, "finished", "CLI session finished");
+                        return;
+                    }
+                    Err(_) => {
+                        if self.terminal_exit_seen(&session) {
+                            let _ = self.finish_session(&id, "failed", "CLI terminal disconnected");
+                            return;
+                        }
+                    }
+                }
+            } else {
+                if runtime.herdr_pane_id.is_empty() {
+                    continue;
+                }
+                match self.herdr_json(
+                    &[
+                        "pane".into(),
+                        "process-info".into(),
+                        runtime.herdr_pane_id.clone(),
+                    ],
+                    HERDR_QUICK_TIMEOUT,
+                ) {
+                    Ok(value) => match pane_shell_is_idle(&value) {
+                        Some(false) => {
+                            self.update_runtime_ephemeral(&id, |runtime| {
+                                runtime.shell_observed_running = true;
+                            });
+                            self.update_session(&id, |session| {
+                                session.status = "running".into();
+                                session.waiting_reason = "none".into();
+                            });
+                        }
+                        Some(true) => {
+                            let started = if runtime.shell_started_at == 0 {
+                                session.created_at
+                            } else {
+                                runtime.shell_started_at
+                            };
+                            let startup_elapsed =
+                                crate::worker::now_millis().saturating_sub(started) >= 1_200;
+                            if runtime.shell_observed_running || startup_elapsed {
+                                self.collect_shell_result(&id, &runtime.herdr_pane_id);
+                                self.mark_closing(&id);
+                                if !runtime.herdr_workspace_id.is_empty() {
+                                    let _ = self.herdr_json(
+                                        &[
+                                            "workspace".into(),
+                                            "close".into(),
+                                            runtime.herdr_workspace_id.clone(),
+                                        ],
+                                        HERDR_QUICK_TIMEOUT,
+                                    );
+                                }
+                                if let Some(terminal_id) = &session.terminal_id {
+                                    let _ = self.terminals.stop(terminal_id);
+                                }
+                                let _ =
+                                    self.finish_session(&id, "finished", "CLI command finished");
+                                return;
+                            }
+                        }
+                        None => {}
+                    },
+                    Err(error) if error.code == "pane_not_found" => {
+                        let _ = self.finish_session(&id, "failed", "CLI pane is no longer running");
+                        return;
+                    }
+                    Err(_) => {
+                        if self.terminal_exit_seen(&session) {
+                            let _ = self.finish_session(&id, "failed", "CLI terminal disconnected");
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn terminal_exit_seen(&self, session: &CliSession) -> bool {
+        let Some(terminal_id) = &session.terminal_id else {
+            return false;
+        };
+        self.terminals
+            .get(terminal_id)
+            .is_some_and(|terminal| !terminal.running)
+    }
+
+    fn collect_shell_result(&self, id: &str, pane_id: &str) {
+        let already_collected = self
+            .lock_inner()
+            .runtime
+            .get(id)
+            .is_some_and(|runtime| runtime.result_collected);
+        if already_collected {
+            return;
+        }
+        self.update_runtime_ephemeral(id, |runtime| {
+            runtime.result_collected = true;
+        });
+        let Ok(text) = herdr_text(
+            &[
+                "pane".into(),
+                "read".into(),
+                pane_id.to_string(),
+                "--source".into(),
+                "recent-unwrapped".into(),
+                "--lines".into(),
+                "160".into(),
+            ],
+            HERDR_QUICK_TIMEOUT,
+        ) else {
+            return;
+        };
+        let redacted = self.sanitized_semantic_output(id, &text);
+        self.remember_read_output(id, &redacted);
+        let result = parse_cli_result(&redacted);
+        if result.branch.is_some()
+            || result.pull_request_url.is_some()
+            || !result.summary.is_empty()
+        {
+            self.update_session(id, |session| {
+                session.result = Some(result.clone());
+            });
+        }
+    }
+
+    fn collect_agent_result(&self, id: &str, agent_name: &str) {
+        let already_collected = self
+            .lock_inner()
+            .runtime
+            .get(id)
+            .is_some_and(|runtime| runtime.result_collected);
+        if already_collected {
+            return;
+        }
+        self.update_runtime_ephemeral(id, |runtime| {
+            runtime.result_collected = true;
+        });
+        let Ok(text) = herdr_text(
+            &[
+                "agent".into(),
+                "read".into(),
+                agent_name.to_string(),
+                "--source".into(),
+                "recent-unwrapped".into(),
+                "--lines".into(),
+                "160".into(),
+            ],
+            HERDR_QUICK_TIMEOUT,
+        ) else {
+            return;
+        };
+        let redacted = self.sanitized_semantic_output(id, &text);
+        self.remember_read_output(id, &redacted);
+        let result = parse_cli_result(&redacted);
+        if result.branch.is_some()
+            || result.pull_request_url.is_some()
+            || !result.summary.is_empty()
+        {
+            self.update_session(id, |session| {
+                session.result = Some(result.clone());
+            });
+        }
+    }
+
+    fn update_session(&self, id: &str, update: impl FnOnce(&mut CliSession)) -> Option<CliSession> {
+        let session = {
+            let mut inner = self.lock_inner();
+            let session = inner.sessions.get_mut(id)?;
+            let before = session.clone();
+            update(session);
+            if *session == before {
+                return Some(before);
+            }
+            session.updated_at = crate::worker::now_millis();
+            session.clone()
+        };
+        self.sync_durable();
+        self.publish_session(&session);
+        Some(session)
+    }
+
+    fn update_runtime(&self, id: &str, update: impl FnOnce(&mut CliRuntime)) {
+        let changed = {
+            let mut inner = self.lock_inner();
+            if let Some(runtime) = inner.runtime.get_mut(id) {
+                let before = runtime.clone();
+                update(runtime);
+                *runtime != before
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.sync_durable();
+        }
+    }
+
+    fn sync_durable(&self) {
+        let snapshot = {
+            let inner = self.lock_inner();
+            let records: Vec<_> = inner
+                .sessions
+                .values()
+                .map(|session| CliSessionRecord {
+                    session: session.clone(),
+                    runtime: inner.runtime.get(&session.id).cloned().unwrap_or_default(),
+                })
+                .collect();
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if state.cli_sessions == records {
+                return;
+            }
+            state.cli_sessions = records;
+            state.bump();
+            state.clone()
+        };
+        if let Some(store) = &self.store
+            && let Err(error) = store.save(&snapshot)
+        {
+            tracing::warn!(%error, "could not persist CLI session registry");
+        }
+    }
+
+    fn update_runtime_ephemeral(&self, id: &str, update: impl FnOnce(&mut CliRuntime)) {
+        let mut inner = self.lock_inner();
+        if let Some(runtime) = inner.runtime.get_mut(id) {
+            update(runtime);
+        }
+    }
+
+    fn mark_closing(&self, id: &str) {
+        self.update_runtime_ephemeral(id, |runtime| {
+            runtime.closing = true;
+        });
+    }
+
+    fn mark_runtime_reset(&self, id: &str) {
+        self.update_runtime(id, |runtime| {
+            let agent_name = runtime.agent_name.clone();
+            let resume_session_id = runtime.resume_session_id.clone();
+            let submitted_echo_lines = runtime.submitted_echo_lines.clone();
+            let read_needs_baseline = runtime.read_needs_baseline;
+            let read_baseline_captured = runtime.read_baseline_captured;
+            let read_baseline = runtime.read_baseline.clone();
+            *runtime = CliRuntime {
+                agent_name,
+                resume_session_id,
+                submitted_echo_lines,
+                read_needs_baseline,
+                read_baseline_captured,
+                read_baseline,
+                ..CliRuntime::default()
+            };
+        });
+    }
+
+    fn finish_session(
+        &self,
+        id: &str,
+        status: &str,
+        message: &str,
+    ) -> Result<CliSession, CliError> {
+        let now = crate::worker::now_millis();
+        let message = clean_message(message, 180);
+        let session = self.update_session(id, |session| {
+            session.status = status.into();
+            session.waiting_reason = "none".into();
+            session.finished_at = now;
+            if status == "failed" && !message.is_empty() {
+                session.error = message.clone();
+            }
+        });
+        session.ok_or_else(|| CliError::new("cli_not_found", "CLI session was not found"))
+    }
+
+    fn cleanup_failed_start(&self, id: &str) {
+        let (session, runtime) = match self.session_runtime(id) {
+            Ok(pair) => pair,
+            Err(_) => return,
+        };
+        if !runtime.herdr_workspace_id.is_empty() {
+            let _ = self.herdr_json(
+                &[
+                    "workspace".into(),
+                    "close".into(),
+                    runtime.herdr_workspace_id.clone(),
+                ],
+                HERDR_QUICK_TIMEOUT,
+            );
+        }
+        if let Some(terminal_id) = session.terminal_id {
+            let _ = self.terminals.stop(&terminal_id);
+        }
+    }
+
+    fn publish_session(&self, session: &CliSession) {
+        let conversation = session.conversation_id.clone().unwrap_or_default();
+        let task = session.task_id.clone().unwrap_or_default();
+        self.events.publish(
+            &conversation,
+            &task,
+            "cli.session",
+            serde_json::to_value(session).unwrap_or_else(|_| json!({"id":session.id})),
+        );
+    }
+
+    fn herdr_json(&self, args: &[String], timeout: Duration) -> Result<Value, CliError> {
+        herdr_json(args, timeout)
+    }
+}
+
+fn sw_json_command(executable: &Path, args: &[String]) -> Option<Value> {
+    let program = executable.to_str()?;
+    let output = command_output(program, args, Duration::from_secs(8)).ok()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    serde_json::from_str::<Value>(stdout.trim()).ok()
+}
+
+fn sw_status_snapshot(executable: &Path) -> Option<Value> {
+    let help = sw_help(executable, &["status", "--help"])?;
+    if !help.to_ascii_lowercase().contains("--json") {
+        return None;
+    }
+    let mut args = vec!["status".to_string(), "--json".to_string()];
+    if help.to_ascii_lowercase().contains("--no-metrics") {
+        args.push("--no-metrics".to_string());
+    }
+    sw_json_command(executable, &args)
+}
+
+fn sw_list_snapshot(executable: &Path, cli: &str) -> Option<Value> {
+    if let Some(help) = sw_help(executable, &[cli, "list", "--help"])
+        && help.to_ascii_lowercase().contains("--json")
+    {
+        let mut args = vec![cli.to_string(), "list".to_string(), "--json".to_string()];
+        if help.to_ascii_lowercase().contains("--skip-api") {
+            args.push("--skip-api".to_string());
+        }
+        return sw_json_command(executable, &args);
+    }
+    let help = sw_help(executable, &["list", "--help"])?;
+    let lower = help.to_ascii_lowercase();
+    if !lower.contains("--json") {
+        return None;
+    }
+    let mut args = vec!["list".to_string()];
+    if lower.contains("--provider") {
+        args.push("--provider".to_string());
+        args.push(cli.to_string());
+    }
+    args.push("--json".to_string());
+    if lower.contains("--skip-api") {
+        args.push("--skip-api".to_string());
+    }
+    sw_json_command(executable, &args)
+}
+
+fn profile_wanted(profile: Option<&str>) -> Option<&str> {
+    profile.map(|profile| profile.rsplit('/').next().unwrap_or(profile))
+}
+
+fn account_value_matches(value: Option<&Value>, wanted: &str) -> bool {
+    value
+        .and_then(Value::as_str)
+        .is_some_and(|candidate| candidate.eq_ignore_ascii_case(wanted))
+}
+
+fn sw_account_matches(account: &Value, profile: Option<&str>, active_number: Option<u64>) -> bool {
+    if let Some(wanted) = profile_wanted(profile) {
+        if account
+            .get("number")
+            .and_then(Value::as_u64)
+            .is_some_and(|number| number.to_string() == wanted)
+        {
+            return true;
+        }
+        return [
+            "id",
+            "account_id",
+            "display_label",
+            "label",
+            "alias",
+            "email",
+        ]
+        .iter()
+        .any(|key| account_value_matches(account.get(key), wanted));
+    }
+    if account
+        .get("active")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    active_number.is_some_and(|active| {
+        account
+            .get("number")
+            .and_then(Value::as_u64)
+            .is_some_and(|number| number == active)
+    })
+}
+
+fn quota_rank(status: &str) -> u8 {
+    match status {
+        "exceeded" | "exhausted" => 3,
+        "warning" | "warn" => 2,
+        "ok" => 1,
+        _ => 0,
+    }
+}
+
+fn quota_report_from_windows(
+    cli: &str,
+    windows: &[(String, Option<f64>, String)],
+    source: &str,
+) -> CliQuotaReport {
+    if windows.is_empty() {
+        return CliQuotaReport {
+            cli: cli.into(),
+            available: true,
+            status: "unknown".into(),
+            message: format!("{source} did not contain a trusted quota measurement"),
+            free: false,
+        };
+    }
+    let mut rank = 0_u8;
+    let mut highest = 0.0_f64;
+    let mut details = Vec::new();
+    for (window, percent, status) in windows.iter().take(4) {
+        rank = rank.max(quota_rank(status));
+        if let Some(percent) = percent {
+            highest = highest.max(*percent);
+            details.push(format!("{window} {percent:.0}% used"));
+        } else {
+            details.push(format!("{window} status {status}"));
+        }
+    }
+    if highest >= 100.0 {
+        rank = rank.max(3);
+    } else if highest >= 85.0 {
+        rank = rank.max(2);
+    } else if rank == 0 && windows.iter().any(|(_, percent, _)| percent.is_some()) {
+        rank = 1;
+    }
+    let (status, prefix) = match rank {
+        3 => ("exceeded", "quota is exhausted"),
+        2 => ("warning", "quota is close to its limit"),
+        1 => ("ok", "quota is available"),
+        _ => ("unknown", "quota state is unknown"),
+    };
+    CliQuotaReport {
+        cli: cli.into(),
+        available: true,
+        status: status.into(),
+        message: format!(
+            "{prefix} in the read-only {source} snapshot: {}",
+            details.join("; ")
+        ),
+        free: false,
+    }
+}
+
+fn parse_subswap_status_account(
+    cli: &str,
+    profile: Option<&str>,
+    value: &Value,
+) -> Option<CliQuotaReport> {
+    let account = value.get("accounts")?.as_array()?.iter().find(|account| {
+        account.get("provider").and_then(Value::as_str) == Some(cli)
+            && sw_account_matches(account, profile, None)
+    })?;
+    if account.get("fetch_state").and_then(Value::as_str) != Some("ready") {
+        return Some(CliQuotaReport {
+            cli: cli.into(),
+            available: true,
+            status: "unknown".into(),
+            message: "the read-only sw status snapshot has no fresh trusted quota measurement"
+                .into(),
+            free: false,
+        });
+    }
+    let quotas = account.get("quotas")?.as_array()?;
+    let windows = quotas
+        .iter()
+        .map(|quota| {
+            let used = quota.get("used").and_then(Value::as_f64).unwrap_or(0.0);
+            let limit = quota.get("limit").and_then(Value::as_f64).unwrap_or(0.0);
+            let percent = (limit > 0.0).then_some(used * 100.0 / limit);
+            (
+                quota
+                    .get("window")
+                    .and_then(Value::as_str)
+                    .unwrap_or("quota")
+                    .to_string(),
+                percent,
+                quota
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_string(),
+            )
+        })
+        .collect::<Vec<_>>();
+    Some(quota_report_from_windows(cli, &windows, "sw status"))
+}
+
+fn ccswap_provider_section<'a>(cli: &str, value: &'a Value) -> Option<&'a Value> {
+    if value.get("accounts").is_some() {
+        return Some(value);
+    }
+    if let Some(section) = value.get(cli).filter(|section| section.is_object()) {
+        return Some(section);
+    }
+    value
+        .get("providers")?
+        .as_array()?
+        .iter()
+        .find(|section| section.get("id").and_then(Value::as_str) == Some(cli))
+}
+
+fn parse_ccswap_list_account(
+    cli: &str,
+    profile: Option<&str>,
+    value: &Value,
+) -> Option<CliQuotaReport> {
+    let section = ccswap_provider_section(cli, value)?;
+    let active_number = section.get("activeAccountNumber").and_then(Value::as_u64);
+    let account = section
+        .get("accounts")?
+        .as_array()?
+        .iter()
+        .find(|account| sw_account_matches(account, profile, active_number))?;
+    if account
+        .get("disabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return Some(CliQuotaReport {
+            cli: cli.into(),
+            available: true,
+            status: "unknown".into(),
+            message: "the requested sw account is disabled and has no usable quota measurement"
+                .into(),
+            free: false,
+        });
+    }
+    if account
+        .get("windowsSource")
+        .and_then(Value::as_str)
+        .is_some_and(|source| source != "usage")
+    {
+        return Some(CliQuotaReport {
+            cli: cli.into(),
+            available: true,
+            status: "unknown".into(),
+            message: "the read-only sw list snapshot only has stale quota data".into(),
+            free: false,
+        });
+    }
+    if account
+        .get("usageStatus")
+        .and_then(Value::as_str)
+        .is_some_and(|status| status != "ok")
+    {
+        return Some(CliQuotaReport {
+            cli: cli.into(),
+            available: true,
+            status: "unknown".into(),
+            message: "the read-only sw list snapshot has no trusted current quota measurement"
+                .into(),
+            free: false,
+        });
+    }
+    let mut windows = account
+        .get("windows")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|window| {
+                    (
+                        window
+                            .get("label")
+                            .or_else(|| window.get("id"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("quota")
+                            .to_string(),
+                        window.get("pct").and_then(Value::as_f64),
+                        "ok".to_string(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if windows.is_empty()
+        && let Some(usage) = account.get("usage").and_then(Value::as_object)
+    {
+        for (key, value) in usage {
+            if let Some(percent) = value.get("pct").and_then(Value::as_f64) {
+                windows.push((key.clone(), Some(percent), "ok".to_string()));
+            }
+        }
+    }
+    if account
+        .get("usage")
+        .and_then(|usage| usage.get("spend"))
+        .and_then(|spend| spend.get("limitReached"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        windows.push(("spend".to_string(), Some(100.0), "exceeded".to_string()));
+    }
+    Some(quota_report_from_windows(cli, &windows, "sw list"))
+}
+
+fn sw_quota_report(cli: &str, profile: Option<&str>) -> Option<CliQuotaReport> {
+    let executable = executable_path("sw")?;
+    if let Some(status) = sw_status_snapshot(&executable)
+        && let Some(report) = parse_subswap_status_account(cli, profile, &status)
+    {
+        return Some(report);
+    }
+    if let Some(list) = sw_list_snapshot(&executable, cli) {
+        return parse_ccswap_list_account(cli, profile, &list);
+    }
+    None
+}
+
+fn profile_quota_unavailable(cli: &str) -> CliQuotaReport {
+    CliQuotaReport {
+        cli: cli.into(),
+        available: true,
+        status: "unknown".into(),
+        message: format!(
+            "no verified read-only sw status or list probe exposed profile-specific {cli} quota; the active global account was not substituted"
+        ),
+        free: false,
+    }
+}
+
+pub fn probe_all_cli_quota() -> Vec<CliQuotaReport> {
+    ["devin", "codex", "claude", "gh", "git", "shell"]
+        .iter()
+        .map(|cli| probe_cli_quota(cli, None, None))
+        .collect()
+}
+
+pub fn probe_cli_quota(cli: &str, model: Option<&str>, profile: Option<&str>) -> CliQuotaReport {
+    let executable_name = if cli == "shell" { "sh" } else { cli };
+    let executable = executable_path(executable_name);
+    let available = executable.is_some();
+    if matches!(cli, "shell" | "git" | "gh") {
+        return CliQuotaReport {
+            cli: cli.into(),
+            available,
+            status: if available { "ok" } else { "unknown" }.into(),
+            message: if available {
+                "local executable use is unmetered; no provider quota applies".into()
+            } else {
+                format!("{cli} is not installed on this host")
+            },
+            free: available,
+        };
+    }
+    if !available {
+        return CliQuotaReport {
+            cli: cli.into(),
+            available: false,
+            status: "unknown".into(),
+            message: format!("{cli} is not installed on this host"),
+            free: false,
+        };
+    }
+    match cli {
+        "devin" => {
+            if model == Some("swe-2-1-max") {
+                CliQuotaReport {
+                    cli: cli.into(),
+                    available: true,
+                    status: "ok".into(),
+                    message: "swe-2-1-max is free on this host".into(),
+                    free: true,
+                }
+            } else {
+                CliQuotaReport {
+                    cli: cli.into(),
+                    available: true,
+                    status: "unknown".into(),
+                    message: if model.is_none() {
+                        "no model was specified; only swe-2-1-max is known to be free on this host"
+                            .into()
+                    } else {
+                        "only swe-2-1-max is known to be free on this host; Devin CLI exposes no non-secret pre-dispatch quota snapshot for other models".into()
+                    },
+                    free: false,
+                }
+            }
+        }
+        "codex" => {
+            if profile.is_some() {
+                sw_quota_report(cli, profile).unwrap_or_else(|| profile_quota_unavailable(cli))
+            } else if let Some(report) =
+                sw_quota_report(cli, None).filter(|report| report.status != "unknown")
+            {
+                report
+            } else {
+                probe_codex_quota(executable.as_deref())
+            }
+        }
+        "claude" => {
+            if profile.is_some() {
+                sw_quota_report(cli, profile).unwrap_or_else(|| profile_quota_unavailable(cli))
+            } else {
+                sw_quota_report(cli, None)
+                    .unwrap_or_else(|| probe_claude_quota(executable.as_deref()))
+            }
+        }
+        _ => CliQuotaReport {
+            cli: cli.into(),
+            available,
+            status: "unknown".into(),
+            message: "this CLI exposes no usage or limit information".into(),
+            free: false,
+        },
+    }
+}
+
+fn probe_claude_quota(executable: Option<&Path>) -> CliQuotaReport {
+    let signed_in = executable
+        .and_then(|path| path.to_str())
+        .and_then(|program| {
+            command_output(
+                program,
+                &["auth".to_string(), "status".to_string()],
+                Duration::from_secs(2),
+            )
+            .ok()
+            .map(|output| output.status.success())
+        })
+        .unwrap_or(false);
+    CliQuotaReport {
+        cli: "claude".into(),
+        available: true,
+        status: "unknown".into(),
+        message: if signed_in {
+            "Claude Code is signed in, but plan usage is exposed only inside interactive sessions; no non-secret pre-dispatch quota snapshot is available".into()
+        } else {
+            "Claude Code is installed but not signed in, and no non-secret pre-dispatch quota snapshot is available".into()
+        },
+        free: false,
+    }
+}
+
+fn probe_codex_quota(executable: Option<&Path>) -> CliQuotaReport {
+    let Some(executable) = executable else {
+        return CliQuotaReport {
+            cli: "codex".into(),
+            available: false,
+            status: "unknown".into(),
+            message: "codex is not installed on this host".into(),
+            free: false,
+        };
+    };
+    match codex_rate_limits_probe(executable) {
+        Ok(result) => codex_quota_report(&result),
+        Err(message) => CliQuotaReport {
+            cli: "codex".into(),
+            available: true,
+            status: "unknown".into(),
+            message: format!(
+                "Codex quota could not be probed without reading auth or config files: {message}"
+            ),
+            free: false,
+        },
+    }
+}
+
+fn codex_rate_limits_probe(executable: &Path) -> Result<Value, &'static str> {
+    let mut child = Command::new(executable)
+        .arg("app-server")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "the Codex app-server could not be started")?;
+    let Some(mut stdin) = child.stdin.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("the Codex app-server input stream was unavailable");
+    };
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("the Codex app-server output stream was unavailable");
+    };
+    let initialize = json!({
+        "method":"initialize",
+        "id":1,
+        "params":{
+            "clientInfo":{
+                "name":"glass_marble",
+                "title":"Glass Marble",
+                "version":env!("CARGO_PKG_VERSION"),
+            }
+        }
+    });
+    if stdin
+        .write_all(initialize.to_string().as_bytes())
+        .and_then(|_| stdin.write_all(b"\n"))
+        .and_then(|_| stdin.flush())
+        .is_err()
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("the Codex app-server did not accept initialization");
+    }
+    let (sender, receiver) = mpsc::channel::<Result<Value, ()>>();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = Vec::new();
+        loop {
+            match read_bounded_line(&mut reader, &mut line) {
+                Ok(true) if !line.is_empty() => {
+                    let parsed = serde_json::from_slice::<Value>(&line).map_err(|_| ());
+                    if sender.send(parsed).is_err() {
+                        return;
+                    }
+                }
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(()) => {
+                    let _ = sender.send(Err(()));
+                    return;
+                }
+            }
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let outcome = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break Err("the app-server probe timed out before returning rate limits");
+        }
+        let message = match receiver.recv_timeout(remaining) {
+            Ok(Ok(message)) => message,
+            Ok(Err(())) => break Err("the app-server probe returned invalid data"),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                break Err("the app-server probe timed out before returning rate limits");
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                break Err("the app-server exited before returning rate limits");
+            }
+        };
+        if message.get("id").and_then(Value::as_u64) == Some(1) {
+            if message.get("error").is_some() {
+                break Err("the app-server rejected initialization");
+            }
+            let initialized = json!({"method":"initialized"});
+            let read_limits = json!({"method":"account/rateLimits/read","id":2});
+            if stdin
+                .write_all(initialized.to_string().as_bytes())
+                .and_then(|_| stdin.write_all(b"\n"))
+                .and_then(|_| stdin.write_all(read_limits.to_string().as_bytes()))
+                .and_then(|_| stdin.write_all(b"\n"))
+                .and_then(|_| stdin.flush())
+                .is_err()
+            {
+                break Err("the app-server did not accept the quota request");
+            }
+            continue;
+        }
+        if message.get("id").and_then(Value::as_u64) == Some(2) {
+            if message.get("error").is_some() {
+                break Err("the app-server rejected the quota request");
+            }
+            if let Some(result) = message.get("result").cloned() {
+                break Ok(result);
+            }
+            break Err("the app-server returned no rate-limit snapshot");
+        }
+    };
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+    outcome
+}
+
+fn read_bounded_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> Result<bool, ()> {
+    const MAX_LINE_BYTES: usize = 1024 * 1024;
+    line.clear();
+    loop {
+        let available = reader.fill_buf().map_err(|_| ())?;
+        if available.is_empty() {
+            return Ok(!line.is_empty());
+        }
+        let newline = available.iter().position(|byte| *byte == b'\n');
+        let end = newline.unwrap_or(available.len());
+        if line.len().saturating_add(end) > MAX_LINE_BYTES {
+            return Err(());
+        }
+        line.extend_from_slice(&available[..end]);
+        let consume = end + usize::from(newline.is_some());
+        reader.consume(consume);
+        if newline.is_some() {
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            return Ok(true);
+        }
+    }
+}
+
+fn codex_quota_report(result: &Value) -> CliQuotaReport {
+    let rate_limits = result
+        .get("rateLimits")
+        .or_else(|| result.get("rate_limits"))
+        .cloned();
+    let Some(rate_limits) = rate_limits else {
+        return CliQuotaReport {
+            cli: "codex".into(),
+            available: true,
+            status: "unknown".into(),
+            message: "the Codex app-server returned no rate-limit snapshot".into(),
+            free: false,
+        };
+    };
+    let ordinary_allowed = result
+        .get("ordinaryUsageAllowed")
+        .or_else(|| result.get("ordinary_usage_allowed"))
+        .and_then(Value::as_bool);
+    let spend_reached = rate_limits
+        .get("spendControlReached")
+        .or_else(|| rate_limits.get("spend_control_reached"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let limit_reached = rate_limits
+        .get("rateLimitReachedType")
+        .or_else(|| rate_limits.get("rate_limit_reached_type"))
+        .is_some_and(|value| !value.is_null());
+    let mut parts = Vec::new();
+    let mut highest_used = 0.0_f64;
+    for (key, label) in [("primary", "primary"), ("secondary", "secondary")] {
+        let Some(window) = rate_limits.get(key) else {
+            continue;
+        };
+        let used = window
+            .get("usedPercent")
+            .or_else(|| window.get("used_percent"))
+            .and_then(Value::as_f64);
+        if let Some(used) = used {
+            highest_used = highest_used.max(used);
+            parts.push(format!("{label} {:.0}% used", used));
+        }
+    }
+    let detail = if parts.is_empty() {
+        "no window percentages were reported".to_string()
+    } else {
+        parts.join("; ")
+    };
+    let exceeded =
+        ordinary_allowed == Some(false) || spend_reached || limit_reached || highest_used >= 100.0;
+    let status = if exceeded {
+        "exceeded"
+    } else if highest_used >= 85.0 {
+        "warning"
+    } else if ordinary_allowed == Some(false) {
+        "exceeded"
+    } else {
+        "ok"
+    };
+    let prefix = match status {
+        "exceeded" => "Codex quota is exhausted",
+        "warning" => "Codex quota is close to its limit",
+        _ => "Codex quota is available",
+    };
+    CliQuotaReport {
+        cli: "codex".into(),
+        available: true,
+        status: status.into(),
+        message: format!("{prefix}: {detail}"),
+        free: false,
+    }
+}
+
+fn executable_path(name: &str) -> Option<PathBuf> {
+    if name == "devin"
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        let local = PathBuf::from(home).join(".local/bin/devin");
+        if is_executable_file(&local) {
+            return Some(local);
+        }
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|directory| directory.join(name))
+        .find(|path| is_executable_file(path))
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn validate_create(mut request: CliCreateRequest) -> Result<CliCreateRequest, CliError> {
+    request.cli = request.cli.trim().to_ascii_lowercase();
+    if !matches!(
+        request.cli.as_str(),
+        "devin" | "codex" | "claude" | "gh" | "git" | "shell"
+    ) {
+        return Err(CliError::new(
+            "invalid_cli",
+            "cli must be devin, codex, claude, gh, git, or shell",
+        ));
+    }
+    request.prompt = request.prompt.trim().to_string();
+    if request.prompt.is_empty() || request.prompt.len() > MAX_CLI_PROMPT_BYTES {
+        return Err(CliError::new(
+            "invalid_cli_prompt",
+            "prompt must be non-empty and at most 65536 bytes",
+        ));
+    }
+    request.workspace = request.workspace.canonicalize().map_err(|error| {
+        CliError::new(
+            "invalid_workspace",
+            format!("workspace is unavailable: {error}"),
+        )
+    })?;
+    if !request.workspace.is_dir() {
+        return Err(CliError::new(
+            "invalid_workspace",
+            "CLI workspace is not a directory",
+        ));
+    }
+    validate_identifier("marbleId", &request.marble_id, 128)?;
+    if let Some(conversation) = &request.conversation_id {
+        validate_identifier("conversationId", conversation, 128)?;
+    }
+    if let Some(task) = &request.task_id {
+        validate_identifier("taskId", task, 128)?;
+    }
+    if let Some(model) = &request.model {
+        validate_identifier("model", model, 128)?;
+        if !is_agent_cli(&request.cli) {
+            return Err(CliError::new(
+                "invalid_cli_model",
+                "model is supported only for devin, codex, and claude",
+            ));
+        }
+    }
+    if let Some(profile) = &request.profile {
+        validate_identifier("profile", profile, 128)?;
+        if !matches!(request.cli.as_str(), "codex" | "claude") {
+            return Err(CliError::new(
+                "invalid_cli_profile",
+                "profile is supported only for codex and claude",
+            ));
+        }
+    }
+    Ok(request)
+}
+
+fn validate_identifier(name: &str, value: &str, max: usize) -> Result<(), CliError> {
+    if value.is_empty()
+        || value.len() > max
+        || value
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err(CliError::new(
+            "invalid_cli_field",
+            format!("{name} must be 1..={max} non-whitespace characters"),
+        ));
+    }
+    Ok(())
+}
+
+fn is_agent_cli(cli: &str) -> bool {
+    matches!(cli, "devin" | "codex" | "claude")
+}
+
+fn cli_label(cli: &str) -> &'static str {
+    match cli {
+        "devin" => "Devin",
+        "codex" => "Codex",
+        "claude" => "Claude",
+        "gh" => "GitHub",
+        "git" => "Git",
+        _ => "Shell",
+    }
+}
+
+fn agent_start_args(model: Option<&str>) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(model) = model.filter(|model| !model.is_empty()) {
+        args.push("--model".into());
+        args.push(model.to_string());
+    }
+    args
+}
+
+fn shell_quote(value: &str) -> String {
+    if !value.is_empty()
+        && value.chars().all(|character| {
+            character.is_ascii_alphanumeric()
+                || matches!(
+                    character,
+                    '@' | '%' | '_' | '+' | '=' | ':' | ',' | '.' | '/' | '-'
+                )
+        })
+    {
+        return value.to_string();
+    }
+    let mut quoted = String::from("'");
+    for character in value.chars() {
+        if character == '\'' {
+            quoted.push_str("'\\''");
+        } else {
+            quoted.push(character);
+        }
+    }
+    quoted.push('\'');
+    quoted
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SwRunStyle {
+    ProviderFirst,
+    ProviderNested,
+    ClaudeTopLevel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SwRunSupport {
+    style: SwRunStyle,
+    require_session: bool,
+}
+
+fn sw_help(executable: &Path, args: &[&str]) -> Option<String> {
+    let program = executable.to_str()?;
+    let args = args
+        .iter()
+        .map(|arg| (*arg).to_string())
+        .collect::<Vec<_>>();
+    let output = command_output(program, &args, Duration::from_secs(2)).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let mut text = String::from_utf8_lossy(&output.stdout).to_string();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    Some(text)
+}
+
+fn sw_run_support(cli: &str) -> Option<SwRunSupport> {
+    let executable = executable_path("sw")?;
+    let top_help = sw_help(&executable, &["run", "--help"]).unwrap_or_default();
+    let top_lower = top_help.to_ascii_lowercase();
+    if top_lower.contains("provider") && top_lower.contains(cli) {
+        return Some(SwRunSupport {
+            style: SwRunStyle::ProviderFirst,
+            require_session: top_lower.contains("--require-session"),
+        });
+    }
+    if cli == "claude" && top_lower.contains("claude") && !top_lower.contains("provider") {
+        return Some(SwRunSupport {
+            style: SwRunStyle::ClaudeTopLevel,
+            require_session: top_lower.contains("--require-session"),
+        });
+    }
+    let nested = sw_help(&executable, &[cli, "run", "--help"])?;
+    let nested_lower = nested.to_ascii_lowercase();
+    if nested_lower.contains("run") {
+        return Some(SwRunSupport {
+            style: SwRunStyle::ProviderNested,
+            require_session: nested_lower.contains("--require-session"),
+        });
+    }
+    None
+}
+
+fn ensure_sw_profile_launcher(cli: &str) -> Result<(), CliError> {
+    if sw_run_support(cli).is_some() {
+        return Ok(());
+    }
+    Err(CliError::new(
+        "cli_profile_unavailable",
+        format!(
+            "the installed sw command does not expose a verified isolated run launcher for {cli}"
+        ),
+    ))
+}
+
+fn sw_run_command(cli: &str, profile: &str, agent_args: &[String]) -> Result<String, CliError> {
+    let support = sw_run_support(cli).ok_or_else(|| {
+        CliError::new(
+            "cli_profile_unavailable",
+            format!(
+                "the installed sw command does not expose a verified isolated run launcher for {cli}"
+            ),
+        )
+    })?;
+    let executable = executable_path("sw").ok_or_else(|| {
+        CliError::new(
+            "cli_profile_unavailable",
+            "sw is not installed on this host",
+        )
+    })?;
+    let mut words = vec![shell_quote(&executable.display().to_string())];
+    match support.style {
+        SwRunStyle::ProviderFirst => {
+            words.push("run".into());
+            words.push(shell_quote(cli));
+            words.push(shell_quote(profile));
+        }
+        SwRunStyle::ProviderNested => {
+            words.push(shell_quote(cli));
+            words.push("run".into());
+            words.push(shell_quote(profile));
+        }
+        SwRunStyle::ClaudeTopLevel => {
+            words.push("run".into());
+            words.push(shell_quote(profile));
+        }
+    }
+    if support.require_session {
+        words.push("--require-session".into());
+    }
+    words.push("--".into());
+    words.extend(agent_args.iter().map(|arg| shell_quote(arg)));
+    Ok(words.join(" "))
+}
+
+fn resume_args(cli: &str, session_ref: &str) -> Vec<String> {
+    match cli {
+        "codex" => vec!["resume".into(), session_ref.into()],
+        "devin" | "claude" => vec!["--resume".into(), session_ref.into()],
+        _ => Vec::new(),
+    }
+}
+
+fn prune_cli_sessions(inner: &mut CliManagerInner) {
+    let excess = inner
+        .sessions
+        .len()
+        .saturating_sub(CLI_SESSION_RETAINED_LIMIT);
+    if excess == 0 {
+        return;
+    }
+    let mut finished: Vec<(u64, String)> = inner
+        .sessions
+        .values()
+        .filter(|session| session.final_status())
+        .map(|session| (session.created_at, session.id.clone()))
+        .collect();
+    finished.sort();
+    for (_, id) in finished.into_iter().take(excess) {
+        inner.sessions.remove(&id);
+        inner.runtime.remove(&id);
+    }
+}
+
+fn short_id(id: &str) -> String {
+    id.chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .take(12)
+        .collect()
+}
+
+fn bounded_lines(text: &str, limit: usize) -> (String, bool) {
+    let lines = text.lines().collect::<Vec<_>>();
+    let mut truncated = lines.len() > limit;
+    let start = lines.len().saturating_sub(limit);
+    let mut output = lines[start..].join("\n");
+    if text.ends_with('\n') && !output.is_empty() {
+        output.push('\n');
+    }
+    let characters = output.chars().count();
+    if characters > MAX_CLI_READ_CHARS {
+        output = output
+            .chars()
+            .skip(characters - MAX_CLI_READ_CHARS)
+            .collect();
+        truncated = true;
+    }
+    (output, truncated)
+}
+
+fn input_echo_lines(text: &str) -> Vec<String> {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn strip_submitted_echo_lines(raw: &str, echo_lines: &[String]) -> String {
+    if echo_lines.is_empty() {
+        return raw.to_string();
+    }
+    let mut remaining = BTreeMap::<&str, usize>::new();
+    for line in echo_lines {
+        *remaining.entry(line.as_str()).or_insert(0) += 1;
+    }
+    let mut output = String::with_capacity(raw.len());
+    for part in raw.split_inclusive('\n') {
+        let without_newline = part.strip_suffix('\n').unwrap_or(part);
+        let line = without_newline
+            .strip_suffix('\r')
+            .unwrap_or(without_newline);
+        if let Some(count) = remaining.get_mut(line)
+            && *count > 0
+        {
+            *count -= 1;
+            continue;
+        }
+        output.push_str(part);
+    }
+    output
+}
+
+fn strip_baseline_overlap(raw: &str, baseline: &str) -> String {
+    if baseline.is_empty() {
+        return raw.to_string();
+    }
+    let baseline_lines: Vec<&str> = baseline.lines().collect();
+    let snapshot_lines: Vec<&str> = raw.lines().collect();
+    if snapshot_lines.is_empty() {
+        return String::new();
+    }
+    let max_overlap = baseline_lines.len().min(snapshot_lines.len());
+    for overlap in (1..=max_overlap).rev() {
+        if baseline_lines[baseline_lines.len() - overlap..] == snapshot_lines[..overlap] {
+            let mut output = snapshot_lines[overlap..].join("\n");
+            if !output.is_empty() && raw.ends_with('\n') {
+                output.push('\n');
+            }
+            return output;
+        }
+    }
+    // Without a confident overlap the snapshot may still contain pre-restart
+    // echoed input. Losing a little history is safer than returning typed text.
+    String::new()
+}
+
+fn prompt_preview(prompt: &str) -> String {
+    let line = prompt
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    glass_redaction::redact_text(
+        &line
+            .chars()
+            .filter(|character| !character.is_control())
+            .take(160)
+            .collect::<String>(),
+    )
+}
+
+fn clean_message(message: &str, max_chars: usize) -> String {
+    glass_redaction::redact_text(
+        &message
+            .chars()
+            .filter(|character| !character.is_control())
+            .take(max_chars)
+            .collect::<String>(),
+    )
+}
+
+fn string_path(value: &Value, path: &[&str]) -> Option<String> {
+    let mut current = value;
+    for key in path {
+        current = current.get(*key)?;
+    }
+    current.as_str().map(str::to_owned)
+}
+
+fn find_agent_session_id(value: &Value) -> Option<String> {
+    for container in [
+        value.get("result").and_then(|value| value.get("agent")),
+        value.get("result"),
+        value.get("agent"),
+        Some(value),
+    ] {
+        let Some(container) = container else {
+            continue;
+        };
+        for key in ["agent_session", "agentSession"] {
+            if let Some(session) = container.get(key) {
+                if let Some(id) = session.get("value").and_then(Value::as_str)
+                    && !id.is_empty()
+                {
+                    return Some(id.to_string());
+                }
+                if let Some(id) = session.as_str()
+                    && !id.is_empty()
+                {
+                    return Some(id.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn json_u64(value: Option<&Value>) -> Option<u64> {
+    value.and_then(Value::as_u64)
+}
+
+fn foreground_stop_target(value: &Value) -> Option<u64> {
+    let info = value
+        .get("result")
+        .and_then(|result| result.get("process_info"))
+        .or_else(|| value.get("process_info"))
+        .or_else(|| {
+            value
+                .get("result")
+                .and_then(|result| result.get("processInfo"))
+        })
+        .or_else(|| value.get("processInfo"))?;
+    let shell_pid = json_u64(info.get("shell_pid").or_else(|| info.get("shellPid")))?;
+    let foreground_group = json_u64(
+        info.get("foreground_process_group_id")
+            .or_else(|| info.get("foregroundProcessGroupId")),
+    )?;
+    if foreground_group == 0 || foreground_group == shell_pid {
+        return None;
+    }
+    let processes = info
+        .get("foreground_processes")
+        .or_else(|| info.get("foregroundProcesses"))
+        .and_then(Value::as_array)?;
+    (!processes.is_empty()).then_some(foreground_group)
+}
+
+fn pane_shell_is_idle(value: &Value) -> Option<bool> {
+    let info = value
+        .get("result")
+        .and_then(|result| result.get("process_info"))
+        .or_else(|| value.get("process_info"))
+        .or_else(|| {
+            value
+                .get("result")
+                .and_then(|result| result.get("processInfo"))
+        })
+        .or_else(|| value.get("processInfo"))?;
+    let shell_pid = json_u64(info.get("shell_pid").or_else(|| info.get("shellPid")))?;
+    let foreground_group = json_u64(
+        info.get("foreground_process_group_id")
+            .or_else(|| info.get("foregroundProcessGroupId")),
+    )?;
+    if shell_pid == 0 || foreground_group == 0 {
+        return None;
+    }
+    let processes = info
+        .get("foreground_processes")
+        .or_else(|| info.get("foregroundProcesses"))
+        .and_then(Value::as_array)?;
+    if processes.is_empty() {
+        return Some(false);
+    }
+    Some(
+        foreground_group == shell_pid
+            && processes
+                .iter()
+                .all(|process| json_u64(process.get("pid")) == Some(shell_pid)),
+    )
+}
+
+fn find_herdr_terminal_id(value: &Value) -> Option<String> {
+    for container in [
+        value.get("result").and_then(|value| value.get("agent")),
+        value.get("result").and_then(|value| value.get("pane")),
+        value.get("result"),
+        value.get("agent"),
+        value.get("pane"),
+        Some(value),
+    ] {
+        let Some(container) = container else {
+            continue;
+        };
+        for key in ["terminal_id", "terminalId"] {
+            if let Some(id) = container.get(key).and_then(Value::as_str)
+                && !id.is_empty()
+            {
+                return Some(id.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn find_completion_seq(value: &Value) -> Option<u64> {
+    for container in [
+        value.get("result").and_then(|value| value.get("agent")),
+        value.get("result"),
+        value.get("agent"),
+        Some(value),
+    ] {
+        let Some(container) = container else {
+            continue;
+        };
+        for key in ["completion_seq", "completionSeq"] {
+            if let Some(sequence) = container.get(key).and_then(Value::as_u64) {
+                return Some(sequence);
+            }
+        }
+    }
+    None
+}
+
+fn find_agent_status(value: &Value) -> Option<String> {
+    for container in [
+        value.get("result").and_then(|value| value.get("agent")),
+        value.get("result"),
+        value.get("agent"),
+        Some(value),
+    ] {
+        let Some(container) = container else {
+            continue;
+        };
+        for key in ["agent_status", "agentStatus", "status"] {
+            if let Some(status) = container.get(key).and_then(Value::as_str)
+                && !status.is_empty()
+            {
+                return Some(status.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn parse_cli_result(text: &str) -> CliResult {
+    let safe = glass_redaction::redact_text(text);
+    let mut pull_request_url = None;
+    let mut branch = None;
+    for token in safe.split_whitespace() {
+        let trimmed = token.trim_matches(|character: char| {
+            matches!(
+                character,
+                '`' | '\'' | '"' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | '.' | ';' | ':'
+            )
+        });
+        if pull_request_url.is_none()
+            && trimmed.starts_with("https://github.com/")
+            && trimmed.contains("/pull/")
+        {
+            pull_request_url = Some(trimmed.to_string());
+        }
+    }
+    for line in safe.lines().rev().take(80) {
+        let lower = line.to_ascii_lowercase();
+        for marker in ["branch:", "branch ", "created branch", "on branch"] {
+            if let Some(position) = lower.find(marker) {
+                let rest = line[position + marker.len()..].trim();
+                let candidate = rest
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .trim_matches(|character: char| {
+                        matches!(character, '`' | '\'' | '"' | ',' | '.' | ';' | ':')
+                    });
+                if !candidate.is_empty()
+                    && candidate.len() <= 160
+                    && !candidate.contains("://")
+                    && candidate.chars().all(|character| !character.is_control())
+                {
+                    branch = Some(candidate.to_string());
+                    break;
+                }
+            }
+        }
+        if branch.is_some() {
+            break;
+        }
+    }
+    let summary = safe
+        .lines()
+        .map(str::trim)
+        .rfind(|line| {
+            !line.is_empty()
+                && !line.contains("https://github.com/")
+                && line.len() > 12
+                && line.chars().all(|character| !character.is_control())
+        })
+        .map(|line| line.chars().take(240).collect::<String>())
+        .unwrap_or_default();
+    CliResult {
+        branch,
+        pull_request_url,
+        summary,
+    }
+}
+
+fn start_herdr_server() -> Result<(), CliError> {
+    let mut command = Command::new("herdr");
+    command
+        .arg("server")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command.spawn().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            CliError::new("herdr_unavailable", "herdr is not installed on this host")
+        } else {
+            CliError::new(
+                "herdr_start_failed",
+                format!("could not start the Herdr server: {error}"),
+            )
+        }
+    })?;
+    std::thread::sleep(Duration::from_millis(500));
+    Ok(())
+}
+
+fn herdr_json(args: &[String], timeout: Duration) -> Result<Value, CliError> {
+    let output = command_output("herdr", args, timeout)?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let text = if stdout.trim().is_empty() {
+        stderr.trim()
+    } else {
+        stdout.trim()
+    };
+    let line = text
+        .lines()
+        .find(|line| line.trim_start().starts_with('{'))
+        .unwrap_or(text)
+        .trim();
+    let value: Value = serde_json::from_str(line).map_err(|_| {
+        CliError::new(
+            "herdr_invalid_response",
+            if output.status.success() {
+                "Herdr returned a non-JSON response"
+            } else {
+                "Herdr command failed without a JSON error"
+            },
+        )
+    })?;
+    if let Some(error) = value.get("error") {
+        let code = error
+            .get("code")
+            .and_then(Value::as_str)
+            .unwrap_or("herdr_command_failed");
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Herdr command failed");
+        return Err(herdr_error(code, message));
+    }
+    if !output.status.success() {
+        return Err(CliError::new(
+            "herdr_command_failed",
+            format!("Herdr exited with status {}", output.status),
+        ));
+    }
+    Ok(value)
+}
+
+fn herdr_error(code: &str, message: &str) -> CliError {
+    let code = match code {
+        "server_not_running" => "server_not_running",
+        "agent_not_found" => "agent_not_found",
+        "agent_blocked" => "agent_blocked",
+        "agent_busy" => "agent_busy",
+        "agent_prompt_stalled" => "agent_prompt_stalled",
+        "pane_not_found" => "pane_not_found",
+        "timeout" => "herdr_timeout",
+        _ => "herdr_command_failed",
+    };
+    CliError::new(code, clean_message(message, 220))
+}
+
+fn herdr_text(args: &[String], timeout: Duration) -> Result<String, CliError> {
+    let output = command_output("herdr", args, timeout)?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).to_string());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for line in stderr
+        .lines()
+        .filter(|line| line.trim_start().starts_with('{'))
+    {
+        if let Ok(value) = serde_json::from_str::<Value>(line)
+            && let Some(error) = value.get("error")
+        {
+            let code = error
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("herdr_command_failed");
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("Herdr command failed");
+            return Err(herdr_error(code, message));
+        }
+    }
+    Err(CliError::new(
+        "herdr_command_failed",
+        format!("Herdr exited with status {}", output.status),
+    ))
+}
+
+fn read_pipe_capped(reader: &mut impl Read) -> Vec<u8> {
+    let mut captured = Vec::new();
+    let mut chunk = [0_u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                let remaining = MAX_HERDR_CAPTURE_BYTES.saturating_sub(captured.len());
+                if remaining > 0 {
+                    captured.extend_from_slice(&chunk[..read.min(remaining)]);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    captured
+}
+
+fn command_output(
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+) -> Result<std::process::Output, CliError> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                CliError::new("herdr_unavailable", "herdr is not installed on this host")
+            } else {
+                CliError::new(
+                    "herdr_command_failed",
+                    format!("could not start herdr: {error}"),
+                )
+            }
+        })?;
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    let stdout_thread =
+        std::thread::spawn(move || stdout.as_mut().map(read_pipe_capped).unwrap_or_default());
+    let stderr_thread =
+        std::thread::spawn(move || stderr.as_mut().map(read_pipe_capped).unwrap_or_default());
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err(CliError::new("herdr_timeout", "Herdr command timed out"));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err(CliError::new(
+                    "herdr_command_failed",
+                    format!("could not wait for herdr: {error}"),
+                ));
+            }
+        }
+    };
+    let stdout = stdout_thread.join().unwrap_or_default();
+    let stderr = stderr_thread.join().unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_preview_uses_first_safe_line() {
+        assert_eq!(prompt_preview("\n  first line  \nsecond"), "first line");
+    }
+
+    #[test]
+    fn echoed_input_lines_are_removed_once_before_redaction() {
+        let echo = input_echo_lines("first secret\nsecond secret");
+        let stripped = strip_submitted_echo_lines(
+            "first secret\nagent answer\nsecond secret\nsecond secret\n",
+            &echo,
+        );
+        assert_eq!(stripped, "agent answer\nsecond secret\n");
+    }
+
+    #[test]
+    fn parses_pull_request_result() {
+        let result =
+            parse_cli_result("worked\nbranch: feature/test\nhttps://github.com/o/r/pull/2\nDone.");
+        assert_eq!(result.branch.as_deref(), Some("feature/test"));
+        assert_eq!(
+            result.pull_request_url.as_deref(),
+            Some("https://github.com/o/r/pull/2")
+        );
+    }
+
+    #[test]
+    fn resume_arguments_match_cli() {
+        assert_eq!(resume_args("codex", "abc"), vec!["resume", "abc"]);
+        assert_eq!(resume_args("devin", "abc"), vec!["--resume", "abc"]);
+    }
+
+    #[test]
+    fn subswap_status_quota_uses_non_secret_window_data() {
+        let snapshot = serde_json::json!({
+            "accounts":[{
+                "id":"account-secret-identifier",
+                "provider":"codex",
+                "display_label":"private-account-label",
+                "active":true,
+                "fetch_state":"ready",
+                "quotas":[{"window":"five_hour","used":20,"limit":100,"status":"ok"}]
+            }]
+        });
+        let report = parse_subswap_status_account(
+            "codex",
+            Some("codex/account-secret-identifier"),
+            &snapshot,
+        )
+        .expect("matching account report");
+        assert_eq!(report.status, "ok");
+        assert!(report.message.contains("five_hour 20% used"));
+        assert!(!report.message.contains("account-secret-identifier"));
+        assert!(!report.message.contains("private-account-label"));
+    }
+
+    #[test]
+    fn ccswap_list_quota_marks_exhausted_windows() {
+        let snapshot = serde_json::json!({
+            "schemaVersion":1,
+            "activeAccountNumber":1,
+            "accounts":[{
+                "number":1,
+                "email":"private@example.invalid",
+                "active":true,
+                "usageStatus":"ok",
+                "windowsSource":"usage",
+                "windows":[{"id":"weekly","label":"weekly","pct":100.0}]
+            }]
+        });
+        let report = parse_ccswap_list_account("codex", None, &snapshot).expect("active account");
+        assert_eq!(report.status, "exceeded");
+        assert!(report.message.contains("weekly 100% used"));
+        assert!(!report.message.contains("private@example.invalid"));
+    }
+
+    #[test]
+    fn bounded_output_keeps_the_newest_lines() {
+        let (window, truncated) = bounded_lines("one\ntwo\nthree\nfour\n", 2);
+        assert_eq!(window, "three\nfour\n");
+        assert!(truncated);
+    }
+
+    #[test]
+    fn shell_quote_is_posix_safe() {
+        assert_eq!(shell_quote("plain-value"), "plain-value");
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+        assert_eq!(shell_quote(""), "''");
+    }
+}

@@ -7,6 +7,7 @@
 use base64::Engine as _;
 
 use crate::Approval;
+use crate::cli::{CliCreateRequest, CliError, CliManager};
 use crate::control::{ControlProfile, QueuedTurn};
 use crate::conversation::{ApprovalInbox, SteerRequest};
 use crate::crates::CrateMap;
@@ -573,6 +574,7 @@ pub struct MarbleServer {
     desktop_webrtc: DesktopWebRtcHub,
     desktop_control_published: Mutex<Option<Value>>,
     terminals: TerminalManager,
+    cli: CliManager,
     /// The workspace crate map, when the host was started inside one.
     crates: Option<CrateMap>,
     /// The Core binary, for requests that need no open conversation.
@@ -716,6 +718,76 @@ fn terminal_error_response(error: TerminalError) -> Response {
     )
 }
 
+fn cli_error_response(error: CliError) -> Response {
+    let status = match error.code() {
+        "cli_not_found" => 404,
+        "invalid_cli"
+        | "invalid_cli_prompt"
+        | "invalid_cli_input"
+        | "invalid_cli_field"
+        | "invalid_cli_model"
+        | "invalid_cli_profile"
+        | "invalid_workspace" => 400,
+        "cli_not_running"
+        | "cli_not_ready"
+        | "cli_resume_unsupported"
+        | "cli_resume_unavailable"
+        | "cli_profile_unavailable" => 409,
+        "cli_capacity_reached" | "cli_quota_exceeded" => 429,
+        "herdr_unavailable" => 503,
+        "herdr_timeout" => 504,
+        "herdr_command_failed" | "cli_terminal_start_failed" | "cli_terminal_input_failed" => 502,
+        _ => 500,
+    };
+    Response::json(
+        status,
+        json!({"error":error.code(),"message":error.message()}),
+    )
+}
+
+fn json_string_field(value: &Value, key: &str) -> Result<Option<String>, Response> {
+    match value.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        _ => Err(Response::json(
+            400,
+            json!({"error":"invalid_cli_request","message":format!("{key} must be a string")}),
+        )),
+    }
+}
+
+fn parse_cli_create_request(body: &str) -> Result<CliCreateRequest, Response> {
+    let value: Value = match serde_json::from_str(body) {
+        Ok(value) => value,
+        Err(_) => return Err(Response::error(400, "invalid_json")),
+    };
+    if !value.is_object() {
+        return Err(Response::json(
+            400,
+            json!({"error":"invalid_cli_request","message":"request body must be an object"}),
+        ));
+    }
+    let cli = json_string_field(&value, "cli")?.unwrap_or_default();
+    let workspace = json_string_field(&value, "workspace")?.unwrap_or_default();
+    let prompt = json_string_field(&value, "prompt")?.unwrap_or_default();
+    if cli.is_empty() || workspace.is_empty() || prompt.is_empty() {
+        return Err(Response::json(
+            400,
+            json!({"error":"invalid_cli_request","message":"cli, workspace, and prompt are required"}),
+        ));
+    }
+    Ok(CliCreateRequest {
+        marble_id: json_string_field(&value, "marbleId")?.unwrap_or_else(|| "marble".into()),
+        conversation_id: json_string_field(&value, "conversationId")?,
+        task_id: json_string_field(&value, "taskId")?,
+        cli,
+        model: json_string_field(&value, "model")?,
+        profile: json_string_field(&value, "profile")?,
+        workspace: std::path::PathBuf::from(workspace),
+        prompt,
+    })
+}
+
 fn valid_device_time_zone(zone: &str) -> bool {
     zone.len() <= 64
         && zone.split('/').all(|part| {
@@ -840,6 +912,16 @@ impl MarbleServer {
             }
             (state.revision, Arc::new(state.clone()))
         };
+        let terminals = TerminalManager::new(
+            parts.events.clone(),
+            std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
+        );
+        let cli = CliManager::new(
+            parts.events.clone(),
+            terminals.clone(),
+            Arc::clone(&parts.state),
+            parts.store.clone(),
+        );
         Self {
             client_send_lock: Mutex::new(()),
             channel_sends: Mutex::new(BTreeSet::new()),
@@ -860,10 +942,8 @@ impl MarbleServer {
             desktop: None,
             desktop_webrtc: DesktopWebRtcHub::new(),
             desktop_control_published: Mutex::new(None),
-            terminals: TerminalManager::new(
-                parts.events.clone(),
-                std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
-            ),
+            terminals,
+            cli,
             crates: None,
             core_binary: None,
             tls: None,
@@ -893,10 +973,21 @@ impl MarbleServer {
         self
     }
 
-    /// Set the workspace owner-created shell terminals start in.
-    pub fn with_terminal_workspace(mut self, workspace: std::path::PathBuf) -> Self {
-        self.terminals = TerminalManager::new(self.events.clone(), workspace);
+    /// Use the host-wide terminal registry shared by CLI sessions and websocket clients.
+    pub fn with_terminal_manager(mut self, terminals: TerminalManager) -> Self {
+        self.terminals = terminals;
         self
+    }
+
+    /// Use the host-wide durable CLI registry shared by HTTP and Marble-owned tools.
+    pub fn with_cli_manager(mut self, cli: CliManager) -> Self {
+        self.cli = cli;
+        self
+    }
+
+    /// Reattach durable CLI sessions to their Herdr panes after a host restart.
+    pub fn recover_cli_sessions(&self) {
+        self.cli.recover_active_sessions();
     }
 
     /// Attach the workspace crate map served at `/api/crates`.
@@ -1462,6 +1553,125 @@ impl MarbleServer {
                 }
                 Err(error) => Response::json(502, json!({"error":error})),
             };
+        }
+        if path == "/api/cli/quota" {
+            if head.method != "GET" {
+                return Response::error(405, "method_not_allowed");
+            }
+            return Response::json(200, json!({"cli":crate::cli::probe_all_cli_quota()}));
+        }
+        if path == "/api/cli/sessions" {
+            if head.method == "GET" {
+                let active = matches!(
+                    head.query_param("active").as_deref(),
+                    Some("1" | "true" | "yes")
+                );
+                let sessions = self
+                    .cli
+                    .list(active, head.query_param("marbleId").as_deref());
+                return Response::json(200, json!({"sessions":sessions}));
+            }
+            if head.method == "POST" {
+                let request = match parse_cli_create_request(body) {
+                    Ok(request) => request,
+                    Err(response) => return response,
+                };
+                return match self.cli.create(request) {
+                    Ok(session) => Response::json(202, json!({"ok":true,"session":session})),
+                    Err(error) => cli_error_response(error),
+                };
+            }
+            return Response::error(405, "method_not_allowed");
+        }
+        if let Some(rest) = path.strip_prefix("/api/cli/sessions/") {
+            let mut parts = rest.split('/');
+            let id = decode_path_segment(parts.next().unwrap_or_default());
+            let action = parts.next();
+            if parts.next().is_some() || id.is_empty() {
+                return Response::error(404, "not_found");
+            }
+            match (head.method.as_str(), action) {
+                ("GET", None) => {
+                    return match self.cli.get(&id) {
+                        Some(session) => Response::json(200, json!({"session":session})),
+                        None => Response::error(404, "cli_not_found"),
+                    };
+                }
+                ("GET", Some("read")) => {
+                    let cursor = match head.query_param("cursor") {
+                        Some(value) => match value.parse::<u64>() {
+                            Ok(cursor) => Some(cursor),
+                            Err(_) => {
+                                return Response::json(
+                                    400,
+                                    json!({"error":"invalid_cli_request","message":"cursor must be an unsigned integer"}),
+                                );
+                            }
+                        },
+                        None => None,
+                    };
+                    let limit = match head.query_param("limit") {
+                        Some(value) => match value.parse::<usize>() {
+                            Ok(limit) => limit,
+                            Err(_) => {
+                                return Response::json(
+                                    400,
+                                    json!({"error":"invalid_cli_request","message":"limit must be an unsigned integer"}),
+                                );
+                            }
+                        },
+                        None => 200,
+                    };
+                    return match self.cli.read(&id, cursor, limit) {
+                        Ok((session, output)) => Response::json(
+                            200,
+                            json!({"ok":true,"session":session,"output":output}),
+                        ),
+                        Err(error) => cli_error_response(error),
+                    };
+                }
+                ("POST", Some("send")) => {
+                    let value: Value = match serde_json::from_str(body) {
+                        Ok(value) => value,
+                        Err(_) => return Response::error(400, "invalid_json"),
+                    };
+                    let Some(text) = value.get("text").and_then(Value::as_str) else {
+                        return Response::json(
+                            400,
+                            json!({"error":"invalid_cli_request","message":"text is required"}),
+                        );
+                    };
+                    return match self.cli.send(&id, text) {
+                        Ok(session) => Response::json(200, json!({"ok":true,"session":session})),
+                        Err(error) => cli_error_response(error),
+                    };
+                }
+                ("POST", Some("stop")) => {
+                    let value: Value = if body.trim().is_empty() {
+                        json!({})
+                    } else {
+                        match serde_json::from_str(body) {
+                            Ok(value) => value,
+                            Err(_) => return Response::error(400, "invalid_json"),
+                        }
+                    };
+                    let reason = match json_string_field(&value, "reason") {
+                        Ok(reason) => reason,
+                        Err(response) => return response,
+                    };
+                    return match self.cli.stop(&id, reason.as_deref()) {
+                        Ok(session) => Response::json(200, json!({"ok":true,"session":session})),
+                        Err(error) => cli_error_response(error),
+                    };
+                }
+                ("POST", Some("resume")) => {
+                    return match self.cli.resume(&id) {
+                        Ok(session) => Response::json(200, json!({"ok":true,"session":session})),
+                        Err(error) => cli_error_response(error),
+                    };
+                }
+                _ => return Response::error(404, "not_found"),
+            }
         }
         if head.method == "GET" && path == "/api/terminals" {
             let mut terminals = self.terminals.list();

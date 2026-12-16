@@ -917,6 +917,29 @@ fn normalized_memory_document(snapshot: &ProductState) -> Value {
     document
 }
 
+/// Forget the memory correction mirrors linked to one canonical learning
+/// rule. Undoing the canonical rule must reverse the whole correction — a
+/// mirror left behind would keep steering the very next turn after the owner
+/// just ended the rule.
+fn forget_linked_corrections(state: &mut ProductState, rule_id: &str) -> usize {
+    let linked = state
+        .memory
+        .facts
+        .iter()
+        .filter(|fact| {
+            fact.metadata.get("canonicalRuleId").and_then(Value::as_str) == Some(rule_id)
+        })
+        .map(|fact| fact.id.clone())
+        .collect::<Vec<_>>();
+    let mut forgotten = 0usize;
+    for id in linked {
+        if state.memory.forget(&id) {
+            forgotten += 1;
+        }
+    }
+    forgotten
+}
+
 /// Clonable admission context for provider webhooks. The HTTP handler never
 /// waits for engine acceptance or executes the model; it only writes the
 /// durable row and performs the bounded in-memory worker queue handoff.
@@ -2303,6 +2326,9 @@ impl MarbleServer {
         if head.method == "GET" && path == "/api/learning/rules" {
             return self.learning_rules_response(head);
         }
+        if head.method == "POST" && path == "/api/learning/dream/run" {
+            return self.run_dream_now();
+        }
         if head.method == "POST"
             && let Some(rest) = path.strip_prefix("/api/learning/rules/")
         {
@@ -2647,10 +2673,17 @@ impl MarbleServer {
 
     /// `GET /api/learning/digest` — the batched owner review surface for
     /// proposed rules and skill drafts. Reading the digest never activates,
-    /// retires, or otherwise mutates a rule.
+    /// retires, or otherwise mutates a rule. The proposal batch is always
+    /// generated fresh from durable state; when the nightly consolidation has
+    /// written its morning narrative, that is the text the owner reads.
     fn learning_digest_response(&self) -> Response {
         let guard = self.cached_state();
-        let digest = guard.learning.review_digest(now_millis());
+        let mut digest = guard.learning.review_digest(now_millis());
+        if let Some(nightly) = &guard.learning.digest
+            && !nightly.text.is_empty()
+        {
+            digest.text = nightly.text.clone();
+        }
         Response::json(200, json!({"digest": digest}))
     }
 
@@ -2714,6 +2747,13 @@ impl MarbleServer {
             let Some(rule) = guard.learning.set_status(id, status) else {
                 return Response::error(404, "unknown_rule");
             };
+            // A correction lives in memory as the fast mirror and in the
+            // learning store as the canonical rule; ending the canonical rule
+            // ends the mirror with it, or the correction would keep applying
+            // to the very next turn after the owner just retired it.
+            if matches!(status, "retired" | "rejected") {
+                forget_linked_corrections(&mut guard, id);
+            }
             guard.bump();
             rule
         };
@@ -2721,6 +2761,25 @@ impl MarbleServer {
         let value = serde_json::to_value(&updated).unwrap_or(Value::Null);
         self.events.publish("", "", "learning.rule", value.clone());
         Response::json(200, value)
+    }
+
+    /// `POST /api/learning/dream/run` — admit one consolidation pass now. The
+    /// run goes through the same routine admission as the scheduled firing:
+    /// the pause queue, the task lifecycle, and the deterministic worker path
+    /// all apply exactly as they do at night.
+    fn run_dream_now(&self) -> Response {
+        let ensured = {
+            let mut guard = self.lock_state();
+            let changed = crate::dream::ensure_dream_routine(&mut guard);
+            if changed {
+                guard.bump();
+            }
+            changed
+        };
+        if ensured {
+            self.save_state();
+        }
+        self.run_routine(crate::dream::DREAM_ROUTINE_ID)
     }
 
     /// `POST /api/learning/rules/{id}/undo` — reverse the application of one
@@ -2732,6 +2791,7 @@ impl MarbleServer {
             let Some(rule) = guard.learning.undo(id) else {
                 return Response::error(404, "unknown_rule");
             };
+            forget_linked_corrections(&mut guard, id);
             guard.bump();
             rule
         };
@@ -8682,13 +8742,24 @@ impl MarbleServer {
         if !owner_stated_correction {
             return Response::error(400, "not_an_owner_correction");
         }
-        let undone = {
+        let (undone, canonical_retired) = {
             let mut guard = self.lock_state();
             let undone = guard.memory.forget(id);
+            // Undoing the owner's correction reverses the whole correction,
+            // so the canonical rule the dream folded it into retires with it.
+            let canonical_retired = undone
+                .then(|| {
+                    fact.metadata
+                        .get("canonicalRuleId")
+                        .and_then(Value::as_str)
+                        .and_then(|rule_id| guard.learning.set_status(rule_id, "retired"))
+                })
+                .flatten()
+                .is_some();
             if undone {
                 guard.bump();
             }
-            undone
+            (undone, canonical_retired)
         };
         if !undone {
             return Response::error(404, "unknown_memory");
@@ -8698,7 +8769,7 @@ impl MarbleServer {
             "",
             "",
             "memory.correction",
-            json!({"undone": id, "memoryId": id}),
+            json!({"undone": id, "memoryId": id, "canonicalRetired": canonical_retired}),
         );
         Response::json(
             200,
@@ -8711,6 +8782,7 @@ impl MarbleServer {
                     "kind":fact.kind,
                     "status":"undone",
                 },
+                "canonicalRetired":canonical_retired,
                 "memory":self.memory_document(),
             }),
         )
@@ -9011,10 +9083,13 @@ impl MarbleServer {
         let changed = {
             let mut guard = self.lock_state();
             let changed = guard.routines.set_offset(offset as i32);
-            if changed {
+            // The dream's cron is written in the routine document's own frame,
+            // so an offset that moved moves it too.
+            let dream_changed = crate::dream::ensure_dream_routine(&mut guard);
+            if changed || dream_changed {
                 guard.bump();
             }
-            changed
+            changed || dream_changed
         };
         if changed {
             self.save_state();
@@ -10934,10 +11009,13 @@ impl MarbleServer {
         let changed = {
             let mut guard = self.lock_state();
             let changed = guard.routines.set_quiet(quiet);
-            if changed {
+            // The dream fires inside the window, so a window that moved means
+            // its schedule moved too.
+            let dream_changed = crate::dream::ensure_dream_routine(&mut guard);
+            if changed || dream_changed {
                 guard.bump();
             }
-            changed
+            changed || dream_changed
         };
         if changed {
             self.save_state();

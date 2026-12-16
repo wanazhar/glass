@@ -528,12 +528,17 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
             .map_err(glass_marble::MarbleError::Protocol)?;
     let memory_changed = loaded.memory.recently_deleted.len() != recently_deleted;
     let retired_tips = loaded.retire_session_management_tool_tips();
+    // The nightly consolidation routine is host-managed infrastructure: it is
+    // ensured here so a document written before the dream existed gains it,
+    // and so its schedule follows the quiet window the owner configured.
+    let dream_changed = glass_marble::dream::ensure_dream_routine(&mut loaded);
     if template_changed
         || expired_chats
         || memory_changed
         || retired_tips
         || builtin_skills_changed
         || learning_guardrails_changed
+        || dream_changed
     {
         loaded.bump();
         store.save(&loaded)?;

@@ -1007,6 +1007,159 @@ fn firing_still_wanted(
     })
 }
 
+/// Run the nightly consolidation firing as deterministic host work.
+///
+/// The dream is maintenance, not a conversation: no model turn is admitted, no
+/// engine is needed, and nothing a model might say can become a rule. The task
+/// keeps the exact lifecycle of any other routine run — queued, running,
+/// settled — so presence, the task list, and the routine row all tell the
+/// truth about what the night did. The digest lands in the chat only when the
+/// night changed something worth reading over coffee.
+fn run_dream_firing(
+    request: TurnRequest,
+    sender: Option<mpsc::Sender<Result<AcceptedTurn, MarbleError>>>,
+    state: &Arc<Mutex<ProductState>>,
+    store: Option<&StateStore>,
+    events: &EventBus,
+) {
+    let queued_id = request.host_task_id();
+    let now = now_millis();
+    // The journal read is file IO, so it happens before the state lock: a slow
+    // disk must never stall every other turn behind consolidation.
+    let executions = crate::dream::read_tool_executions();
+    let mut sender = sender;
+    let (snapshot, report, conversation_id, marble_id) = {
+        let mut guard = lock(state);
+        let routine_id = crate::dream::DREAM_ROUTINE_ID;
+        if request.routine_counted {
+            // The firing was counted when admission held it, so record which
+            // task carries it instead of counting the run again.
+            guard.routines.note_admitted(routine_id, &queued_id);
+        } else if request.routine_event {
+            guard.routines.note_event_run(routine_id, &queued_id, now);
+        } else {
+            guard.routines.note_run(routine_id, &queued_id, now);
+        }
+        let report = crate::dream::consolidate(&mut guard, &executions, now);
+        let conversation_id = crate::dream::dream_conversation(&guard)
+            .or_else(|| request.conversation_id.clone())
+            .unwrap_or_default();
+        let marble_id = guard
+            .routines
+            .get(routine_id)
+            .map(|routine| routine.marble_id.clone())
+            .unwrap_or_else(|| "marble".into());
+        if !conversation_id.is_empty() {
+            let record = guard.conversation_mut(&conversation_id);
+            record.updated_at = now;
+            if !record.task_ids.iter().any(|id| id == &queued_id) {
+                record.task_ids.push(queued_id.clone());
+            }
+        }
+        guard.set_task_status(&queued_id, "completed");
+        guard.routines.note_settled(
+            &queued_id,
+            if report.substantive() {
+                "completed"
+            } else {
+                "silent"
+            },
+        );
+        // The digest is the one batched place the owner reads what the night
+        // learned. Quiet nights post nothing: the digest object still
+        // refreshes for the review route, but nobody is nagged over nothing.
+        if report.substantive() && !report.digest_text.is_empty() && !conversation_id.is_empty() {
+            guard.push_transcript(TranscriptEntry {
+                conversation_id: conversation_id.clone(),
+                kind: "assistant".into(),
+                text: report.digest_text.clone(),
+                task_id: queued_id.clone(),
+                at: now,
+                ..Default::default()
+            });
+        }
+        guard.presence.mark_settled();
+        guard.bump();
+        (guard.clone(), report, conversation_id, marble_id)
+    };
+    store::persist_optional(store, &snapshot);
+    events.publish(
+        &conversation_id,
+        &queued_id,
+        "state",
+        json!({"revision": snapshot.revision, "status": "completed"}),
+    );
+    publish_task(state, events, &queued_id, "task.settled");
+    publish_worker(state, events, &marble_id);
+    events.publish(
+        &conversation_id,
+        &queued_id,
+        "routine.settled",
+        json!({
+            "routineId": crate::dream::DREAM_ROUTINE_ID,
+            "taskId": queued_id,
+            "status": if report.substantive() { "completed" } else { "silent" },
+            "posted": report.substantive() && !report.digest_text.is_empty(),
+        }),
+    );
+    events.publish(
+        &conversation_id,
+        &queued_id,
+        "learning.digest",
+        json!({
+            "generatedAt": now,
+            "substantive": report.substantive(),
+            "merged": report.duplicates_merged,
+            "decayed": report.decayed,
+            "promoted": report.promoted,
+            "procedures": report.procedures_drafted,
+            "toolTips": report.tool_tips_drafted,
+            "corrections": report.corrections_canonicalized,
+            "proposalsWaiting": report.proposals_waiting,
+        }),
+    );
+    if report.substantive() && !report.digest_text.is_empty() && !conversation_id.is_empty() {
+        if let Some(entry) = snapshot
+            .transcript
+            .iter()
+            .rev()
+            .find(|entry| entry.task_id == queued_id && entry.kind == "assistant")
+        {
+            events.publish(
+                &conversation_id,
+                &queued_id,
+                "entry",
+                serde_json::to_value(entry).unwrap_or(json!(null)),
+            );
+        }
+        let title = snapshot
+            .conversations
+            .iter()
+            .find(|record| record.id == conversation_id)
+            .map(|record| record.title.clone())
+            .unwrap_or_else(|| "Marble".into());
+        // The notification belongs to the morning like the digest itself:
+        // quiet hours hold it inside the window it was written in.
+        notify::spawn_delivery(
+            snapshot.notifications.clone(),
+            snapshot.devices.clone(),
+            Notification::new(
+                "settled",
+                title,
+                report.digest_text.chars().take(220).collect::<String>(),
+                &conversation_id,
+                &queued_id,
+            ),
+        );
+    }
+    if let Some(sender) = sender.take() {
+        let _ = sender.send(Ok(AcceptedTurn {
+            conversation_id,
+            task_id: queued_id,
+        }));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_command(
     command: TurnCommand,
@@ -1061,6 +1214,13 @@ fn run_command(
                 "reason": "the routine was removed or disabled while its firing waited",
             }),
         );
+        return;
+    }
+    // The nightly consolidation is deterministic host work, not a model turn:
+    // it intercepts here, before the engine is even asked to wake, so the
+    // dream runs the same whether the runtime is healthy, busy, or down.
+    if request.routine_id.as_deref() == Some(crate::dream::DREAM_ROUTINE_ID) {
+        run_dream_firing(request, sender.take(), state, store, events);
         return;
     }
     // A turn cannot start on an engine that stopped answering. Replacing it

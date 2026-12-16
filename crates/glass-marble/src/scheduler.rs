@@ -95,11 +95,10 @@ fn run_tick_with_browser(
         // A quiet window belongs to the schedule, not to notifications: a routine
         // that would run at 03:00 waits, and the gap is counted so catch-up runs
         // it once when the person is awake instead of replaying every occurrence.
-        let due = if guard.routines.quiet_now(now) {
-            Vec::new()
-        } else {
-            guard.routines.due(now)
-        };
+        // Host maintenance that belongs to the night itself is exempt and is
+        // admitted through the same queue and control layer as everything else.
+        let quiet = guard.routines.quiet_now(now);
+        let due = guard.routines.due_within(now, quiet);
         // The heartbeat tick is where a months-long instance folds its document
         // back inside the retention bounds.
         let before = if persist_heartbeat && browser.is_some() {

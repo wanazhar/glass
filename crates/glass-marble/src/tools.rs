@@ -88,6 +88,8 @@ pub const WORKER_LIST: &str = "glass.worker.list";
 pub const WORKER_STEER: &str = "glass.worker.steer";
 /// Stop one running worker cooperatively.
 pub const WORKER_STOP: &str = "glass.worker.stop";
+/// Add or update one owned item on a durable task's team board.
+pub const BOARD_UPDATE: &str = "glass.board.update";
 
 /// Tools the Marble host answers itself; none of them touches the workspace
 /// beyond its own reply artifacts, so they need no approval card.
@@ -124,6 +126,7 @@ pub const MARBLE_TOOLS: &[&str] = &[
     WORKER_LIST,
     WORKER_STEER,
     WORKER_STOP,
+    BOARD_UPDATE,
     crate::desktop::DESKTOP_STATUS,
     crate::desktop::DESKTOP_SCREENSHOT,
     crate::desktop::DESKTOP_OBSERVE,
@@ -321,6 +324,7 @@ pub fn is_write_tool(name: &str) -> bool {
                 | MEMORY_REMEMBER
                 | TASK_CREATE
                 | TASK_UPDATE
+                | BOARD_UPDATE
                 | WORKER_STEER
                 | WORKER_STOP
         )
@@ -860,6 +864,33 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
                     "reason":{"type":"string","maxLength":500}
                 },
                 "required":["worker"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: BOARD_UPDATE.into(),
+            description: "Add one item to a durable task's team board, or update your owned item with status, blockedOn and a structured handoff note."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "task":{"type":"string","maxLength":160},
+                    "item":{"type":"string","maxLength":180},
+                    "owner":{"type":"string","maxLength":80},
+                    "title":{"type":"string","maxLength":160},
+                    "status":{"type":"string","enum":["queued","running","blocked","succeeded","failed","cancelled"]},
+                    "blockedOn":{"type":"string","maxLength":400},
+                    "handoffNote":{
+                        "type":"object",
+                        "properties":{
+                            "done":{"type":"string","maxLength":2000},
+                            "next":{"type":"string","maxLength":2000},
+                            "files":{"type":"array","maxItems":16,"items":{"type":"string","maxLength":512}}
+                        },
+                        "additionalProperties":false
+                    }
+                },
+                "required":["task"],
                 "additionalProperties":false
             }),
         },

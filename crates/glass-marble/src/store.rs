@@ -201,6 +201,7 @@ impl StateStore {
                     state.ensure_entry_ids();
                     crate::turn::separate_stored_reasoning(&mut state);
                     state.prune_threads();
+                    state.ensure_team_boards();
                     Ok(state)
                 }
                 Err(error) => {
@@ -212,6 +213,7 @@ impl StateStore {
                     self.recover_from_backup(&error).map(|mut state| {
                         state.ensure_entry_ids();
                         state.prune_threads();
+                        state.ensure_team_boards();
                         state
                     })
                 }
@@ -608,6 +610,8 @@ mod tests {
         let loaded = load_or_default(&dir);
         assert_eq!(loaded.tasks.len(), 1);
         assert_eq!(loaded.tasks[0].id, "t-kept");
+        assert_eq!(loaded.team_boards.len(), 1);
+        assert_eq!(loaded.team_boards[0].task_id, "t-kept");
         // The document on disk is fixed too, so the next boot sees no orphans.
         let reloaded = store.load().unwrap();
         assert_eq!(reloaded.tasks.len(), 1);
@@ -772,6 +776,32 @@ mod tests {
         assert_eq!(store.newest_backup(), Some(path));
         let (restored, _) = store.restore(None).unwrap();
         assert_eq!(restored, state);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loading_an_existing_task_backfills_its_team_board() {
+        let dir = data_dir("team-board-backfill");
+        let store = StateStore::in_data_dir(&dir);
+        let legacy = ProductState {
+            tasks: vec![crate::state::TaskRecord {
+                id: "task-legacy".into(),
+                conversation_id: "chat".into(),
+                marble_id: "marble".into(),
+                status: "running".into(),
+                owner: "agent".into(),
+                ..Default::default()
+            }],
+            ..ProductState::default()
+        };
+        store.save(&legacy).unwrap();
+        let loaded = store.load().unwrap();
+        assert!(
+            loaded
+                .team_boards
+                .iter()
+                .any(|board| board.task_id == "task-legacy")
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

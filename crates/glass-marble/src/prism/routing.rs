@@ -11,7 +11,7 @@ use crate::attachments::{AttachmentRecord, AttachmentStore};
 use crate::state::{HandoffEntry, TranscriptEntry};
 use crate::toolbook;
 use crate::tools::{
-    BROWSER_SIGN_IN_HANDOFF, CHANNEL_DRAFT, CHANNEL_LIST, CHANNEL_SEND, CHART_CREATE,
+    BOARD_UPDATE, BROWSER_SIGN_IN_HANDOFF, CHANNEL_DRAFT, CHANNEL_LIST, CHANNEL_SEND, CHART_CREATE,
     CONNECTOR_CALL, CONNECTOR_LIST, CONNECTOR_OAUTH_START, MARBLE_ASK, MARBLE_DELEGATE,
     MARBLE_HANDOFF, MARBLE_LIST, MEMORY_RECALL, MEMORY_REMEMBER, REPLY_ATTACH, ROUTINE_CREATE,
     ROUTINE_DELETE, ROUTINE_LIST, ROUTINE_UPDATE, SCREEN_CAPTURE, SKILL_RUN, SKILL_SAVE,
@@ -517,6 +517,7 @@ impl PrismPool {
             WORKER_LIST => self.worker_list(),
             WORKER_STEER => self.worker_control(&marble, arguments, false),
             WORKER_STOP => self.worker_control(&marble, arguments, true),
+            BOARD_UPDATE => self.team_board_update(&marble, arguments),
             name if crate::desktop::DESKTOP_TOOLS.contains(&name) => self
                 .desktop
                 .as_ref()
@@ -1285,6 +1286,148 @@ Task:
             json!({"task":document}),
         );
         ToolOutcome::ok(json!({"ok":true,"task":document}).to_string())
+    }
+
+    fn team_board_update(&self, marble: &PrismMarble, arguments: &Value) -> ToolOutcome {
+        let task_id = arguments["task"].as_str().unwrap_or_default().trim();
+        if task_id.is_empty() {
+            return ToolOutcome::error("task is required");
+        }
+        let item_id = arguments
+            .get("item")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        if let Some(status) = arguments.get("status").and_then(Value::as_str)
+            && !crate::team::valid_status(status)
+        {
+            return ToolOutcome::error("unknown board item status");
+        }
+        let handoff_note = match crate::team::clean_handoff_note(arguments.get("handoffNote")) {
+            Ok(note) => note,
+            Err(error) => return ToolOutcome::error(error),
+        };
+        let outcome = {
+            let mut state = self.lock_state();
+            let Some(task) = state.tasks.iter().find(|task| task.id == task_id).cloned() else {
+                return ToolOutcome::error("unknown task");
+            };
+            let valid_owners = state
+                .prism
+                .marbles
+                .iter()
+                .map(|marble| marble.id.clone())
+                .collect::<std::collections::HashSet<_>>();
+            let valid_owner = |owner: &str| owner == "marble" || valid_owners.contains(owner);
+            let now = now_millis();
+            if !state
+                .team_boards
+                .iter()
+                .any(|board| board.task_id == task_id)
+            {
+                state
+                    .team_boards
+                    .push(crate::team::TeamBoard::new(task_id, now));
+            }
+            let result = {
+                let Some(board) = state
+                    .team_boards
+                    .iter_mut()
+                    .find(|board| board.task_id == task_id)
+                else {
+                    return ToolOutcome::error("unknown task board");
+                };
+                if let Some(item_id) = item_id {
+                    let existing = board.items.iter().find(|item| item.id == item_id).cloned();
+                    let Some(existing) = existing else {
+                        return ToolOutcome::error("unknown board item");
+                    };
+                    let controls_item = existing.owner_marble_id == marble.id
+                        || marble.id == "lead"
+                        || task.marble_id == marble.id;
+                    if !controls_item {
+                        return ToolOutcome::error("this board item belongs to another Marble");
+                    }
+                    let owner = arguments
+                        .get("owner")
+                        .and_then(Value::as_str)
+                        .map(str::trim);
+                    if let Some(owner) = owner
+                        && !valid_owner(owner)
+                    {
+                        return ToolOutcome::error("unknown owner Marble");
+                    }
+                    crate::team::update_item(
+                        board,
+                        item_id,
+                        crate::team::TeamBoardItemUpdate {
+                            owner,
+                            title: arguments.get("title").and_then(Value::as_str),
+                            status: arguments.get("status").and_then(Value::as_str),
+                            blocked_on: arguments.get("blockedOn").and_then(Value::as_str),
+                            handoff_note,
+                        },
+                        now,
+                    )
+                } else {
+                    let owner = arguments
+                        .get("owner")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|owner| !owner.is_empty())
+                        .unwrap_or(marble.id.as_str());
+                    if !valid_owner(owner) {
+                        return ToolOutcome::error("unknown owner Marble");
+                    }
+                    if owner != marble.id && marble.id != "lead" && task.marble_id != marble.id {
+                        return ToolOutcome::error(
+                            "only Lead or the task owner can assign a board item to another Marble",
+                        );
+                    }
+                    let title = arguments
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let id = crate::team::add_item(board, owner, title, now)
+                        .map(|index| board.items[index].id.clone());
+                    match id {
+                        Ok(id) => crate::team::update_item(
+                            board,
+                            &id,
+                            crate::team::TeamBoardItemUpdate {
+                                status: arguments.get("status").and_then(Value::as_str),
+                                blocked_on: arguments.get("blockedOn").and_then(Value::as_str),
+                                handoff_note,
+                                ..Default::default()
+                            },
+                            now,
+                        ),
+                        Err(error) => Err(error),
+                    }
+                }
+            };
+            match result {
+                Ok(()) => {
+                    let board = state
+                        .team_boards
+                        .iter()
+                        .find(|board| board.task_id == task_id)
+                        .cloned()
+                        .expect("board exists after mutation");
+                    state.bump();
+                    Ok((board, state.clone()))
+                }
+                Err(error) => Err(error.to_string()),
+            }
+        };
+        let (board, snapshot) = match outcome {
+            Ok(outcome) => outcome,
+            Err(error) => return ToolOutcome::error(error),
+        };
+        self.persist(&snapshot);
+        let document = board.document();
+        self.publish_task_event(task_id, "task.updated");
+        ToolOutcome::ok(json!({"ok":true,"board":document}).to_string())
     }
 
     fn worker_list(&self) -> ToolOutcome {
@@ -4933,6 +5076,95 @@ mod tests {
             Err(AttachError::Outside)
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn board_update_creates_updates_and_protects_item_ownership() {
+        let root =
+            std::env::temp_dir().join(format!("marble-board-route-{}", crate::next_request_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let pool = test_pool(&root);
+        {
+            let mut state = pool.lock_state();
+            state.upsert_task(crate::state::TaskRecord {
+                id: "task-board".into(),
+                conversation_id: "chat".into(),
+                marble_id: "lead".into(),
+                status: "running".into(),
+                owner: "agent".into(),
+                ..Default::default()
+            });
+        }
+        let scope = ToolScope::new("chat", "task-board");
+        let created = pool.marble_tool(
+            "marble",
+            &root,
+            &scope,
+            BOARD_UPDATE,
+            &json!({"task":"task-board","title":"implementation slice"}),
+        );
+        assert!(!created.is_error, "creation succeeds: {created:?}");
+        let created: Value = serde_json::from_str(&created.text).unwrap();
+        let item_id = created["board"]["items"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            created["board"]["items"][0]["ownerMarbleId"],
+            Value::from("marble")
+        );
+        assert_eq!(
+            created["board"]["items"][0]["status"],
+            Value::from("queued")
+        );
+
+        let updated = pool.marble_tool(
+            "marble",
+            &root,
+            &scope,
+            BOARD_UPDATE,
+            &json!({
+                "task":"task-board",
+                "item":item_id,
+                "status":"blocked",
+                "blockedOn":"waiting on review",
+                "handoffNote":{"done":"slice split","next":"wire the client","files":["src/team.rs"]}
+            }),
+        );
+        assert!(!updated.is_error, "update succeeds: {updated:?}");
+        assert!(
+            pool.events
+                .since(0)
+                .iter()
+                .any(|event| event.kind == "task.updated" && event.task_id == "task-board"),
+            "board mutations use the contract task invalidation event"
+        );
+        {
+            let mut state = pool.lock_state();
+            let board = state
+                .team_boards
+                .iter_mut()
+                .find(|board| board.task_id == "task-board")
+                .expect("the board exists");
+            let item = &mut board.items[0];
+            assert_eq!(item.status, "blocked");
+            assert_eq!(item.blocked_on, "waiting on review");
+            assert_eq!(
+                item.handoff_note.as_ref().unwrap().files,
+                vec!["src/team.rs"]
+            );
+            item.owner_marble_id = "lead".into();
+        }
+        let refused = pool.marble_tool(
+            "marble",
+            &root,
+            &scope,
+            BOARD_UPDATE,
+            &json!({"task":"task-board","item":item_id,"status":"running"}),
+        );
+        assert!(refused.is_error, "another owner cannot update it");
+        assert!(refused.text.contains("belongs to another Marble"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

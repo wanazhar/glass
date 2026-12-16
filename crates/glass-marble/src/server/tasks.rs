@@ -73,10 +73,27 @@ impl MarbleServer {
                         segments.get(3).copied(),
                     ) {
                         ("GET", 3, None) => return self.get_board_task(&id),
+                        ("GET", 4, Some("board")) => return self.get_team_board(&id),
                         ("POST", 4, Some("cancel")) => return self.cancel_board_task(&id),
                         ("POST", 4, Some("retry")) => return self.retry_board_task(&id),
                         ("POST", 4, Some("steer")) => return self.steer_board_task(&id, body),
                         _ => {}
+                    }
+                    if segments.len() == 5
+                        && segments.get(3).copied() == Some("board")
+                        && segments.get(4).copied() == Some("items")
+                        && head.method == "POST"
+                    {
+                        return self.create_team_board_item(&id, body);
+                    }
+                    if segments.len() == 7
+                        && segments.get(3).copied() == Some("board")
+                        && segments.get(4).copied() == Some("items")
+                        && segments.get(6).copied() == Some("update")
+                        && head.method == "POST"
+                    {
+                        let item_id = decode_path_segment(segments[5]);
+                        return self.update_team_board_item(&id, &item_id, body);
                     }
                 }
                 if segments.len() == 4 && segments[1] == "workers" {
@@ -139,6 +156,195 @@ impl MarbleServer {
             return Response::error(404, "unknown_task");
         };
         Response::json(200, json!({"task": state.task_document(task)}))
+    }
+
+    fn team_board_document(state: &mut ProductState, task_id: &str) -> Option<Value> {
+        if !state.tasks.iter().any(|task| task.id == task_id) {
+            return None;
+        }
+        let now = crate::worker::now_millis();
+        if !state
+            .team_boards
+            .iter()
+            .any(|board| board.task_id == task_id)
+        {
+            state
+                .team_boards
+                .push(crate::team::TeamBoard::new(task_id, now));
+            state.bump();
+        }
+        state
+            .team_boards
+            .iter()
+            .find(|board| board.task_id == task_id)
+            .map(|board| board.document())
+    }
+
+    fn valid_board_owner(state: &ProductState, owner: &str) -> bool {
+        owner == "marble" || state.prism.get(owner).is_some()
+    }
+
+    fn get_team_board(&self, task_id: &str) -> Response {
+        let (document, changed) = {
+            let mut state = self.lock_state();
+            let before = state.revision;
+            let document = Self::team_board_document(&mut state, task_id);
+            (document, state.revision != before)
+        };
+        let Some(document) = document else {
+            return Response::error(404, "unknown_task");
+        };
+        if changed {
+            self.save_state();
+        }
+        Response::json(200, json!({"board":document}))
+    }
+
+    fn create_team_board_item(&self, task_id: &str, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let owner = parsed
+            .get("ownerMarbleId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if owner.is_empty() {
+            return Response::json(
+                400,
+                json!({"error":"invalid_board_item","message":"ownerMarbleId is required"}),
+            );
+        }
+        let title = parsed
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let outcome = {
+            let mut state = self.lock_state();
+            if !state.tasks.iter().any(|task| task.id == task_id) {
+                return Response::error(404, "unknown_task");
+            }
+            if !Self::valid_board_owner(&state, owner) {
+                return Response::error(404, "unknown_marble");
+            }
+            let now = crate::worker::now_millis();
+            if !state
+                .team_boards
+                .iter()
+                .any(|board| board.task_id == task_id)
+            {
+                state
+                    .team_boards
+                    .push(crate::team::TeamBoard::new(task_id, now));
+            }
+            let Some(board) = state
+                .team_boards
+                .iter_mut()
+                .find(|board| board.task_id == task_id)
+            else {
+                return Response::error(404, "unknown_task");
+            };
+            let mutation = match crate::team::add_item(board, owner, title, now) {
+                Ok(_) => Ok(board.clone()),
+                Err(error) => Err(error),
+            };
+            match mutation {
+                Ok(board) => {
+                    state.bump();
+                    Ok(board)
+                }
+                Err(error) => Err(error),
+            }
+        };
+        let board = match outcome {
+            Ok(board) => board,
+            Err(error) => {
+                return Response::json(400, json!({"error":"invalid_board_item","message":error}));
+            }
+        };
+        self.save_state();
+        let document = board.document();
+        self.publish_task_event(task_id, "task.updated");
+        Response::json(200, json!({"board":document}))
+    }
+
+    fn update_team_board_item(&self, task_id: &str, item_id: &str, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let handoff_note = match crate::team::clean_handoff_note(parsed.get("handoffNote")) {
+            Ok(note) => note,
+            Err(error) => {
+                return Response::json(400, json!({"error":"invalid_board_item","message":error}));
+            }
+        };
+        let outcome = {
+            let mut state = self.lock_state();
+            if !state.tasks.iter().any(|task| task.id == task_id) {
+                return Response::error(404, "unknown_task");
+            }
+            let owner = parsed.get("ownerMarbleId").and_then(Value::as_str);
+            if let Some(owner) = owner
+                && !Self::valid_board_owner(&state, owner)
+            {
+                return Response::error(404, "unknown_marble");
+            }
+            let now = crate::worker::now_millis();
+            if !state
+                .team_boards
+                .iter()
+                .any(|board| board.task_id == task_id)
+            {
+                state
+                    .team_boards
+                    .push(crate::team::TeamBoard::new(task_id, now));
+            }
+            let Some(board) = state
+                .team_boards
+                .iter_mut()
+                .find(|board| board.task_id == task_id)
+            else {
+                return Response::error(404, "unknown_board");
+            };
+            let mutation = crate::team::update_item(
+                board,
+                item_id,
+                crate::team::TeamBoardItemUpdate {
+                    owner,
+                    title: parsed.get("title").and_then(Value::as_str),
+                    status: parsed.get("status").and_then(Value::as_str),
+                    blocked_on: parsed.get("blockedOn").and_then(Value::as_str),
+                    handoff_note,
+                },
+                now,
+            );
+            let mutation = match mutation {
+                Ok(_) => Ok(board.clone()),
+                Err(error) => Err(error),
+            };
+            match mutation {
+                Ok(board) => {
+                    state.bump();
+                    Ok(board)
+                }
+                Err(error) => Err(error),
+            }
+        };
+        let board = match outcome {
+            Ok(board) => board,
+            Err(error) if error == "unknown board item" => {
+                return Response::error(404, "unknown_board_item");
+            }
+            Err(error) => {
+                return Response::json(400, json!({"error":"invalid_board_item","message":error}));
+            }
+        };
+        self.save_state();
+        let document = board.document();
+        self.publish_task_event(task_id, "task.updated");
+        Response::json(200, json!({"board":document}))
     }
 
     fn create_board_task(&self, body: &str) -> Response {

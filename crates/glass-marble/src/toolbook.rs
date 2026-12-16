@@ -369,6 +369,14 @@ pub fn describe(name: &str) -> Option<ToolInfo> {
             json!({"id":"task-board-…","status":"running","progress":{"percent":50},"message":"Two of four sources reviewed"}),
             IN_REPLY,
         ),
+        crate::tools::BOARD_UPDATE => info(
+            name,
+            "Update a team board item",
+            "Add one owned implementation slice to a task's team board, or update its status, blocked reason and structured handoff note.",
+            "When several Marbles share one durable task and ownership or handoff state changes.",
+            json!({"task":"task-…","item":"board-item-…","status":"blocked","blockedOn":"waiting on review","handoffNote":{"done":"parser split","next":"wire the client","files":["src/team.rs"]}}),
+            "The full board comes back to you and the update appears as a task event.",
+        ),
         crate::tools::WORKER_LIST => info(
             name,
             "List workers",

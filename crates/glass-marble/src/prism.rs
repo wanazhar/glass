@@ -185,6 +185,12 @@ const BASE_HOST_TOOLS: &[&str] = &[
     crate::tools::WORKER_LIST,
     crate::tools::WORKER_STEER,
     crate::tools::WORKER_STOP,
+    crate::tools::CLI_START,
+    crate::tools::CLI_SEND,
+    crate::tools::CLI_READ,
+    crate::tools::CLI_STATUS,
+    crate::tools::CLI_STOP,
+    crate::tools::CLI_LIST,
     crate::tools::CHART_CREATE,
     crate::tools::SCREEN_CAPTURE,
 ];
@@ -215,6 +221,12 @@ const AUTHORING_HOST_TOOLS: &[&str] = &[
     crate::tools::WORKER_LIST,
     crate::tools::WORKER_STEER,
     crate::tools::WORKER_STOP,
+    crate::tools::CLI_START,
+    crate::tools::CLI_SEND,
+    crate::tools::CLI_READ,
+    crate::tools::CLI_STATUS,
+    crate::tools::CLI_STOP,
+    crate::tools::CLI_LIST,
     crate::tools::CHART_CREATE,
     crate::tools::SCREEN_CAPTURE,
 ];
@@ -246,6 +258,12 @@ const LEAD_ALLOWED: &[&str] = &[
     crate::tools::WORKER_LIST,
     crate::tools::WORKER_STEER,
     crate::tools::WORKER_STOP,
+    crate::tools::CLI_START,
+    crate::tools::CLI_SEND,
+    crate::tools::CLI_READ,
+    crate::tools::CLI_STATUS,
+    crate::tools::CLI_STOP,
+    crate::tools::CLI_LIST,
     crate::tools::CHART_CREATE,
     crate::tools::SCREEN_CAPTURE,
 ];
@@ -298,12 +316,13 @@ pub(crate) fn role_tools(id: &str) -> Option<(Vec<String>, Vec<&'static str>)> {
 }
 
 /// Build 27 gives every built-in role the base shell/browser/workspace kit;
-/// build 28 introduces team-board coordination, and build 29 lets non-Leads
-/// hold delegation for peer orchestration inside group rounds. Older
-/// role-shaped saved cards receive only the capabilities they lacked because
-/// of the old role split or additive host features, never capabilities an
-/// owner removed.
-const TOOLS_VERSION: u8 = 29;
+/// build 28 introduces team-board coordination, build 29 lets non-Leads hold
+/// delegation for peer orchestration inside group rounds, and build 30
+/// introduces coding-CLI orchestration in the base Marble host kit. Older
+/// built-in role cards receive capabilities that were impossible when those
+/// cards were written; additive host features still follow the role-shape
+/// comparison so capabilities an owner removed are not resurrected.
+const TOOLS_VERSION: u8 = 30;
 const CUSTOM_TOOLS_VERSION: u8 = 20;
 
 const BUILD24_HOST_TOOLS: &[&str] = &[
@@ -345,6 +364,15 @@ fn sorted_tool_names(tools: &[String]) -> Vec<&str> {
     names.sort_unstable();
     names
 }
+
+const BUILD30_HOST_TOOLS: &[&str] = &[
+    crate::tools::CLI_START,
+    crate::tools::CLI_SEND,
+    crate::tools::CLI_READ,
+    crate::tools::CLI_STATUS,
+    crate::tools::CLI_STOP,
+    crate::tools::CLI_LIST,
+];
 
 /// Tool access exactly as build 26 granted it. The migration compares against
 /// this frozen shape so an owner-edited card is never mistaken for an old
@@ -658,9 +686,19 @@ impl PrismState {
                     // Only role-shaped cards receive new privileged capability
                     // families automatically. A card whose owner deliberately
                     // removed tools is customization, not an old default.
-                    let legacy_allowed_full = legacy_v26_role_allowed(id).unwrap_or_else(|| {
-                        allowed.iter().map(|tool| (*tool).to_string()).collect()
-                    });
+                    let mut legacy_allowed_full =
+                        legacy_v26_role_allowed(id).unwrap_or_else(|| {
+                            allowed.iter().map(|tool| (*tool).to_string()).collect()
+                        });
+                    if starting_version >= 27
+                        && original_allowed.iter().any(|tool| tool == WORKSPACE_WRITE)
+                        && !legacy_allowed_full
+                            .iter()
+                            .any(|tool| tool == WORKSPACE_WRITE)
+                    {
+                        legacy_allowed_full.push(WORKSPACE_WRITE.into());
+                    }
+
                     let legacy_allowed: Vec<String> = legacy_allowed_full
                         .iter()
                         .filter(|tool| !feature_host_tool(tool))
@@ -715,6 +753,18 @@ impl PrismState {
                 } else {
                     card.tools.native = native;
                     card.tools.allowed = allowed.iter().map(|name| (*name).into()).collect();
+                }
+                // Coding-CLI orchestration did not exist before build 30,
+                // so its absence on an older built-in role card cannot be
+                // an owner-deliberate restriction even when other tools were
+                // customized. After build 30 the migration no longer runs,
+                // so later removals remain decisive.
+                if starting_version < 30 {
+                    for tool in BUILD30_HOST_TOOLS {
+                        if !card.tools.allowed.iter().any(|existing| existing == tool) {
+                            card.tools.allowed.push((*tool).into());
+                        }
+                    }
                 }
             } else if !card.tools.allows(crate::tools::MARBLE_ASK) {
                 card.tools.allowed.push(crate::tools::MARBLE_ASK.into());
@@ -4575,6 +4625,10 @@ mod tests {
                 allowed.contains(&crate::tools::MARBLE_DELEGATE),
                 "{role} group delegation"
             );
+            assert!(
+                allowed.contains(&crate::tools::CLI_START),
+                "{role} coding CLI orchestration"
+            );
         }
         let (lead, _) = role_tools("lead").unwrap();
         assert!(lead.contains(&crate::tools::DESKTOP_CONTROL.to_string()));
@@ -4625,7 +4679,7 @@ mod tests {
             .tools
             .allowed
             .retain(|tool| tool != crate::tools::MARBLE_DELEGATE);
-        state.tools_version = TOOLS_VERSION - 1;
+        state.tools_version = 28;
 
         assert!(state.upgrade_tools());
         for id in ["researcher", "engineer", custom_id.as_str()] {
@@ -4654,6 +4708,128 @@ mod tests {
             !lead.tools.allows(crate::tools::MARBLE_DELEGATE),
             "a deliberate Lead removal is not resurrected"
         );
+    }
+
+    #[test]
+    fn build30_grants_cli_tools_even_when_a_role_card_is_customized() {
+        let mut state = PrismState::default();
+        assert!(state.install_template());
+        for role in ["lead", "researcher"] {
+            let card = state
+                .marbles
+                .iter_mut()
+                .find(|marble| marble.id == role)
+                .unwrap()
+                .card
+                .as_mut()
+                .unwrap();
+            card.tools
+                .allowed
+                .retain(|tool| !BUILD30_HOST_TOOLS.contains(&tool.as_str()));
+        }
+        state
+            .marbles
+            .iter_mut()
+            .find(|marble| marble.id == "researcher")
+            .unwrap()
+            .card
+            .as_mut()
+            .unwrap()
+            .tools
+            .allowed
+            .retain(|tool| tool != crate::tools::CONNECTOR_LIST);
+        state.tools_version = 29;
+
+        assert!(state.upgrade_tools());
+        for role in ["lead", "researcher"] {
+            let card = state
+                .marbles
+                .iter()
+                .find(|marble| marble.id == role)
+                .unwrap()
+                .card
+                .as_ref()
+                .unwrap();
+            for tool in BUILD30_HOST_TOOLS {
+                assert!(card.tools.allows(tool), "{role} gained {tool}");
+            }
+        }
+        let researcher = state
+            .marbles
+            .iter()
+            .find(|marble| marble.id == "researcher")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap();
+        assert!(
+            !researcher.tools.allows(crate::tools::CONNECTOR_LIST),
+            "an unrelated owner customization is preserved"
+        );
+    }
+
+    #[test]
+    fn post30_cli_tool_removal_is_not_resurrected() {
+        let mut state = PrismState::default();
+        assert!(state.install_template());
+        assert_eq!(state.tools_version, 30);
+        state
+            .marbles
+            .iter_mut()
+            .find(|marble| marble.id == "researcher")
+            .unwrap()
+            .card
+            .as_mut()
+            .unwrap()
+            .tools
+            .allowed
+            .retain(|tool| tool != crate::tools::CLI_START);
+
+        assert!(!state.upgrade_tools());
+        let researcher = state
+            .marbles
+            .iter()
+            .find(|marble| marble.id == "researcher")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap();
+        assert!(!researcher.tools.allows(crate::tools::CLI_START));
+    }
+
+    #[test]
+    fn build30_does_not_implicitly_grant_cli_tools_to_custom_nonrole_cards() {
+        let mut state = PrismState::default();
+        assert!(state.install_template());
+        let custom_id = state
+            .add("Scout", "research", "star", 180, "", "")
+            .unwrap()
+            .id
+            .clone();
+        let default_card = state.default_card.clone();
+        let custom = state.find_mut(&custom_id).unwrap();
+        custom.card = default_card;
+        custom
+            .card
+            .as_mut()
+            .unwrap()
+            .tools
+            .allowed
+            .retain(|tool| !BUILD30_HOST_TOOLS.contains(&tool.as_str()));
+        state.tools_version = 29;
+
+        assert!(state.upgrade_tools());
+        let custom = state
+            .marbles
+            .iter()
+            .find(|marble| marble.id == custom_id.as_str())
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap();
+        for tool in BUILD30_HOST_TOOLS {
+            assert!(!custom.tools.allows(tool), "custom card gained {tool}");
+        }
     }
 
     #[test]
@@ -4713,8 +4889,14 @@ mod tests {
         assert_eq!(
             lead.tools.allowed,
             vec![
+                crate::tools::CLI_LIST.to_string(),
+                crate::tools::CLI_READ.to_string(),
+                crate::tools::CLI_SEND.to_string(),
+                crate::tools::CLI_START.to_string(),
+                crate::tools::CLI_STATUS.to_string(),
+                crate::tools::CLI_STOP.to_string(),
                 crate::tools::WORKSPACE_READ.to_string(),
-                crate::tools::WORKSPACE_WRITE.to_string()
+                crate::tools::WORKSPACE_WRITE.to_string(),
             ]
         );
 

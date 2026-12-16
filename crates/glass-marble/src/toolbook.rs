@@ -5,9 +5,10 @@
 //! from that list, so a settings or roster edit reaches the next turn.
 
 use crate::tools::{
-    AgentTools, CHART_CREATE, CORE_TOOLS, LEAD_TOOLS, MARBLE_ASK, MARBLE_DELEGATE, MARBLE_HANDOFF,
-    MARBLE_LIST, MARBLE_TOOLS, PAGE_CREATE, PAGE_LIST, PAGE_UPDATE, REPLY_ATTACH, SCREEN_CAPTURE,
-    TOOLS_DESCRIBE, TOOLS_LIST, TOOLS_TIP, ToolRouter,
+    AgentTools, CHART_CREATE, CLI_LIST, CLI_READ, CLI_SEND, CLI_START, CLI_STATUS, CLI_STOP,
+    CORE_TOOLS, LEAD_TOOLS, MARBLE_ASK, MARBLE_DELEGATE, MARBLE_HANDOFF, MARBLE_LIST, MARBLE_TOOLS,
+    PAGE_CREATE, PAGE_LIST, PAGE_UPDATE, REPLY_ATTACH, SCREEN_CAPTURE, TOOLS_DESCRIBE, TOOLS_LIST,
+    TOOLS_TIP, ToolRouter,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -570,6 +571,54 @@ pub fn describe(name: &str) -> Option<ToolInfo> {
             "The answer needs more than one Marble's work.",
             json!({"tasks": [{"to": "Researcher", "brief": "List today's reverse-split ex-dates with sources."}, {"to": "Finance", "brief": "Explain what a reverse split means for holders."}], "plan": "Combine into one briefing."}),
             "End your turn right after. You resume in a new step with every reply and write the combined answer.",
+        ),
+        CLI_START => info(
+            name,
+            "Start coding CLI",
+            "Start devin, codex or claude as a durable interactive coding agent in a real terminal, or run gh, git or shell through its terminal pane.",
+            "Use for coding work that needs a persistent CLI session, follow-up input, or provider/model selection; use bash for a simple one-off local command.",
+            json!({"cli":"codex","workspace":"/home/azhar/project","prompt":"Implement the requested fix and validate it."}),
+            "Returns the session object immediately; use its id with glass.cli.read, send, status or stop.",
+        ),
+        CLI_SEND => info(
+            name,
+            "Send to coding CLI",
+            "Send follow-up text to an active coding CLI session.",
+            "Only after status or read shows the CLI is waiting for input or running and the next instruction is clear.",
+            json!({"session":"cli-…","text":"Continue with the validated fix."}),
+            "Returns the updated session; use glass.cli.read for the answer.",
+        ),
+        CLI_READ => info(
+            name,
+            "Read coding CLI",
+            "Read a bounded redacted semantic output window from a coding CLI, never raw terminal scrollback.",
+            "After starting or sending, and again with the returned cursor to collect only newer output.",
+            json!({"session":"cli-…","cursor":0,"limit":200}),
+            "Returns output.text plus cursor, truncated and waitingForInput; quote only relevant safe output in your reply.",
+        ),
+        CLI_STATUS => info(
+            name,
+            "Coding CLI status",
+            "Read one coding CLI session, or every session when session is omitted.",
+            "Check whether the CLI is starting, running, waiting for input, finished, failed or stopped before sending more input.",
+            json!({"session":"cli-…"}),
+            IN_REPLY,
+        ),
+        CLI_STOP => info(
+            name,
+            "Stop coding CLI",
+            "Stop one coding CLI session and clean up its dedicated terminal workspace.",
+            "When the person asked to stop it, the work is abandoned, or the CLI is stuck and cannot usefully continue.",
+            json!({"session":"cli-…","reason":"work completed"}),
+            "Returns the stopped session.",
+        ),
+        CLI_LIST => info(
+            name,
+            "List coding CLIs",
+            "List coding CLI sessions and honest provider availability or quota.",
+            "Before choosing codex, claude or devin, or when checking which sessions already exist.",
+            json!({}),
+            "Returns sessions plus cli quota entries; do not treat unknown quota as available quota.",
         ),
         crate::tools::WORKSPACE_LIST => info(
             name,

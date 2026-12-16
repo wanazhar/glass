@@ -37,6 +37,7 @@ pub mod failure;
 pub mod host;
 pub mod host_context;
 pub mod human;
+pub mod learning;
 pub mod link_preview;
 pub mod live;
 pub mod lock;
@@ -78,6 +79,7 @@ pub use conversation::{
 pub use crates::{BinaryReach, CRATES_TOOL, CrateMap, WorkspaceCrate};
 pub use events::{EventBus, TurnEvent};
 pub use host::{Approval, HostPolicy};
+pub use learning::{LearnedRule, LearningDigest, LearningState, RuleProvenance, TaskOutcome};
 pub use live::{LiveRecovery, LiveStore, LiveTurn};
 pub use lock::DataDirLock;
 pub use memory::{MemoryCommand, MemoryFact, MemoryState, MemorySuggestion, parse_command};

@@ -5289,6 +5289,11 @@
         },
         {
           "level": "2",
+          "title": "Learning rules",
+          "anchor": "learning-rules"
+        },
+        {
+          "level": "2",
           "title": "Correcting a running turn",
           "anchor": "correcting-a-running-turn"
         },

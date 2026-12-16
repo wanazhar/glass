@@ -1342,6 +1342,7 @@ fn run_command(
                 }
             }
             guard.memory.note_use(&agent.id);
+            guard.learning.note_applied(&agent.id, &prompt, now);
             guard.clone()
         };
         store::persist_optional(store, &snapshot);

@@ -2287,6 +2287,19 @@ impl MarbleServer {
                 return self.clear_tool_tips(&decode_path_segment(id));
             }
         }
+        if head.method == "GET" && path == "/api/learning/rules" {
+            return self.learning_rules_response(head);
+        }
+        if head.method == "POST"
+            && let Some(rest) = path.strip_prefix("/api/learning/rules/")
+        {
+            if let Some(id) = rest.strip_suffix("/status") {
+                return self.update_learning_rule_status(&decode_path_segment(id), body);
+            }
+            if let Some(id) = rest.strip_suffix("/undo") {
+                return self.undo_learning_rule(&decode_path_segment(id));
+            }
+        }
         if head.method == "GET" && path == "/api/memory" {
             return self.memory_response();
         }
@@ -2568,17 +2581,103 @@ impl MarbleServer {
         let cleared = {
             let mut guard = self.lock_state();
             let cleared = guard.tool_tips.remove(id).is_some();
-            if cleared {
+            let scope = format!("marble:{id}");
+            let mut retired = false;
+            for rule in &mut guard.learning.rules {
+                if rule.kind == "toolTip" && rule.scope == scope && rule.status == "active" {
+                    rule.status = "retired".into();
+                    retired = true;
+                }
+            }
+            if cleared || retired {
                 guard.bump();
             }
-            cleared
+            cleared || retired
         };
         if cleared {
             self.save_state();
             self.events
                 .publish("", "", "prism", json!({"toolTipsCleared": id}));
+            self.events
+                .publish("", "", "learning", json!({"toolTipsCleared": id}));
         }
         Response::json(200, json!({"ok": true}))
+    }
+
+    /// `GET /api/learning/rules?status=active&scope=team` — bounded owner review
+    /// of durable learned rules. Rules are prompt policy only, never grants.
+    fn learning_rules_response(&self, head: &RequestHead) -> Response {
+        let status = head.query_param("status");
+        if let Some(status) = status.as_deref()
+            && !crate::learning::valid_status(status)
+        {
+            return Response::error(400, "invalid_rule_status");
+        }
+        let scope = head.query_param("scope");
+        if let Some(scope) = scope.as_deref()
+            && !crate::learning::valid_scope(scope)
+        {
+            return Response::error(400, "invalid_rule_scope");
+        }
+        let guard = self.cached_state();
+        let mut rules = guard
+            .learning
+            .rules
+            .iter()
+            .filter(|rule| status.as_deref().is_none_or(|status| rule.status == status))
+            .filter(|rule| scope.as_deref().is_none_or(|scope| rule.scope == scope))
+            .cloned()
+            .collect::<Vec<_>>();
+        rules.sort_by(|left, right| {
+            right
+                .last_confirmed_at
+                .cmp(&left.last_confirmed_at)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        Response::json(200, json!({"rules": rules}))
+    }
+
+    /// `POST /api/learning/rules/{id}/status` — owner approval, retirement, or
+    /// rejection of one learned rule.
+    fn update_learning_rule_status(&self, id: &str, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let status = parsed["status"].as_str().unwrap_or_default();
+        if !matches!(status, "active" | "retired" | "rejected") {
+            return Response::error(400, "invalid_rule_status");
+        }
+        let updated = {
+            let mut guard = self.lock_state();
+            let Some(rule) = guard.learning.set_status(id, status) else {
+                return Response::error(404, "unknown_rule");
+            };
+            guard.bump();
+            rule
+        };
+        self.save_state();
+        let value = serde_json::to_value(&updated).unwrap_or(Value::Null);
+        self.events.publish("", "", "learning.rule", value.clone());
+        Response::json(200, value)
+    }
+
+    /// `POST /api/learning/rules/{id}/undo` — reverse the application of one
+    /// learned rule. Because rules only influence prompts and never mutate
+    /// permissions, retiring the rule is the complete reversal.
+    fn undo_learning_rule(&self, id: &str) -> Response {
+        let updated = {
+            let mut guard = self.lock_state();
+            let Some(rule) = guard.learning.undo(id) else {
+                return Response::error(404, "unknown_rule");
+            };
+            guard.bump();
+            rule
+        };
+        self.save_state();
+        let value = serde_json::to_value(&updated).unwrap_or(Value::Null);
+        self.events.publish("", "", "learning.rule", value.clone());
+        Response::json(200, value)
     }
 
     /// `POST /api/prism/marbles` — add one named marble to the roster.
@@ -13136,6 +13235,119 @@ mod tests {
         assert!(!MarbleServer::round_message_is_independent(
             &json!({"text":"correct this", "intent":"steer"})
         ));
+    }
+
+    fn insert_learning_rule(
+        server: &MarbleServer,
+        kind: &str,
+        scope: &str,
+        text: &str,
+        status: &str,
+    ) -> crate::learning::LearnedRule {
+        let mut state = server.lock_state();
+        state
+            .learning
+            .add_rule(crate::learning::NewRule {
+                kind: kind.into(),
+                scope: scope.into(),
+                text: text.into(),
+                provenance: vec![crate::learning::RuleProvenance {
+                    conversation_id: "chat".into(),
+                    entry_id: "entry".into(),
+                    quote: text.into(),
+                    at: 1,
+                }],
+                source: if status == "active" {
+                    "ownerStated".into()
+                } else {
+                    "inferredFromCorrection".into()
+                },
+                confidence: 0.7,
+                status: status.into(),
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn learning_rules_route_filters_status_and_scope() {
+        let server = test_server(None);
+        let active = insert_learning_rule(
+            &server,
+            "behaviorRule",
+            "team",
+            "Keep answers short",
+            "active",
+        );
+        insert_learning_rule(
+            &server,
+            "preference",
+            "owner",
+            "Use concise answers",
+            "proposed",
+        );
+
+        let (status, body) =
+            server.handle("GET", "/api/learning/rules?status=active&scope=team", "");
+        assert_eq!(status, 200, "{body}");
+        let document: Value = serde_json::from_str(&body).unwrap();
+        let rules = document["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0]["id"], active.id);
+        assert_eq!(rules[0]["provenance"][0]["quote"], "Keep answers short");
+
+        let (status, _) = server.handle("GET", "/api/learning/rules?status=bogus", "");
+        assert_eq!(status, 400);
+        let (status, _) = server.handle("GET", "/api/learning/rules?scope=bogus", "");
+        assert_eq!(status, 400);
+    }
+
+    #[test]
+    fn learning_rule_status_and_undo_are_owner_routes() {
+        let server = test_server(None);
+        let rule = insert_learning_rule(
+            &server,
+            "behaviorRule",
+            "team",
+            "Do not ask unnecessary questions",
+            "proposed",
+        );
+        let path = format!("/api/learning/rules/{}/status", rule.id);
+        let (status, body) = server.handle("POST", &path, r#"{"status":"active"}"#);
+        assert_eq!(status, 200, "{body}");
+        let updated: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(updated["id"], rule.id);
+        assert_eq!(updated["status"], "active");
+        assert!(updated["lastConfirmedAt"].as_u64().unwrap() > 0);
+
+        let path = format!("/api/learning/rules/{}/undo", rule.id);
+        let (status, body) = server.handle("POST", &path, "");
+        assert_eq!(status, 200, "{body}");
+        let undone: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(undone["status"], "retired");
+        assert_eq!(server.lock_state().learning.rules[0].status, "retired");
+
+        let path = format!("/api/learning/rules/{}/status", rule.id);
+        let (status, _) = server.handle("POST", &path, r#"{"status":"bogus"}"#);
+        assert_eq!(status, 400);
+        let (status, _) = server.handle("POST", &path, r#"{"status":"proposed"}"#);
+        assert_eq!(status, 400);
+        let (status, _) = server.handle("POST", "/api/learning/rules/missing/undo", "");
+        assert_eq!(status, 404);
+    }
+
+    #[test]
+    fn clearing_tool_tips_retires_their_unified_rules() {
+        let server = test_server(None);
+        {
+            let mut state = server.lock_state();
+            assert!(state.add_tool_tip("ada", "bash", "attach output in chat", 1));
+            assert_eq!(state.learning.rules.len(), 1);
+        }
+        let (status, body) = server.handle("POST", "/api/prism/marbles/ada/tips/clear", "");
+        assert_eq!(status, 200, "{body}");
+        let state = server.lock_state();
+        assert!(!state.tool_tips.contains_key("ada"));
+        assert_eq!(state.learning.rules[0].status, "retired");
     }
 
     #[test]

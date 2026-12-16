@@ -202,6 +202,7 @@ impl StateStore {
                     crate::turn::separate_stored_reasoning(&mut state);
                     state.prune_threads();
                     state.ensure_team_boards();
+                    state.migrate_tool_tips_to_learning();
                     Ok(state)
                 }
                 Err(error) => {
@@ -214,6 +215,7 @@ impl StateStore {
                         state.ensure_entry_ids();
                         state.prune_threads();
                         state.ensure_team_boards();
+                        state.migrate_tool_tips_to_learning();
                         state
                     })
                 }
@@ -615,6 +617,30 @@ mod tests {
         // The document on disk is fixed too, so the next boot sees no orphans.
         let reloaded = store.load().unwrap();
         assert_eq!(reloaded.tasks.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_migrates_legacy_tool_tips_into_learning_once() {
+        let dir = data_dir("tool-tip-learning");
+        let store = StateStore::in_data_dir(&dir);
+        let mut state = ProductState::default();
+        state.tool_tips.insert(
+            "researcher".into(),
+            vec![crate::state::ToolTip {
+                tool: "bash".into(),
+                tip: "show the output".into(),
+                at: 3,
+            }],
+        );
+        store.save(&state).unwrap();
+
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.learning.rules.len(), 1);
+        assert_eq!(loaded.learning.rules[0].kind, "toolTip");
+        store.save(&loaded).unwrap();
+        let reloaded = store.load().unwrap();
+        assert_eq!(reloaded.learning.rules.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 

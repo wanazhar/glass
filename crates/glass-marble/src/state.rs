@@ -786,14 +786,37 @@ impl ProductState {
         }
         tips.push(ToolTip {
             tool: tool.to_string(),
-            tip,
+            tip: tip.clone(),
             at,
         });
         if tips.len() > TOOL_TIP_LIMIT {
             let extra = tips.len() - TOOL_TIP_LIMIT;
             tips.drain(..extra);
         }
+        self.learning.ingest_tool_tip(marble, tool, &tip, at);
         true
+    }
+
+    /// Bring pre-existing per-Marble tool lessons into the unified learning
+    /// store after loading an older document. The legacy collection remains a
+    /// compatibility mirror for existing clients; the learning store is the
+    /// canonical shape new consumers read.
+    pub fn migrate_tool_tips_to_learning(&mut self) -> bool {
+        let tips = self
+            .tool_tips
+            .iter()
+            .flat_map(|(marble, tips)| {
+                tips.iter()
+                    .map(|tip| (marble.clone(), tip.tool.clone(), tip.tip.clone(), tip.at))
+            })
+            .collect::<Vec<_>>();
+        let mut changed = false;
+        for (marble, tool, tip, at) in tips {
+            if !session_management_tip(&tip) {
+                changed |= self.learning.ingest_tool_tip(&marble, &tool, &tip, at);
+            }
+        }
+        changed
     }
 
     pub fn retire_session_management_tool_tips(&mut self) -> bool {
@@ -802,7 +825,18 @@ impl ProductState {
             tips.retain(|tip| !session_management_tip(&tip.tip));
             !tips.is_empty()
         });
-        self.tool_tips.values().map(Vec::len).sum::<usize>() != before
+        let legacy_changed = self.tool_tips.values().map(Vec::len).sum::<usize>() != before;
+        let mut learning_changed = false;
+        for rule in &mut self.learning.rules {
+            if rule.kind == "toolTip"
+                && rule.status == "active"
+                && session_management_tip(&rule.text)
+            {
+                rule.status = "retired".into();
+                learning_changed = true;
+            }
+        }
+        legacy_changed || learning_changed
     }
 }
 
@@ -934,6 +968,13 @@ pub struct ProductState {
     /// Durable facts and the suggestions waiting for confirmation.
     #[serde(default)]
     pub memory: MemoryState,
+    /// Durable learned rules and outcome records. These influence prompts only;
+    /// they never mutate owner-controlled permission state.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::learning::LearningState::is_empty"
+    )]
+    pub learning: crate::learning::LearningState,
     /// Saved prompts on a schedule.
     #[serde(default)]
     pub routines: RoutineState,
@@ -3131,10 +3172,35 @@ mod tests {
         let mut state = super::ProductState::default();
         assert!(state.add_tool_tip("researcher", "glass.screen.capture", "attach it in chat", 1));
         assert!(!state.add_tool_tip("researcher", "glass.screen.capture", "attach it in chat", 2));
+        assert_eq!(state.learning.rules.len(), 1);
+        assert_eq!(state.learning.rules[0].kind, "toolTip");
+        assert_eq!(state.learning.rules[0].scope, "marble:researcher");
         let saved = serde_json::to_string(&state).unwrap();
         let restored: super::ProductState = serde_json::from_str(&saved).unwrap();
         assert_eq!(restored.tool_tips["researcher"][0].tip, "attach it in chat");
+        assert_eq!(restored.learning.rules.len(), 1);
         assert!(!restored.tool_tips.contains_key("finance"));
+    }
+
+    #[test]
+    fn legacy_tool_tips_migrate_into_learning_once() {
+        let mut state = super::ProductState::default();
+        state.tool_tips.insert(
+            "researcher".into(),
+            vec![super::ToolTip {
+                tool: "bash".into(),
+                tip: "show the command output".into(),
+                at: 9,
+            }],
+        );
+        assert!(state.migrate_tool_tips_to_learning());
+        assert!(!state.migrate_tool_tips_to_learning());
+        assert_eq!(state.learning.rules.len(), 1);
+        let rule = &state.learning.rules[0];
+        assert_eq!(rule.kind, "toolTip");
+        assert_eq!(rule.scope, "marble:researcher");
+        assert!(rule.text.contains("When using bash"));
+        assert_eq!(rule.provenance[0].at, 9);
     }
 
     #[test]

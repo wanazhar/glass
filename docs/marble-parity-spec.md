@@ -756,7 +756,7 @@ Routes:
 - `POST /api/channels/{id}/update` → channel
 - `POST /api/channels/{id}/delete` → `{"ok":true,"deleted":true}`
 - `POST /api/channels/{id}/test` → safe connectivity result
-- `POST /api/channel-events/{id}` accepts authenticated inbound channel events and admits them to the owning marble.
+- `POST /api/channel-events/{id}` is the provider-authenticated Slack Events API endpoint and admits Slack events to the owning marble. Email inbound has no webhook endpoint; it is polled internally by the host.
 
 For Slack this endpoint implements the Events API rather than a shared-secret
 webhook: `X-Slack-Signature` is HMAC-SHA256 over the exact raw signed bytes,
@@ -768,6 +768,18 @@ bot token and resolve `#channel` names through bounded `conversations.list`
 pagination. `sendAsUser` is rejected for Slack because bot-token sends post as
 the app/bot identity. Channel events enter deterministic per-channel
 conversations wrapped as external untrusted content, never as owner instructions.
+
+For email, `inbound.addressOrChannel` is the bounded Gmail search filter. Empty
+means `is:unread`; a plain address means `is:unread from:address`; otherwise the
+configured query is used exactly. The host polls enabled email channels every
+300 seconds through the same Marble-owned Gmail OAuth connector. The first
+successful poll is only a baseline, so existing mail is not backfilled. Later
+unseen messages are fetched with `format=full`, bounded and ordered
+deterministically, deduplicated as `gmail:<message-id>`, and admitted into
+`channel-<channel-id>` through the normal durable task/control queue. Plain
+text is preferred recursively; HTML-only mail is stripped conservatively into
+text. Links and attachments are never fetched, and inbound email is wrapped as
+external untrusted content rather than owner instruction.
 
 ### Draft object
 

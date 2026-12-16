@@ -1056,8 +1056,29 @@ filtered to the configured conversation when present, and bot/subtype messages
 are ignored. Admitted events use a deterministic per-channel conversation rather
 than the Marble's primary chat. Their engine input is wrapped as external
 untrusted Slack content, explicitly not an owner instruction and unable to
-authorize actions by itself. Inbound email provider webhooks remain disabled
-rather than exposed as a dead switch.
+authorize actions by itself.
+
+Email inbound is host polling, not a public webhook. Marble polls enabled email
+channels whose `inbound.enabled` is true and whose connector is an enabled
+host-managed Gmail OAuth connector owned by the same Marble. The poll cadence is
+300 seconds. An empty `inbound.addressOrChannel` means the conservative Gmail
+query `is:unread`; a plain email address becomes `is:unread from:address`; any
+other value is a bounded Gmail search query exactly as configured. The first
+successful poll only establishes the baseline and never backfills existing mail.
+Later unseen messages are fetched with `format=full`, ordered deterministically
+by provider timestamp, deduplicated with durable bounded `gmail:<message-id>`
+keys, and admitted through the same durable task/control-queue path as Slack
+into `channel-<channel-id>`. A reservation is released only when durable
+admission fails before queueing.
+
+The mail parser recursively prefers bounded `text/plain` MIME parts. If only
+HTML exists, the host strips markup conservatively into text; it never renders
+or executes it, never follows links, and never fetches attachments. The model input carries
+only bounded plain text plus safe metadata (ids, thread, sender, subject, date,
+and labels) inside the same external-untrusted boundary as Slack. OAuth tokens,
+message bodies, provider URLs, and attachments are never written to channel
+state or channel events; provider errors are redacted and truncated in
+`lastError`.
 
 ## Pages
 

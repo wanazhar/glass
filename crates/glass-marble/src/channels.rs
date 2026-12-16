@@ -23,8 +23,9 @@ pub const MAX_DRAFTS_PER_CHANNEL: usize = 100;
 pub const MAX_PENDING_DRAFTS_PER_MARBLE: usize = 50;
 
 /// Inbound routing metadata for one channel. `resolvedChannelId` is cached
-/// provider metadata for a `#name` filter, and `processedEvents` is a bounded
-/// durable idempotency ledger; neither carries secrets or event content.
+/// provider metadata for a `#name` filter, `processedEvents` is a bounded
+/// durable idempotency ledger, and the email fields are polling cursor
+/// metadata; none of them carries secrets or event content.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelInbound {
@@ -38,6 +39,13 @@ pub struct ChannelInbound {
     pub resolved_channel_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub processed_events: Vec<String>,
+    /// Whether the first Gmail listing has been durably consumed as cursor
+    /// initialization. The first poll never backfills old mail.
+    #[serde(default)]
+    pub email_initialized: bool,
+    /// Next wall-clock millisecond at which the internal Gmail poller may run.
+    #[serde(default)]
+    pub next_email_poll_at: u64,
 }
 
 /// Outbound defaults for one channel. The connected account determines the
@@ -87,6 +95,8 @@ impl Channel {
         if let Some(inbound) = document.get_mut("inbound").and_then(Value::as_object_mut) {
             inbound.remove("resolvedChannelId");
             inbound.remove("processedEvents");
+            inbound.remove("emailInitialized");
+            inbound.remove("nextEmailPollAt");
         }
         document
     }
@@ -359,13 +369,21 @@ pub fn send_channel_draft(
 /// Safe connectivity check for one email channel. It verifies vault-backed
 /// Gmail access without sending anything.
 pub fn test_email_channel(store: &StateStore, state: &ProductState, channel: &Channel) -> Value {
-    let inbound = channel.enabled && channel.inbound.enabled;
     let mut outbound = false;
+    let mut inbound_ready = false;
     let mut error = String::new();
     match channel_connector(state, channel) {
         Ok(Some(connector)) if connector.kind == "gmail" && connector.enabled => {
             match crate::oauth::test_connection(store, connector) {
-                Ok(_) => outbound = true,
+                Ok(_) => {
+                    outbound = true;
+                    if channel.inbound.enabled {
+                        match crate::email::test_inbound_access(store, channel, connector) {
+                            Ok(()) => inbound_ready = true,
+                            Err(message) => error = glass_redaction::redact_text(&message),
+                        }
+                    }
+                }
                 Err(message) => error = glass_redaction::redact_text(&message),
             }
         }
@@ -376,8 +394,9 @@ pub fn test_email_channel(store: &StateStore, state: &ProductState, channel: &Ch
     if error.len() > 500 {
         error = error.chars().take(500).collect();
     }
+    let inbound = channel.enabled && channel.inbound.enabled && inbound_ready;
     json!({
-        "ok": outbound,
+        "ok": outbound && (!channel.inbound.enabled || inbound),
         "inbound": inbound,
         "outbound": outbound,
         "error": error,

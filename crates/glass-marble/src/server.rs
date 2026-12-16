@@ -914,7 +914,7 @@ fn normalized_memory_document(snapshot: &ProductState) -> Value {
 /// waits for engine acceptance or executes the model; it only writes the
 /// durable row and performs the bounded in-memory worker queue handoff.
 #[derive(Clone)]
-struct AsyncChannelAdmission {
+pub(crate) struct AsyncChannelAdmission {
     state: Arc<Mutex<ProductState>>,
     state_cache: Arc<RwLock<(u64, Arc<ProductState>)>>,
     store: Option<Arc<StateStore>>,
@@ -934,11 +934,35 @@ fn slack_channel_validation_state(state: &ProductState) -> ProductState {
 }
 
 impl AsyncChannelAdmission {
-    fn lock_state(&self) -> std::sync::MutexGuard<'_, ProductState> {
+    pub(crate) fn new(
+        state: Arc<Mutex<ProductState>>,
+        state_cache: Arc<RwLock<(u64, Arc<ProductState>)>>,
+        store: Option<Arc<StateStore>>,
+        events: EventBus,
+        turn_tx: TurnSender,
+    ) -> Self {
+        Self {
+            state,
+            state_cache,
+            store,
+            events,
+            turn_tx,
+        }
+    }
+
+    pub(crate) fn lock_state(&self) -> std::sync::MutexGuard<'_, ProductState> {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    fn save_state(&self) {
+    pub(crate) fn store(&self) -> Option<&StateStore> {
+        self.store.as_deref()
+    }
+
+    pub(crate) fn events(&self) -> &EventBus {
+        &self.events
+    }
+
+    pub(crate) fn save_state(&self) {
         let snapshot = Arc::new(self.lock_state().clone());
         *self
             .state_cache
@@ -989,7 +1013,7 @@ impl AsyncChannelAdmission {
     /// Queue one channel turn durably, then hand it to the worker without
     /// waiting for engine admission. The worker remains the only place model
     /// execution happens; a paused host uses the same durable control queue as chat.
-    fn admit(
+    pub(crate) fn admit(
         &self,
         channel: &crate::channels::Channel,
         conversation_id: Option<String>,
@@ -3824,19 +3848,13 @@ impl MarbleServer {
                 );
             }
         };
-        if inbound_enabled && kind == crate::channels::CHANNEL_KIND_EMAIL {
-            return Response::json(
-                400,
-                json!({"error":"channel_inbound_unavailable","message":"email inbound is not available"}),
-            );
-        }
         let inbound_address = match inbound_map.get("addressOrChannel") {
             None | Some(Value::Null) => String::new(),
             Some(Value::String(address)) => {
                 let validated = if kind == crate::slack::CHANNEL_KIND_SLACK {
                     crate::slack::validate_optional_slack_target(address)
                 } else {
-                    crate::channels::validate_optional_address(address)
+                    crate::email::validate_email_inbound_filter(address)
                 };
                 match validated {
                     Ok(address) => address,
@@ -3919,6 +3937,8 @@ impl MarbleServer {
                     webhook_path: is_slack.then(|| format!("/api/channel-events/{id}")),
                     resolved_channel_id: None,
                     processed_events: Vec::new(),
+                    email_initialized: false,
+                    next_email_poll_at: 0,
                 },
                 outbound: crate::channels::ChannelOutbound {
                     default_target: outbound_target,
@@ -4058,12 +4078,6 @@ impl MarbleServer {
                 };
                 match Self::channel_bool_field(inbound, "enabled", channel.inbound.enabled) {
                     Ok(false) => channel.inbound.enabled = false,
-                    Ok(true) if channel.kind == crate::channels::CHANNEL_KIND_EMAIL => {
-                        return Response::json(
-                            400,
-                            json!({"error":"channel_inbound_unavailable","message":"email inbound is not available"}),
-                        );
-                    }
                     Ok(true) => channel.inbound.enabled = true,
                     Err(message) => {
                         return Response::json(
@@ -4082,7 +4096,7 @@ impl MarbleServer {
                     let validated = if channel.kind == crate::slack::CHANNEL_KIND_SLACK {
                         crate::slack::validate_optional_slack_target(address)
                     } else {
-                        crate::channels::validate_optional_address(address)
+                        crate::email::validate_email_inbound_filter(address)
                     };
                     match validated {
                         Ok(address) => channel.inbound.address_or_channel = address,
@@ -4155,6 +4169,17 @@ impl MarbleServer {
             } else {
                 channel.inbound.webhook_path = None;
                 channel.inbound.resolved_channel_id = None;
+                let routing_changed = original_channel.connector_id != channel.connector_id
+                    || original_channel.marble_id != channel.marble_id
+                    || original_channel.inbound.address_or_channel
+                        != channel.inbound.address_or_channel;
+                let reenabled = (!original_channel.enabled && channel.enabled)
+                    || (!original_channel.inbound.enabled && channel.inbound.enabled);
+                if routing_changed || reenabled {
+                    channel.inbound.email_initialized = false;
+                    channel.inbound.next_email_poll_at = 0;
+                    channel.inbound.processed_events.clear();
+                }
             }
             let validation_state = if channel.kind == crate::slack::CHANNEL_KIND_SLACK {
                 slack_channel_validation_state(&guard)
@@ -9368,13 +9393,13 @@ impl MarbleServer {
         prompt: String,
         event_key: &str,
     ) -> Result<Value, String> {
-        let admission = AsyncChannelAdmission {
-            state: Arc::clone(&self.state),
-            state_cache: Arc::clone(&self.state_cache),
-            store: self.store.clone(),
-            events: self.events.clone(),
-            turn_tx: self.turn_tx.clone(),
-        };
+        let admission = AsyncChannelAdmission::new(
+            Arc::clone(&self.state),
+            Arc::clone(&self.state_cache),
+            self.store.clone(),
+            self.events.clone(),
+            self.turn_tx.clone(),
+        );
         admission.admit(
             channel,
             Some(format!("channel-{}", channel.id)),
@@ -12019,6 +12044,13 @@ This turn retries stopped work. Use every captured teammate result below instead
 
     pub fn serve(self) -> std::io::Result<()> {
         let server = Arc::new(self);
+        crate::email::spawn_email_channel_poller(AsyncChannelAdmission::new(
+            Arc::clone(&server.state),
+            Arc::clone(&server.state_cache),
+            server.store.clone(),
+            server.events.clone(),
+            server.turn_tx.clone(),
+        ));
         let cache_weak = Arc::downgrade(&server);
         let _ = std::thread::Builder::new()
             .name("glass-marble-read-cache".into())
@@ -14399,6 +14431,8 @@ mod tests {
                     webhook_path: Some("/api/channel-events/channel-slack-1".into()),
                     resolved_channel_id: Some("C123".into()),
                     processed_events: Vec::new(),
+                    email_initialized: false,
+                    next_email_poll_at: 0,
                 },
                 outbound: crate::channels::ChannelOutbound {
                     default_target: "C123".into(),
@@ -14920,8 +14954,29 @@ mod tests {
                 .to_string(),
             )
             .into_parts();
-        assert_eq!(status, 400, "{body}");
-        assert!(body.contains("channel_inbound_unavailable"), "{body}");
+        assert_eq!(status, 202, "{body}");
+        let enabled_created: Value = serde_json::from_str(&body).unwrap();
+        let enabled_channel_id = enabled_created["channel"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(enabled_created["channel"]["inbound"]["enabled"], true);
+        assert!(
+            enabled_created["channel"]["inbound"]
+                .get("webhookPath")
+                .is_none()
+        );
+        let email_event_head =
+            RequestHead::new("POST", &format!("/api/channel-events/{enabled_channel_id}"));
+        let (status, _) = server.handle_request(&email_event_head, "{}").into_parts();
+        assert_eq!(status, 404);
+        let delete_head = RequestHead::new(
+            "POST",
+            &format!("/api/channels/{enabled_channel_id}/delete"),
+        )
+        .with_header("authorization", "Bearer owner-token");
+        let (status, body) = server.handle_request(&delete_head, "").into_parts();
+        assert_eq!(status, 200, "{body}");
 
         let (status, body) = server
             .handle_request(

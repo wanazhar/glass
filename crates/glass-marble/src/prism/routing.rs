@@ -5449,6 +5449,8 @@ for line in sys.stdin:
                 webhook_path: None,
                 resolved_channel_id: None,
                 processed_events: Vec::new(),
+                email_initialized: false,
+                next_email_poll_at: 0,
             },
             outbound: crate::channels::ChannelOutbound {
                 default_target: "owner@example.com".into(),

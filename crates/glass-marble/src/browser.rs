@@ -17,7 +17,7 @@ pub struct BrowserSessionOptions {
     pub xauthority: Option<PathBuf>,
 }
 
-type BrowserClientKey = (
+type BrowserSessionKey = (
     PathBuf,
     Vec<String>,
     Option<String>,
@@ -25,14 +25,7 @@ type BrowserClientKey = (
     Option<String>,
     Option<PathBuf>,
 );
-type BrowserClients = HashMap<BrowserClientKey, Arc<Mutex<Client>>>;
-type BrowserContextKey = (
-    PathBuf,
-    Option<String>,
-    bool,
-    Option<String>,
-    Option<PathBuf>,
-);
+type BrowserClients = HashMap<BrowserSessionKey, Arc<Mutex<Client>>>;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_RESULT_BYTES: usize = 12_000;
@@ -49,12 +42,12 @@ pub struct BrowserPool {
     binary: PathBuf,
     tools: Vec<BrowserTool>,
     clients: Mutex<BrowserClients>,
-    session_options: Mutex<HashMap<PathBuf, BrowserSessionOptions>>,
-    last_used: Mutex<HashMap<BrowserClientKey, Instant>>,
-    snapshots: Mutex<HashMap<BrowserContextKey, String>>,
-    sensitive_snapshots: Mutex<HashSet<BrowserContextKey>>,
-    origins: Mutex<HashMap<BrowserContextKey, String>>,
-    page_urls: Mutex<HashMap<BrowserContextKey, String>>,
+    client_locks: Mutex<HashMap<BrowserSessionKey, Arc<Mutex<()>>>>,
+    last_used: Mutex<HashMap<BrowserSessionKey, Instant>>,
+    snapshots: Mutex<HashMap<BrowserSessionKey, String>>,
+    sensitive_snapshots: Mutex<HashSet<BrowserSessionKey>>,
+    origins: Mutex<HashMap<BrowserSessionKey, String>>,
+    page_urls: Mutex<HashMap<BrowserSessionKey, String>>,
 }
 
 impl BrowserPool {
@@ -81,7 +74,7 @@ impl BrowserPool {
             binary,
             tools,
             clients: Mutex::new(HashMap::new()),
-            session_options: Mutex::new(HashMap::new()),
+            client_locks: Mutex::new(HashMap::new()),
             last_used: Mutex::new(HashMap::new()),
             snapshots: Mutex::new(HashMap::new()),
             sensitive_snapshots: Mutex::new(HashSet::new()),
@@ -94,21 +87,22 @@ impl BrowserPool {
         &self.tools
     }
 
-    fn context_key(&self, workspace: &Path) -> Option<BrowserContextKey> {
+    fn session_key(
+        workspace: &Path,
+        allowed_hosts: &[String],
+        options: &BrowserSessionOptions,
+    ) -> Option<BrowserSessionKey> {
         let workspace = workspace.canonicalize().ok()?;
-        let options = self
-            .session_options
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(&workspace)
-            .cloned()
-            .unwrap_or_default();
+        let mut allowed_hosts = allowed_hosts.to_vec();
+        allowed_hosts.sort();
+        allowed_hosts.dedup();
         Some((
             workspace,
-            options.profile,
+            allowed_hosts,
+            options.profile.clone(),
             options.headed,
-            options.display,
-            options.xauthority,
+            options.display.clone(),
+            options.xauthority.clone(),
         ))
     }
 
@@ -220,12 +214,12 @@ impl BrowserPool {
             return crate::tools::ToolOutcome::error("invalid browser tool name");
         };
         if invalidates_snapshot_before_call(&raw_name, &arguments) {
-            self.invalidate_snapshot(workspace);
+            self.invalidate_snapshot(workspace, allowed_hosts, options);
         }
         let snapshot = if matches!(name, "glass.browser.type" | "glass.browser.fill_form") {
             self.snapshot_for_sensitive_entry(workspace, allowed_hosts, options)
         } else {
-            self.last_snapshot(workspace)
+            self.last_snapshot_for(workspace, allowed_hosts, options)
         };
         if crate::control::browser_secret_entry(name, &arguments, snapshot.as_deref()) {
             return crate::tools::ToolOutcome::error(
@@ -251,16 +245,17 @@ impl BrowserPool {
             object.remove("screenshot");
         }
         if crate::browser::is_act_tool(name) {
-            self.mark_sensitive_snapshot_stale(workspace);
+            self.mark_sensitive_snapshot_stale(workspace, allowed_hosts, options);
         }
         match self.call_with_options(workspace, &raw_name, forwarded, allowed_hosts, options) {
             Ok(mut result) => {
                 if wants_screenshot && result["isError"] != true {
-                    let capture_note = match self.call(
+                    let capture_note = match self.call_with_options(
                         workspace,
                         "browser_screenshot",
                         json!({}),
                         allowed_hosts,
+                        options,
                     ) {
                         Ok(capture) if capture["isError"] != true => {
                             if let (Some(base), Some(extra)) = (
@@ -297,8 +292,9 @@ impl BrowserPool {
                 }
                 let mut origin = origin;
                 if let Ok(workspace) = workspace.canonicalize() {
-                    self.update_page_context(&workspace, &result, allowed_hosts);
-                    if let Some(current) = self.last_origin(&workspace) {
+                    self.update_page_context(&workspace, &result, allowed_hosts, options);
+                    if let Some(current) = self.last_origin_for(&workspace, allowed_hosts, options)
+                    {
                         origin = current;
                     }
                 }
@@ -311,7 +307,7 @@ impl BrowserPool {
                         .filter_map(|item| item["text"].as_str())
                         .collect::<Vec<_>>()
                         .join("\n");
-                    if let Some(key) = self.context_key(workspace) {
+                    if let Some(key) = Self::session_key(workspace, allowed_hosts, options) {
                         let mut snapshots = self
                             .snapshots
                             .lock()
@@ -372,7 +368,7 @@ impl BrowserPool {
                     && (result["isError"] == true || page_context_changed))
                     || invalidates_snapshot_before_call(&raw_name, &arguments)
                 {
-                    self.invalidate_snapshot(workspace);
+                    self.invalidate_snapshot(workspace, allowed_hosts, options);
                 }
                 outcome
             }
@@ -380,15 +376,20 @@ impl BrowserPool {
                 if crate::browser::is_act_tool(name)
                     || invalidates_snapshot_before_call(&raw_name, &arguments)
                 {
-                    self.invalidate_snapshot(workspace);
+                    self.invalidate_snapshot(workspace, allowed_hosts, options);
                 }
                 crate::tools::ToolOutcome::error(error)
             }
         }
     }
 
-    fn invalidate_snapshot(&self, workspace: &Path) {
-        if let Some(key) = self.context_key(workspace) {
+    fn invalidate_snapshot(
+        &self,
+        workspace: &Path,
+        allowed_hosts: &[String],
+        options: &BrowserSessionOptions,
+    ) {
+        if let Some(key) = Self::session_key(workspace, allowed_hosts, options) {
             self.snapshots
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -397,21 +398,31 @@ impl BrowserPool {
         }
     }
 
-    fn invalidate_sensitive_snapshot(&self, key: &BrowserContextKey) {
+    fn invalidate_sensitive_snapshot(&self, key: &BrowserSessionKey) {
         self.sensitive_snapshots
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(key);
     }
 
-    fn mark_sensitive_snapshot_stale(&self, workspace: &Path) {
-        if let Some(key) = self.context_key(workspace) {
+    fn mark_sensitive_snapshot_stale(
+        &self,
+        workspace: &Path,
+        allowed_hosts: &[String],
+        options: &BrowserSessionOptions,
+    ) {
+        if let Some(key) = Self::session_key(workspace, allowed_hosts, options) {
             self.invalidate_sensitive_snapshot(&key);
         }
     }
 
-    fn sensitive_snapshot_is_fresh(&self, workspace: &Path) -> bool {
-        self.context_key(workspace).is_some_and(|key| {
+    fn sensitive_snapshot_is_fresh(
+        &self,
+        workspace: &Path,
+        allowed_hosts: &[String],
+        options: &BrowserSessionOptions,
+    ) -> bool {
+        Self::session_key(workspace, allowed_hosts, options).is_some_and(|key| {
             self.sensitive_snapshots
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -448,8 +459,8 @@ impl BrowserPool {
             return None;
         }
         let workspace = workspace.canonicalize().ok()?;
-        self.update_page_context(&workspace, &result, allowed_hosts);
-        let key = self.context_key(&workspace)?;
+        self.update_page_context(&workspace, &result, allowed_hosts, options);
+        let key = Self::session_key(&workspace, allowed_hosts, options)?;
         self.snapshots
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -467,9 +478,9 @@ impl BrowserPool {
         allowed_hosts: &[String],
         options: &BrowserSessionOptions,
     ) -> Option<String> {
-        let snapshot = self.last_snapshot(workspace)?;
+        let snapshot = self.last_snapshot_for(workspace, allowed_hosts, options)?;
         let Some(url) = snapshot_page_url(&snapshot) else {
-            self.invalidate_snapshot(workspace);
+            self.invalidate_snapshot(workspace, allowed_hosts, options);
             return None;
         };
         let current = self
@@ -485,7 +496,7 @@ impl BrowserPool {
         if current {
             Some(snapshot)
         } else {
-            self.invalidate_snapshot(workspace);
+            self.invalidate_snapshot(workspace, allowed_hosts, options);
             None
         }
     }
@@ -496,7 +507,7 @@ impl BrowserPool {
         allowed_hosts: &[String],
         options: &BrowserSessionOptions,
     ) -> Option<String> {
-        if self.sensitive_snapshot_is_fresh(workspace)
+        if self.sensitive_snapshot_is_fresh(workspace, allowed_hosts, options)
             && let Some(snapshot) =
                 self.cached_snapshot_if_current(workspace, allowed_hosts, options)
         {
@@ -540,7 +551,7 @@ impl BrowserPool {
         // Credential filling uses the raw browser client so secrets never pass
         // through the governed tool transcript. Those direct clicks and form
         // fills bypass execute(), so control evidence must not survive them.
-        self.invalidate_snapshot(workspace);
+        self.invalidate_snapshot(workspace, allowed_hosts, options);
         let call = |workspace: &Path, name: &str, arguments: Value, hosts: &[String]| {
             self.call_with_options(workspace, name, arguments, hosts, options)
         };
@@ -582,7 +593,7 @@ impl BrowserPool {
             .map(|(_, label, secret, _)| (label.clone(), *secret))
             .ok_or("browser sign-in fields could not be filled")?;
         let url = page_url_from_result(&result)
-            .or_else(|| self.current_page_url(workspace, allowed_hosts))
+            .or_else(|| self.current_page_url(workspace, allowed_hosts, options))
             .ok_or("browser sign-in page could not be verified")?;
         if !browser_origin(&url).is_some_and(|current| current == origin) {
             return Err("browser sign-in page changed; ask the person to try again".into());
@@ -636,7 +647,7 @@ impl BrowserPool {
                 return Err("browser sign-in fields could not be refreshed".into());
             }
             let refreshed_url = page_url_from_result(&refreshed)
-                .or_else(|| self.current_page_url(workspace, allowed_hosts))
+                .or_else(|| self.current_page_url(workspace, allowed_hosts, options))
                 .ok_or("browser sign-in page could not be verified")?;
             if !browser_origin(&refreshed_url).is_some_and(|current| current == origin) {
                 return Err("browser sign-in page changed; ask the person to try again".into());
@@ -705,7 +716,7 @@ impl BrowserPool {
         let mut click_retries = 0;
         loop {
             let verified_url = page_url_from_result(&verified)
-                .or_else(|| self.current_page_url(workspace, allowed_hosts));
+                .or_else(|| self.current_page_url(workspace, allowed_hosts, options));
             let url_changed = verified_url
                 .as_deref()
                 .is_some_and(|verified_url| verified_url != url);
@@ -766,7 +777,7 @@ impl BrowserPool {
                 );
             }
             let current_url = page_url_from_result(&verified)
-                .or_else(|| self.current_page_url(workspace, allowed_hosts));
+                .or_else(|| self.current_page_url(workspace, allowed_hosts, options));
             let complete = current_url
                 .as_deref()
                 .is_some_and(|current_url| current_url != url)
@@ -813,7 +824,7 @@ impl BrowserPool {
                 );
             }
         }
-        self.invalidate_snapshot(workspace);
+        self.invalidate_snapshot(workspace, allowed_hosts, options);
         Ok(())
     }
 
@@ -824,18 +835,13 @@ impl BrowserPool {
         arguments: Value,
         allowed_hosts: &[String],
     ) -> Result<Value, String> {
-        let options = workspace
-            .canonicalize()
-            .ok()
-            .and_then(|workspace| {
-                self.session_options
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .get(&workspace)
-                    .cloned()
-            })
-            .unwrap_or_default();
-        self.call_with_options(workspace, name, arguments, allowed_hosts, &options)
+        self.call_with_options(
+            workspace,
+            name,
+            arguments,
+            allowed_hosts,
+            &BrowserSessionOptions::default(),
+        )
     }
 
     pub fn call_with_options(
@@ -849,37 +855,50 @@ impl BrowserPool {
         if !self.tools.iter().any(|tool| tool.name == name) {
             return Err(format!("unknown browser tool {name}"));
         }
-        let workspace = workspace
-            .canonicalize()
-            .map_err(|error| format!("browser workspace is unavailable: {error}"))?;
-        self.session_options
+        let key = Self::session_key(workspace, allowed_hosts, options)
+            .ok_or("browser workspace is unavailable")?;
+        let workspace = key.0.clone();
+        let allowed_hosts = key.1.clone();
+        self.evict_idle(Instant::now());
+        let existing = self
+            .clients
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .insert(workspace.clone(), options.clone());
-        self.evict_idle(Instant::now());
-        let key = (
-            workspace.clone(),
-            allowed_hosts.to_vec(),
-            options.profile.clone(),
-            options.headed,
-            options.display.clone(),
-            options.xauthority.clone(),
-        );
-        let client = {
-            let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
-            clients.retain(|(root, hosts, ..), _| {
-                root != &workspace || hosts.as_slice() == allowed_hosts
-            });
-            if let Some(client) = clients.get(&key) {
-                Arc::clone(client)
+            .get(&key)
+            .map(Arc::clone);
+        let client = if let Some(client) = existing {
+            client
+        } else {
+            let spawn_lock = {
+                let mut locks = self
+                    .client_locks
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                locks
+                    .entry(key.clone())
+                    .or_insert_with(|| Arc::new(Mutex::new(())))
+                    .clone()
+            };
+            let _spawn_guard = spawn_lock.lock().unwrap_or_else(|error| error.into_inner());
+            let existing = self
+                .clients
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get(&key)
+                .map(Arc::clone);
+            if let Some(client) = existing {
+                client
             } else {
                 let client = Arc::new(Mutex::new(Client::spawn(
                     &self.binary,
                     Some(&workspace),
-                    allowed_hosts,
+                    &allowed_hosts,
                     options,
                 )?));
-                clients.insert(key.clone(), Arc::clone(&client));
+                self.clients
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .insert(key.clone(), Arc::clone(&client));
                 client
             }
         };
@@ -930,10 +949,6 @@ impl BrowserPool {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|(root, ..), _| root != workspace);
-        self.session_options
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(workspace);
         self.last_used
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -957,7 +972,16 @@ impl BrowserPool {
     }
 
     pub fn last_snapshot(&self, workspace: &Path) -> Option<String> {
-        let key = self.context_key(workspace)?;
+        self.last_snapshot_for(workspace, &[], &BrowserSessionOptions::default())
+    }
+
+    pub(crate) fn last_snapshot_for(
+        &self,
+        workspace: &Path,
+        allowed_hosts: &[String],
+        options: &BrowserSessionOptions,
+    ) -> Option<String> {
+        let key = Self::session_key(workspace, allowed_hosts, options)?;
         self.snapshots
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -966,7 +990,16 @@ impl BrowserPool {
     }
 
     pub fn last_origin(&self, workspace: &Path) -> Option<String> {
-        let key = self.context_key(workspace)?;
+        self.last_origin_for(workspace, &[], &BrowserSessionOptions::default())
+    }
+
+    pub(crate) fn last_origin_for(
+        &self,
+        workspace: &Path,
+        allowed_hosts: &[String],
+        options: &BrowserSessionOptions,
+    ) -> Option<String> {
+        let key = Self::session_key(workspace, allowed_hosts, options)?;
         self.origins
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -996,10 +1029,6 @@ impl BrowserPool {
         self.clients
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clear();
-        self.session_options
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
             .clear();
         self.last_used
             .lock()
@@ -1046,47 +1075,45 @@ impl BrowserPool {
             expired
         };
         if !expired.is_empty() {
-            let inactive_workspaces = {
-                let mut clients = self
-                    .clients
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                clients.retain(|key, _| !expired.contains(key));
-                expired
-                    .iter()
-                    .map(|(workspace, ..)| workspace.clone())
-                    .filter(|workspace| !clients.keys().any(|(root, ..)| root == workspace))
-                    .collect::<std::collections::HashSet<_>>()
-            };
+            self.clients
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .retain(|key, _| !expired.contains(key));
             self.snapshots
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .retain(|(workspace, ..), _| !inactive_workspaces.contains(workspace));
+                .retain(|key, _| !expired.contains(key));
             self.sensitive_snapshots
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .retain(|(workspace, ..)| !inactive_workspaces.contains(workspace));
+                .retain(|key| !expired.contains(key));
             self.origins
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .retain(|(workspace, ..), _| !inactive_workspaces.contains(workspace));
+                .retain(|key, _| !expired.contains(key));
             self.page_urls
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .retain(|(workspace, ..), _| !inactive_workspaces.contains(workspace));
+                .retain(|key, _| !expired.contains(key));
         }
     }
 
-    fn current_page_url(&self, workspace: &Path, allowed_hosts: &[String]) -> Option<String> {
+    fn current_page_url(
+        &self,
+        workspace: &Path,
+        allowed_hosts: &[String],
+        options: &BrowserSessionOptions,
+    ) -> Option<String> {
         self.tools
             .iter()
             .any(|tool| tool.name == "browser_tabs")
             .then(|| {
-                self.call(
+                self.call_with_options(
                     workspace,
                     "browser_tabs",
                     json!({"action":"list"}),
                     allowed_hosts,
+                    options,
                 )
                 .ok()
             })
@@ -1094,13 +1121,19 @@ impl BrowserPool {
             .and_then(|result| page_url_from_result(&result))
     }
 
-    fn update_page_context(&self, workspace: &Path, result: &Value, allowed_hosts: &[String]) {
+    fn update_page_context(
+        &self,
+        workspace: &Path,
+        result: &Value,
+        allowed_hosts: &[String],
+        options: &BrowserSessionOptions,
+    ) {
         let current = page_url_from_result(result)
-            .or_else(|| self.current_page_url(workspace, allowed_hosts));
+            .or_else(|| self.current_page_url(workspace, allowed_hosts, options));
         let Some(current) = current else {
             return;
         };
-        let Some(key) = self.context_key(workspace) else {
+        let Some(key) = Self::session_key(workspace, allowed_hosts, options) else {
             return;
         };
         let previous = self
@@ -2869,7 +2902,7 @@ for line in sys.stdin:
                 })
                 .collect(),
             clients: Mutex::new(HashMap::new()),
-            session_options: Mutex::new(HashMap::new()),
+            client_locks: Mutex::new(HashMap::new()),
             last_used: Mutex::new(HashMap::new()),
             snapshots: Mutex::new(HashMap::new()),
             sensitive_snapshots: Mutex::new(HashSet::new()),
@@ -3245,10 +3278,14 @@ for line in sys.stdin:
                 .unwrap()
                 .contains("--policy-allow-host example.com")
         );
-        assert_eq!(pool.client_count(), 1);
+        assert_eq!(
+            pool.client_count(),
+            2,
+            "distinct host policies keep isolated browser children alive side by side"
+        );
         pool.call(&other_workspace, "browser_snapshot", json!({}), &[])
             .unwrap();
-        assert_eq!(pool.client_count(), 2);
+        assert_eq!(pool.client_count(), 3);
         let expired_key = (
             workspace.canonicalize().unwrap(),
             Vec::new(),
@@ -3289,6 +3326,186 @@ for line in sys.stdin:
                 failed.text
             );
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parallel_profile_sessions_keep_clients_and_snapshots_distinct() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "marble-browser-parallel-profiles-{}",
+            crate::next_request_id()
+        ));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let binary = root.join("glass-browser");
+        let script = r#"#!/usr/bin/env python3
+import json, sys
+profile = "incognito"
+if "--profile" in sys.argv:
+    profile = sys.argv[sys.argv.index("--profile") + 1]
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "notifications/initialized":
+        continue
+    if method == "initialize":
+        result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"fake","version":"1"}}
+    elif method == "tools/list":
+        result = {"tools":[
+            {"name":"browser_snapshot","description":"Snapshot.","inputSchema":{"type":"object","properties":{}}},
+            {"name":"browser_navigate","description":"Navigate.","inputSchema":{"type":"object","properties":{}}}
+        ]}
+    elif method == "tools/call":
+        name = request["params"]["name"]
+        if name == "browser_snapshot":
+            page = {"url":"https://example.test/" + profile,"elements":[{"role":"button","name":"Save","reference":"r1:n1"}]}
+            result = {"content":[{"type":"text","text":json.dumps(page)}]}
+        else:
+            page = {"url":"https://example.test/" + profile + "/next"}
+            result = {"content":[{"type":"text","text":json.dumps(page)}]}
+    else:
+        continue
+    print(json.dumps({"jsonrpc":"2.0","id":request["id"],"result":result}), flush=True)
+"#;
+        std::fs::write(&binary, script).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pool = BrowserPool::new(binary).unwrap();
+        let alpha = BrowserSessionOptions {
+            profile: Some("alpha-main".into()),
+            ..Default::default()
+        };
+        let beta = BrowserSessionOptions {
+            profile: Some("beta-main".into()),
+            ..Default::default()
+        };
+
+        for options in [&alpha, &beta] {
+            let outcome = pool.execute_configured_with_options(
+                &workspace,
+                "glass.browser.snapshot",
+                json!({}),
+                false,
+                &[],
+                options,
+            );
+            assert!(!outcome.is_error);
+        }
+        assert_eq!(pool.client_count(), 2);
+        assert!(
+            pool.last_snapshot_for(&workspace, &[], &alpha)
+                .unwrap()
+                .contains("alpha-main")
+        );
+        assert!(
+            pool.last_snapshot_for(&workspace, &[], &beta)
+                .unwrap()
+                .contains("beta-main")
+        );
+
+        let navigated = pool.execute_configured_with_options(
+            &workspace,
+            "glass.browser.navigate",
+            json!({"url":"https://example.test/alpha-next"}),
+            false,
+            &[],
+            &alpha,
+        );
+        assert!(!navigated.is_error);
+        assert!(pool.last_snapshot_for(&workspace, &[], &alpha).is_none());
+        assert!(
+            pool.last_snapshot_for(&workspace, &[], &beta)
+                .unwrap()
+                .contains("beta-main"),
+            "alpha's navigation must not invalidate beta's independent control evidence"
+        );
+        pool.release(&workspace);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn distinct_parallel_sessions_start_without_serializing_on_the_pool() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "marble-browser-parallel-start-{}",
+            crate::next_request_id()
+        ));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let binary = root.join("glass-browser");
+        let events = root.join("starts.log");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys, time
+events_path = {events:?}
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "notifications/initialized":
+        continue
+    if method == "initialize":
+        with open(events_path, "a") as output:
+            output.write("start " + str(os.getpid()) + "\n")
+        time.sleep(0.4)
+        with open(events_path, "a") as output:
+            output.write("end " + str(os.getpid()) + "\n")
+        result = {{"protocolVersion":"2024-11-05","capabilities":{{}},"serverInfo":{{"name":"fake","version":"1"}}}}
+    elif method == "tools/list":
+        result = {{"tools":[{{"name":"browser_snapshot","description":"Snapshot.","inputSchema":{{"type":"object","properties":{{}}}}}}]}}
+    elif method == "tools/call":
+        result = {{"content":[{{"type":"text","text":"{{\"url\":\"https://example.test\"}}"}}]}}
+    else:
+        continue
+    print(json.dumps({{"jsonrpc":"2.0","id":request["id"],"result":result}}), flush=True)
+"#,
+            events = events.to_string_lossy()
+        );
+        std::fs::write(&binary, script).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pool = Arc::new(BrowserPool::new(binary).unwrap());
+        let alpha = BrowserSessionOptions {
+            profile: Some("alpha-main".into()),
+            ..Default::default()
+        };
+        let beta = BrowserSessionOptions {
+            profile: Some("beta-main".into()),
+            ..Default::default()
+        };
+
+        std::thread::scope(|scope| {
+            for options in [alpha, beta] {
+                let pool = Arc::clone(&pool);
+                let workspace = workspace.clone();
+                scope.spawn(move || {
+                    let outcome = pool.execute_configured_with_options(
+                        &workspace,
+                        "glass.browser.snapshot",
+                        json!({}),
+                        false,
+                        &[],
+                        &options,
+                    );
+                    assert!(!outcome.is_error);
+                });
+            }
+        });
+
+        let lines = std::fs::read_to_string(&events)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let parallel_starts = &lines[lines.len() - 4..];
+        assert!(
+            parallel_starts[1].starts_with("start "),
+            "the second distinct browser session began before the first startup finished: {lines:?}"
+        );
+        assert_eq!(pool.client_count(), 2);
+        pool.release(&workspace);
         let _ = std::fs::remove_dir_all(root);
     }
 

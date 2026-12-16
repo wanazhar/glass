@@ -223,7 +223,7 @@ impl BrowserPool {
             self.invalidate_snapshot(workspace);
         }
         let snapshot = if matches!(name, "glass.browser.type" | "glass.browser.fill_form") {
-            self.snapshot_for_sensitive_entry(workspace, allowed_hosts)
+            self.snapshot_for_sensitive_entry(workspace, allowed_hosts, options)
         } else {
             self.last_snapshot(workspace)
         };
@@ -419,9 +419,20 @@ impl BrowserPool {
         })
     }
 
-    fn refresh_snapshot(&self, workspace: &Path, allowed_hosts: &[String]) -> Option<String> {
+    fn refresh_snapshot(
+        &self,
+        workspace: &Path,
+        allowed_hosts: &[String],
+        options: &BrowserSessionOptions,
+    ) -> Option<String> {
         let result = self
-            .call(workspace, "browser_snapshot", json!({}), allowed_hosts)
+            .call_with_options(
+                workspace,
+                "browser_snapshot",
+                json!({}),
+                allowed_hosts,
+                options,
+            )
             .ok()?;
         if result["isError"] == true {
             return None;
@@ -454,6 +465,7 @@ impl BrowserPool {
         &self,
         workspace: &Path,
         allowed_hosts: &[String],
+        options: &BrowserSessionOptions,
     ) -> Option<String> {
         let snapshot = self.last_snapshot(workspace)?;
         let Some(url) = snapshot_page_url(&snapshot) else {
@@ -461,11 +473,12 @@ impl BrowserPool {
             return None;
         };
         let current = self
-            .call(
+            .call_with_options(
                 workspace,
                 "browser_verify",
                 json!({"url": url, "timeoutMs": 100}),
                 allowed_hosts,
+                options,
             )
             .ok()
             .is_some_and(|result| result["isError"] != true);
@@ -481,13 +494,15 @@ impl BrowserPool {
         &self,
         workspace: &Path,
         allowed_hosts: &[String],
+        options: &BrowserSessionOptions,
     ) -> Option<String> {
         if self.sensitive_snapshot_is_fresh(workspace)
-            && let Some(snapshot) = self.cached_snapshot_if_current(workspace, allowed_hosts)
+            && let Some(snapshot) =
+                self.cached_snapshot_if_current(workspace, allowed_hosts, options)
         {
             return Some(snapshot);
         }
-        self.refresh_snapshot(workspace, allowed_hosts)
+        self.refresh_snapshot(workspace, allowed_hosts, options)
     }
 
     pub(crate) fn snapshot_for_control(
@@ -496,16 +511,17 @@ impl BrowserPool {
         tool: &str,
         arguments: &Value,
         allowed_hosts: &[String],
+        options: &BrowserSessionOptions,
     ) -> Option<String> {
         if matches!(tool, "glass.browser.type" | "glass.browser.fill_form") {
-            return self.snapshot_for_sensitive_entry(workspace, allowed_hosts);
+            return self.snapshot_for_sensitive_entry(workspace, allowed_hosts, options);
         }
-        if let Some(snapshot) = self.cached_snapshot_if_current(workspace, allowed_hosts)
+        if let Some(snapshot) = self.cached_snapshot_if_current(workspace, allowed_hosts, options)
             && crate::control::browser_snapshot_covers_action(tool, arguments, &snapshot)
         {
             return Some(snapshot);
         }
-        let snapshot = self.refresh_snapshot(workspace, allowed_hosts)?;
+        let snapshot = self.refresh_snapshot(workspace, allowed_hosts, options)?;
         crate::control::browser_snapshot_covers_action(tool, arguments, &snapshot)
             .then_some(snapshot)
     }
@@ -516,6 +532,7 @@ impl BrowserPool {
         origin: &str,
         credentials: &std::collections::BTreeMap<String, String>,
         allowed_hosts: &[String],
+        options: &BrowserSessionOptions,
     ) -> Result<(), String> {
         if !origin.starts_with("https://") || credentials.is_empty() {
             return Err("browser sign-in is unavailable for this page".into());
@@ -524,8 +541,10 @@ impl BrowserPool {
         // through the governed tool transcript. Those direct clicks and form
         // fills bypass execute(), so control evidence must not survive them.
         self.invalidate_snapshot(workspace);
-        let result = self
-            .call(workspace, "browser_snapshot", json!({}), allowed_hosts)
+        let call = |workspace: &Path, name: &str, arguments: Value, hosts: &[String]| {
+            self.call_with_options(workspace, name, arguments, hosts, options)
+        };
+        let result = call(workspace, "browser_snapshot", json!({}), allowed_hosts)
             .map_err(|_| "browser sign-in fields could not be refreshed")?;
         if result["isError"] == true {
             return Err("browser sign-in fields could not be refreshed".into());
@@ -593,27 +612,25 @@ impl BrowserPool {
             let target = candidates[0]["id"]
                 .as_str()
                 .ok_or("browser sign-in fields changed; ask the person to try again")?;
-            let filled = self
-                .call(
-                    workspace,
-                    "browser_fill_form",
-                    json!({"fields":[{"target":browser_ref_target(target),"value":value}]}),
-                    allowed_hosts,
+            let filled = call(
+                workspace,
+                "browser_fill_form",
+                json!({"fields":[{"target":browser_ref_target(target),"value":value}]}),
+                allowed_hosts,
+            )
+            .map_err(|error| {
+                format!(
+                    "browser sign-in fields could not be filled: {}",
+                    redact_sign_in_error(error, credentials)
                 )
-                .map_err(|error| {
-                    format!(
-                        "browser sign-in fields could not be filled: {}",
-                        redact_sign_in_error(error, credentials)
-                    )
-                })?;
+            })?;
             if filled["isError"] == true {
                 return Err(format!(
                     "browser sign-in fields could not be filled: {}",
                     redact_sign_in_error(browser_result_error(&filled), credentials)
                 ));
             }
-            let refreshed = self
-                .call(workspace, "browser_snapshot", json!({}), allowed_hosts)
+            let refreshed = call(workspace, "browser_snapshot", json!({}), allowed_hosts)
                 .map_err(|_| "browser sign-in fields could not be refreshed")?;
             if refreshed["isError"] == true {
                 return Err("browser sign-in fields could not be refreshed".into());
@@ -645,36 +662,33 @@ impl BrowserPool {
         let focused_target = focused_targets[0]["id"]
             .as_str()
             .ok_or("browser sign-in fields changed; ask the person to try again")?;
-        let focused = self
-            .call(
-                workspace,
-                "browser_click",
-                json!({"target":browser_ref_target(focused_target)}),
-                allowed_hosts,
+        let focused = call(
+            workspace,
+            "browser_click",
+            json!({"target":browser_ref_target(focused_target)}),
+            allowed_hosts,
+        )
+        .map_err(|error| {
+            format!(
+                "browser sign-in field could not be focused: {}",
+                redact_sign_in_error(error, credentials)
             )
-            .map_err(|error| {
-                format!(
-                    "browser sign-in field could not be focused: {}",
-                    redact_sign_in_error(error, credentials)
-                )
-            })?;
+        })?;
         if focused["isError"] == true {
             return Err(format!(
                 "browser sign-in field could not be focused: {}",
                 redact_sign_in_error(browser_result_error(&focused), credentials)
             ));
         }
-        let _ = self.call(
+        let _ = call(
             workspace,
             "browser_press_key",
             json!({"key":"Enter"}),
             allowed_hosts,
         );
-        let mut verified = self
-            .call(workspace, "browser_snapshot", json!({}), allowed_hosts)
-            .map_err(
-                |_| "browser sign-in could not be verified: the page snapshot is unavailable",
-            )?;
+        let mut verified = call(workspace, "browser_snapshot", json!({}), allowed_hosts).map_err(
+            |_| "browser sign-in could not be verified: the page snapshot is unavailable",
+        )?;
         let mut snapshot = verified["content"]
             .as_array()
             .into_iter()
@@ -708,7 +722,7 @@ impl BrowserPool {
             let target = browser_sign_in_submit_target(&snapshot).ok_or(
                 "browser sign-in did not complete: submit control is not uniquely identifiable",
             )?;
-            let submitted = self.call(
+            let submitted = call(
                 workspace,
                 "browser_click",
                 json!({"target":target}),
@@ -730,11 +744,9 @@ impl BrowserPool {
                 click_retries += 1;
             }
 
-            verified = self
-                .call(workspace, "browser_snapshot", json!({}), allowed_hosts)
-                .map_err(
-                    |_| "browser sign-in could not be verified: the page snapshot is unavailable",
-                )?;
+            verified = call(workspace, "browser_snapshot", json!({}), allowed_hosts).map_err(
+                |_| "browser sign-in could not be verified: the page snapshot is unavailable",
+            )?;
             if verified["isError"] == true {
                 return Err(
                     "browser sign-in could not be verified: the page snapshot is unavailable"
@@ -779,11 +791,9 @@ impl BrowserPool {
                 ));
             }
             std::thread::sleep(std::time::Duration::from_millis(300));
-            verified = self
-                .call(workspace, "browser_snapshot", json!({}), allowed_hosts)
-                .map_err(
-                    |_| "browser sign-in could not be verified: the page snapshot is unavailable",
-                )?;
+            verified = call(workspace, "browser_snapshot", json!({}), allowed_hosts).map_err(
+                |_| "browser sign-in could not be verified: the page snapshot is unavailable",
+            )?;
             if verified["isError"] == true {
                 return Err(
                     "browser sign-in could not be verified: the page snapshot is unavailable"
@@ -2455,6 +2465,7 @@ for line in sys.stdin:
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         let pool = BrowserPool::new(binary).unwrap();
         let click = json!({"target":"ref=r1:n1"});
+        let options = BrowserSessionOptions::default();
 
         assert!(
             !pool
@@ -2462,7 +2473,7 @@ for line in sys.stdin:
                 .is_error
         );
         assert!(
-            pool.snapshot_for_control(&workspace, "glass.browser.click", &click, &[])
+            pool.snapshot_for_control(&workspace, "glass.browser.click", &click, &[], &options)
                 .is_some()
         );
         assert_eq!(
@@ -2474,7 +2485,10 @@ for line in sys.stdin:
             "an unchanged cached snapshot should answer control classification"
         );
 
-        assert!(pool.snapshot_for_sensitive_entry(&workspace, &[]).is_some());
+        assert!(
+            pool.snapshot_for_sensitive_entry(&workspace, &[], &options)
+                .is_some()
+        );
         assert_eq!(
             std::fs::read_to_string(&calls)
                 .unwrap()
@@ -2490,7 +2504,7 @@ for line in sys.stdin:
                 .is_error
         );
         assert!(
-            pool.snapshot_for_control(&workspace, "glass.browser.click", &click, &[])
+            pool.snapshot_for_control(&workspace, "glass.browser.click", &click, &[], &options)
                 .is_some()
         );
         assert_eq!(
@@ -2502,13 +2516,17 @@ for line in sys.stdin:
             "an inert action must not invalidate ordinary control evidence"
         );
 
-        assert!(pool.snapshot_for_sensitive_entry(&workspace, &[]).is_some());
+        assert!(
+            pool.snapshot_for_sensitive_entry(&workspace, &[], &options)
+                .is_some()
+        );
         assert!(
             pool.snapshot_for_control(
                 &workspace,
                 "glass.browser.click",
                 &json!({"target":"ref=r1:n9"}),
                 &[],
+                &options,
             )
             .is_none(),
             "an opaque target missing from a fresh snapshot must fail closed"
@@ -2576,6 +2594,7 @@ for line in sys.stdin:
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         let pool = BrowserPool::new(binary).unwrap();
         let click = json!({"target":"ref=r1:n1"});
+        let options = BrowserSessionOptions::default();
 
         assert!(
             !pool
@@ -2583,12 +2602,12 @@ for line in sys.stdin:
                 .is_error
         );
         assert!(
-            pool.snapshot_for_control(&workspace, "glass.browser.click", &click, &[])
+            pool.snapshot_for_control(&workspace, "glass.browser.click", &click, &[], &options)
                 .is_some(),
             "a failed freshness probe must fall back to a fresh snapshot"
         );
         assert!(
-            pool.snapshot_for_control(&workspace, "glass.browser.click", &click, &[])
+            pool.snapshot_for_control(&workspace, "glass.browser.click", &click, &[], &options)
                 .is_some()
         );
         let calls = std::fs::read_to_string(&calls).unwrap();
@@ -3076,9 +3095,13 @@ for line in sys.stdin:
             ),
         ]);
 
-        if let Err(error) =
-            pool.fill_approved_credentials(&workspace, "https://login.example", &credentials, &[])
-        {
+        if let Err(error) = pool.fill_approved_credentials(
+            &workspace,
+            "https://login.example",
+            &credentials,
+            &[],
+            &BrowserSessionOptions::default(),
+        ) {
             panic!("approved fake sign-in was rejected: {error}");
         }
         let signed_in = pool.execute(&workspace, "glass.browser.get_text", json!({}));
@@ -3086,8 +3109,14 @@ for line in sys.stdin:
         assert!(signed_in.text.contains("signed-in content"));
         assert!(!signed_in.text.contains("PRIVATE-CREDENTIAL-VALUE"));
         assert!(
-            pool.fill_approved_credentials(&workspace, "http://login.example", &credentials, &[],)
-                .is_err()
+            pool.fill_approved_credentials(
+                &workspace,
+                "http://login.example",
+                &credentials,
+                &[],
+                &BrowserSessionOptions::default(),
+            )
+            .is_err()
         );
 
         pool.release(&workspace);
@@ -3403,8 +3432,14 @@ for line in sys.stdin:
                 "FIXTURE-PASSWORD-DO-NOT-LOG".to_owned(),
             ),
         ]);
-        pool.fill_approved_credentials(&workspace, &origin, &credentials, &[])
-            .expect("approved credentials should submit through the same browser child");
+        pool.fill_approved_credentials(
+            &workspace,
+            &origin,
+            &credentials,
+            &[],
+            &BrowserSessionOptions::default(),
+        )
+        .expect("approved credentials should submit through the same browser child");
         assert!(pool.last_snapshot(&workspace).is_none());
         let signed_in = pool.execute(&workspace, "glass.browser.get_text", json!({}));
         assert!(!signed_in.is_error, "the resumed browser read failed");
@@ -3518,8 +3553,14 @@ for line in sys.stdin:
                 "SuperSecretPassword!".to_owned(),
             ),
         ]);
-        pool.fill_approved_credentials(&workspace, origin, &credentials, &[])
-            .expect("the real sign-in flow did not complete");
+        pool.fill_approved_credentials(
+            &workspace,
+            origin,
+            &credentials,
+            &[],
+            &BrowserSessionOptions::default(),
+        )
+        .expect("the real sign-in flow did not complete");
         let signed_in = pool.execute(&workspace, "glass.browser.get_text", json!({}));
         assert!(!signed_in.is_error, "the signed-in page could not be read");
         assert!(

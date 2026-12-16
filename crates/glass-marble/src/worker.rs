@@ -44,8 +44,23 @@ pub fn lane_marble_router(
     pool: std::sync::Weak<crate::prism::PrismPool>,
 ) -> Result<(crate::tools::ToolRouter, Arc<Mutex<String>>), MarbleError> {
     let turn_marble = Arc::new(Mutex::new("marble".to_string()));
+    let browser_headed = desktop.is_some();
+    let browser_profile = {
+        let pool = pool.clone();
+        let turn_marble = turn_marble.clone();
+        Arc::new(move || {
+            let owner = turn_marble
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone();
+            pool.upgrade()
+                .map(|pool| pool.browser_profile_name(&owner))
+                .unwrap_or_else(|| crate::accounts::default_profile_name(&owner))
+        })
+    };
     let router = crate::tools::ToolRouter::new(root)?
         .with_desktop(desktop)
+        .with_browser_profile_source(browser_headed, browser_profile)
         .with_marble({
             let root = root.to_path_buf();
             let turn_marble = turn_marble.clone();
@@ -1691,6 +1706,86 @@ impl TurnRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lane_browser_profile_tracks_the_turn_marble() {
+        let root = std::env::temp_dir().join(format!(
+            "marble-lane-browser-profile-{}",
+            crate::next_request_id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let (router, turn_marble) =
+            lane_marble_router(&root, None, std::sync::Weak::new()).unwrap();
+
+        assert_eq!(
+            router.browser_options().profile,
+            Some(crate::accounts::default_profile_name("marble"))
+        );
+        *turn_marble.lock().unwrap() = "atlas".to_string();
+        assert_eq!(
+            router.browser_options().profile,
+            Some(crate::accounts::default_profile_name("atlas"))
+        );
+        assert!(!router.browser_options().headed);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lane_browser_calls_use_the_turn_marble_profile() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "marble-lane-browser-spawn-{}",
+            crate::next_request_id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let binary = root.join("glass-browser");
+        let calls = root.join("browser-args.log");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+calls_path = {calls:?}
+with open(calls_path, "a") as output:
+    output.write(" ".join(sys.argv[1:]) + "\n")
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "notifications/initialized":
+        continue
+    if method == "initialize":
+        result = {{"protocolVersion":"2024-11-05","capabilities":{{}},"serverInfo":{{"name":"fake","version":"1"}}}}
+    elif method == "tools/list":
+        result = {{"tools":[{{"name":"browser_snapshot","description":"Snapshot.","inputSchema":{{"type":"object","properties":{{}}}}}}]}}
+    elif method == "tools/call":
+        result = {{"content":[{{"type":"text","text":"{{\"url\":\"https://example.test\"}}"}}]}}
+    else:
+        continue
+    print(json.dumps({{"jsonrpc":"2.0","id":request["id"],"result":result}}), flush=True)
+"#,
+            calls = calls.to_string_lossy()
+        );
+        std::fs::write(&binary, script).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (router, turn_marble) =
+            lane_marble_router(&root, None, std::sync::Weak::new()).unwrap();
+        *turn_marble.lock().unwrap() = "atlas".to_string();
+        let router =
+            router.with_browser(Arc::new(crate::browser::BrowserPool::new(binary).unwrap()));
+        let outcome = router.execute("glass.browser.snapshot", &json!({}));
+        assert!(!outcome.is_error, "the fake browser snapshot failed");
+
+        let profile = crate::accounts::default_profile_name("atlas");
+        let args = std::fs::read_to_string(&calls).unwrap();
+        let profile_spawn = args
+            .lines()
+            .find(|line| line.contains(&format!("--profile {profile}")))
+            .unwrap_or_else(|| panic!("no browser child used {profile}: {args:?}"));
+        assert!(!profile_spawn.contains("--incognito"));
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     fn lane_with(load: usize) -> Option<LaneRuntime> {
         let (sender, _receiver) = TurnInbox::channel();

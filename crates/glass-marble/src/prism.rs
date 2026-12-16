@@ -2862,6 +2862,16 @@ impl PrismPool {
         }
     }
 
+    pub(crate) fn browser_profile_name(&self, marble_id: &str) -> String {
+        self.lock_state()
+            .browser_profiles
+            .iter()
+            .filter(|profile| profile.marble_id == marble_id)
+            .max_by_key(|profile| (profile.last_used_at, profile.created_at, profile.id.clone()))
+            .map(|profile| profile.path_safe_name.clone())
+            .unwrap_or_else(|| crate::accounts::default_profile_name(marble_id))
+    }
+
     /// Engine in one of a marble's slots, started on first use. Slot zero keeps
     /// the marble's original session store; later slots keep theirs under
     /// `lanes/<n>` inside it.
@@ -2882,18 +2892,7 @@ impl PrismPool {
         {
             return Ok(engine);
         }
-        let browser_profile = {
-            let state = self.lock_state();
-            state
-                .browser_profiles
-                .iter()
-                .filter(|profile| profile.marble_id == marble.id)
-                .max_by_key(|profile| {
-                    (profile.last_used_at, profile.created_at, profile.id.clone())
-                })
-                .map(|profile| profile.path_safe_name.clone())
-                .unwrap_or_else(|| crate::accounts::default_profile_name(&marble.id))
-        };
+        let browser_profile = self.browser_profile_name(&marble.id);
         let router = ToolRouter::new(root)
             .map_err(|error| format!("cannot open {}'s workspace: {error}", marble.name))?
             .with_browser_opt(self.browser.clone())

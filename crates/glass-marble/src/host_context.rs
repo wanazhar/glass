@@ -1,7 +1,7 @@
 //! Live self-model and host facts injected into a Marble's turn instructions.
 
 use crate::toolbook::ToolInfo;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 pub struct HostFacts {
@@ -217,6 +217,91 @@ fn desktop_entry_hidden(contents: &str) -> bool {
     })
 }
 
+fn executable_file(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn executable_in_search_paths(name: &str, search_paths: &[PathBuf], home: Option<&Path>) -> bool {
+    if name.is_empty() || name.contains(['/', '\\']) {
+        return false;
+    }
+    search_paths
+        .iter()
+        .map(|root| root.join(name))
+        .chain(home.map(|home| home.join(".local").join("bin").join(name)))
+        .any(|path| executable_file(&path))
+}
+
+/// Whether one operator CLI is directly runnable by the host. Detection only
+/// inspects executable metadata; it never opens the CLI's configuration or
+/// credential files.
+pub fn executable_available(name: &str) -> bool {
+    let search_paths = std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+        .unwrap_or_default();
+    executable_in_search_paths(
+        name,
+        &search_paths,
+        std::env::var_os("HOME").as_deref().map(Path::new),
+    )
+}
+
+/// Machine-readable self-knowledge for clients and agents. Every boolean is
+/// about the running host, not the product aspiration: a missing browser,
+/// desktop proxy or CLI is reported as absent.
+pub fn capability_document(
+    browser_available: bool,
+    desktop_available: bool,
+    core_available: bool,
+    tools: Vec<String>,
+) -> Value {
+    let mut build = crate::build_info::document();
+    build["commit"] = json!(crate::build_info::GIT_COMMIT);
+    let mut tools = tools;
+    if core_available {
+        tools.extend(
+            crate::tools::CORE_TOOLS
+                .iter()
+                .map(|name| (*name).to_owned()),
+        );
+    }
+    tools.sort_unstable();
+    tools.dedup();
+    json!({
+        "capabilities": {
+            "bash": core_available,
+            "browser": browser_available,
+            "desktop": desktop_available,
+            "cli": {
+                "devin": executable_available("devin"),
+                "codex": executable_available("codex"),
+                "claude": executable_available("claude"),
+                "gh": executable_available("gh"),
+                "git": executable_available("git"),
+            },
+            "connectors": true,
+            "webrtc": desktop_available,
+        },
+        "tools": tools,
+        "limits": {"maxParallelEngines": crate::prism::MARBLE_ENGINES},
+        "build": build,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,5 +350,55 @@ mod tests {
         assert!(block.contains("never hand desktop work"));
         assert!(block.contains("focused:true means type now"));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_detection_uses_only_real_executable_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root =
+            std::env::temp_dir().join(format!("marble-cli-detect-{}", crate::next_request_id()));
+        let bin = root.join("bin");
+        let home = root.join("home");
+        std::fs::create_dir_all(home.join(".local").join("bin")).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("plain"), "not executable").unwrap();
+        let executable = home.join(".local").join("bin").join("local-tool");
+        std::fs::write(&executable, "#!/bin/sh\n").unwrap();
+        let mut permissions = executable.metadata().unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&executable, permissions).unwrap();
+
+        let search = vec![bin];
+        assert!(!executable_in_search_paths("plain", &search, Some(&home)));
+        assert!(executable_in_search_paths(
+            "local-tool",
+            &search,
+            Some(&home)
+        ));
+        assert!(!executable_in_search_paths("missing", &search, Some(&home)));
+        assert!(!executable_in_search_paths(
+            "../plain",
+            &search,
+            Some(&home)
+        ));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn capability_document_reports_the_running_host_not_aspirations() {
+        let document = capability_document(false, false, true, vec!["glass.task.list".into()]);
+        assert_eq!(document["capabilities"]["bash"], true);
+        assert_eq!(document["capabilities"]["browser"], false);
+        assert_eq!(document["capabilities"]["desktop"], false);
+        assert_eq!(document["capabilities"]["webrtc"], false);
+        assert_eq!(document["capabilities"]["connectors"], true);
+        assert_eq!(document["limits"]["maxParallelEngines"], 4);
+        let tools = document["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|tool| tool == "bash"));
+        assert!(tools.iter().any(|tool| tool == "glass.task.list"));
+        assert!(document["build"]["version"].as_str().is_some());
+        assert_eq!(document["build"]["commit"], crate::build_info::GIT_COMMIT);
     }
 }

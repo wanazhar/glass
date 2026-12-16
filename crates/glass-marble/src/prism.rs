@@ -1594,7 +1594,7 @@ struct PrismEngine {
 /// How many chats one marble works on at the same time. Turns have no time cap,
 /// so a long task holds its engine; a second chat, a hand-off or an ask to the
 /// same marble starts on another engine instead of waiting behind it.
-const MARBLE_ENGINES: usize = 4;
+pub(crate) const MARBLE_ENGINES: usize = 4;
 
 /// One turn's claim on a marble chat. Releasing it lets the next message
 /// queued for that chat start.

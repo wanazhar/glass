@@ -341,6 +341,27 @@ select the next wave. In Everyone the host reserves each wave's order before
 the engines start, so mirrored replies still appear in selection order rather
 than completion order.
 
+A new owner message in an active group or Everyone lane is recorded immediately
+and no longer cancels that round. By default it is treated as a correction: the
+response carries `steered:true` and `steeredTurns`, running member engines are
+passed it through Core's steer channel when their exact turns are active, and it
+is also explicit context in the next wave boundary. Explicit mentions move those
+members to the front of the next routing decision; replacement wording such as
+“instead”, “take over”, or “don't ask” drops only the unstarted part of the
+original route. In-flight member turns still finish, completed replies stay
+visible as context for any explicitly requested revision, and explicit stop
+remains the cancellation path. Because Everyone placeholders are reserved only
+after a boundary selects a wave, respondents removed before they start never receive a
+placeholder; respondents already in flight settle normally rather than
+disappearing.
+
+A genuinely independent message can be marked with `{"independent":true}` or
+`{"intent":"new"}`. It is still recorded immediately, but the response carries
+`queued:true` and `queuedBehind:"round"`, and the lane admits it as a follow-on
+round after the active lane exits instead of mixing it into the correction
+context. Steering and queued follow-ons reuse the existing round turn budget and
+four-at-a-time wave cap, and never duplicate a member inside one parallel wave.
+
 ## Tooling
 
 A marble reaches for two kinds of tool, and the difference matters to anyone
@@ -1052,10 +1073,10 @@ recognition rather than falling back to a network service.
 | `/api/prism/marbles/{id}/update` | POST | Change a marble's name, role, shape, hue, or workspace |
 | `/api/prism/marbles/{id}/remove` | POST | Take a marble off the roster; its conversation stays |
 | `/api/prism/dispatch` | POST | Hand one prompt to several marbles at once (`text`, optional `marbles`) |
-| `/api/everyone` | GET / POST | Read the shared timeline (`after` timestamp), or send a message (`text`); mentions select who answers |
+| `/api/everyone` | GET / POST | Read the shared timeline (`after` timestamp), or send a message (`text`); mentions select who answers. While a round is active the response distinguishes `steered` corrections from independent messages marked `independent:true`/`intent:"new"` and returned as `queued` |
 | `/api/everyone/clear` | POST | Clear the shared timeline without deleting individual chats |
 | `/api/events?since=N` | GET | Server-sent events with an immediate `: connected` comment, a `hello` event announcing the current `cursor`, bounded replay (from zero if the requested cursor is ahead of the host), and a keepalive comment every 15 seconds |
-| `/api/turns` | POST | Admit a durable turn (`202` accepted or queued), hold it while paused, or apply an explicit memory command. Optional `marbleId` selects a named Marble, including before its first chat; memory belongs to that Marble and held messages retain the target |
+| `/api/turns` | POST | Admit a durable turn (`202` accepted or queued), hold it while paused, or apply an explicit memory command. Optional `marbleId` selects a named Marble, including before its first chat; memory belongs to that Marble and held messages retain the target. Group-thread messages use the same `steered`/`queued` round response as Everyone |
 | `/api/turns/steer` | POST | Correct the running turn (`text`, optional `taskId` and `conversationId`) |
 | `/api/turns/retry` | POST | Repeat the newest failed, cancelled, or interrupted turn (`taskId` or `conversationId` to choose one) |
 | `/api/tasks/{id}/cancel` | POST | Remove a queued task before execution (`200`, cancelled), or request cancellation of a running task (`202`); settled tasks return `409`, unknown tasks `404` |

@@ -1109,10 +1109,20 @@ Agent tools:
 
 Group rounds may run member proposals in parallel up to the engine pool limit.
 `marble.ask` and `marble.delegate` are valid inside group rounds, subject to
-the existing depth/count loop guards. A new owner message steers a running
-round at the next phase boundary; only an explicit stop cancels it. Every
-council is rendered as one inline card with collapsed proposals, vote tally,
-decision and dissent.
+the existing depth/count loop guards. A new owner message in an active round is
+recorded immediately and does not cancel in-flight member turns. By default it
+is a correction: the response carries `steered:true` plus the count of active
+engines it was passed to immediately, and the next wave includes it in history,
+context, and routing. Explicit owner mentions reorder the next wave, while
+clear replacement wording supersedes only unstarted original responders;
+in-flight turns finish and their placeholders settle. Explicitly named members
+may revise in a later wave with their finished replies still in context, but no
+member is duplicated inside one parallel wave. An independent owner message
+marked `{"independent":true}` or `{"intent":"new"}` is recorded at once,
+returns `queued:true` with `queuedBehind:"round"`, and starts as a follow-on
+round after the current lane exits. Only an explicit stop cancels the
+round. Every council is rendered as one inline card with collapsed proposals,
+vote tally, decision and dissent.
 
 ## Learning, outcomes, and affect
 

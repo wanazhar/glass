@@ -1519,10 +1519,73 @@ pub(crate) struct RoutineFire {
 
 /// One end of a marble-to-marble ask: the reply text or why there is none.
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingRoundKind {
+    /// A correction to work already running. It is offered to active engines
+    /// immediately and injected into the next wave's routing/context.
+    Steer,
+    /// An independent owner message. It is recorded at once but remains queued
+    /// behind the active round instead of interrupting it.
+    Queued,
+}
+
+/// An owner message recorded while a round is active. The row is already in
+/// the transcript; this lane copy carries the input needed if it still needs a
+/// follow-on round after the current lane exits.
+#[derive(Clone)]
+struct PendingRoundMessage {
+    kind: PendingRoundKind,
+    entry_id: String,
+    text: String,
+    client: Option<crate::state::ClientMessage>,
+    zone: Option<String>,
+    attachments: Vec<AttachmentRecord>,
+    /// Explicitly addressed members, in owner mention order. Empty means the
+    /// correction is for the round as a whole rather than a routing redirect.
+    route_ids: Vec<String>,
+    /// Replacement language such as "instead" or "take over" supersedes the
+    /// unstarted portion of the original route; additive mentions only reorder.
+    replaces_route: bool,
+}
+
+#[derive(Default)]
+struct GroupLaneState {
+    latest: Option<Arc<AtomicBool>>,
+    steering: VecDeque<PendingRoundMessage>,
+}
+
 #[derive(Default)]
 struct GroupLane {
     running: Mutex<()>,
-    latest: Mutex<Option<Arc<AtomicBool>>>,
+    state: Mutex<GroupLaneState>,
+}
+
+impl GroupLane {
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, GroupLaneState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Corrections currently waiting for a wave boundary. They stay queued
+    /// until a real wave is selected so an empty round cannot consume them.
+    fn peek_steering(&self) -> Vec<PendingRoundMessage> {
+        self.lock_state()
+            .steering
+            .iter()
+            .filter(|message| message.kind == PendingRoundKind::Steer)
+            .cloned()
+            .collect()
+    }
+
+    fn consume_steering(&self, entry_ids: &std::collections::HashSet<String>) {
+        let mut state = self.lock_state();
+        state.steering.retain(|message| {
+            message.kind != PendingRoundKind::Steer || !entry_ids.contains(&message.entry_id)
+        });
+    }
+
+    fn push_front_follow_on(&self, message: PendingRoundMessage) {
+        self.lock_state().steering.push_front(message);
+    }
 }
 
 struct GroupTurn<'a> {
@@ -1581,9 +1644,14 @@ enum RoundScope {
 }
 
 enum RoundSource<'a> {
-    New,
+    New {
+        independent: bool,
+    },
     Retry(Box<TaskRecord>),
     Held(&'a str),
+    /// A steering row that was already recorded while an earlier round was
+    /// active. It resumes as a follow-on without duplicating the user row.
+    Steering(&'a PendingRoundMessage),
 }
 
 pub(crate) struct HeldRound {
@@ -1595,6 +1663,12 @@ pub(crate) struct HeldRound {
 pub(crate) struct StartedRound {
     pub held: Option<HeldRound>,
     pub answering: Vec<String>,
+    /// The message joined an active round instead of replacing it.
+    pub steered: bool,
+    /// Active member engines the correction was passed to immediately.
+    pub steered_turns: usize,
+    /// The independent message is waiting behind the active round.
+    pub queued: bool,
 }
 
 struct EveryoneRound {
@@ -1758,6 +1832,151 @@ fn ordered_round_mentions<'a>(text: &str, agents: &'a [PrismMarble]) -> Vec<&'a 
     mentioned.into_iter().map(|(_, _, agent)| agent).collect()
 }
 
+/// Whether the owner's wording supersedes the unstarted part of the original
+/// route rather than merely adding someone to it. This deliberately stays a
+/// small deterministic vocabulary: the host must not need a second model call
+/// before it can stop treating a redirected responder as expected.
+fn steering_replaces_route(text: &str) -> bool {
+    let text = text.to_lowercase();
+    [
+        "instead",
+        "rather than",
+        "take over",
+        "redirect",
+        "change of plan",
+        "new plan",
+        "don't ask",
+        "do not ask",
+        "dont ask",
+        "skip ",
+        "drop ",
+    ]
+    .iter()
+    .any(|phrase| text.contains(phrase))
+}
+
+/// Explicit member targets in a steering message. Automatic Everyone routing
+/// is deliberately not a redirect: a correction like "use the other file" is
+/// for the whole active round even when the keyword scorer would have chosen
+/// one specialist for it as a fresh message.
+fn steering_route_ids(state: &ProductState, scope: &RoundScope, text: &str) -> Vec<String> {
+    match scope {
+        RoundScope::Everyone(_) => {
+            let route = crate::everyone::plan(state, text);
+            if route.mode == crate::everyone::RoutingMode::Automatic {
+                Vec::new()
+            } else {
+                route.ids
+            }
+        }
+        RoundScope::Group(_) => {
+            let Some(group) = scope
+                .record(state)
+                .ok()
+                .and_then(|record| record.group.as_ref())
+            else {
+                return Vec::new();
+            };
+            let agents: Vec<_> = group
+                .members
+                .iter()
+                .filter_map(|id| {
+                    if id == "marble" {
+                        Some(state.prism.default_marble())
+                    } else {
+                        state.prism.get(id).cloned()
+                    }
+                })
+                .collect();
+            let mut ids: Vec<_> = ordered_round_mentions(text, &agents)
+                .into_iter()
+                .map(|agent| agent.id.clone())
+                .collect();
+            let lowered = text.trim_start().to_lowercase();
+            if (lowered.starts_with("everyone,")
+                || lowered.starts_with("everyone:")
+                || lowered.contains("@everyone"))
+                && ids.is_empty()
+            {
+                ids = agents.into_iter().map(|agent| agent.id).collect();
+            }
+            ids
+        }
+    }
+}
+
+/// Running member turns in one group/Everyone lane that can receive an owner
+/// correction through Core's existing steer channel. Routed ticket sessions are
+/// excluded: peer work belongs to its own ticket chain and is steered by the
+/// member that opened it, not directly by the owner message.
+fn round_steer_requests(
+    state: &ProductState,
+    thread: &str,
+    text: &str,
+    route_ids: &[String],
+) -> Vec<(String, SteerRequest)> {
+    let mut seen = HashSet::new();
+    state
+        .tasks
+        .iter()
+        .filter(|task| {
+            task.status == "running"
+                && task.owner == "prism"
+                && crate::everyone::is_session(&task.conversation_id)
+                && crate::everyone::scoped_thread(&task.conversation_id) == Some(thread)
+                && (route_ids.is_empty() || route_ids.iter().any(|id| id == &task.marble_id))
+                && seen.insert(task.id.clone())
+        })
+        .map(|task| {
+            (
+                task.marble_id.clone(),
+                SteerRequest {
+                    conversation_id: task.conversation_id.clone(),
+                    task_id: task.id.clone(),
+                    text: text.to_owned(),
+                    pebble: None,
+                },
+            )
+        })
+        .collect()
+}
+
+/// Apply explicit owner redirection before selecting a boundary wave. Later
+/// steering messages win by moving their targets to the front in mention order;
+/// replacement wording discards only the unstarted original route. A member
+/// explicitly named again may speak in a later wave, but never twice inside the
+/// same joined parallel wave; earlier replies remain in that member's context
+/// so a revision builds on finished work rather than restarting it.
+fn apply_steering_route(
+    steering: &[PendingRoundMessage],
+    pending_route: &mut VecDeque<String>,
+    visited: &mut Vec<String>,
+) {
+    for message in steering {
+        if message.route_ids.is_empty() {
+            continue;
+        }
+        let redirected: HashSet<&str> = message.route_ids.iter().map(String::as_str).collect();
+        let existing: Vec<_> = if message.replaces_route {
+            Vec::new()
+        } else {
+            pending_route
+                .iter()
+                .filter(|id| !redirected.contains(id.as_str()))
+                .cloned()
+                .collect()
+        };
+        pending_route.clear();
+        for id in &message.route_ids {
+            if !pending_route.iter().any(|known| known == id) {
+                pending_route.push_back(id.clone());
+            }
+        }
+        pending_route.extend(existing);
+        visited.retain(|id| !redirected.contains(id.as_str()));
+    }
+}
+
 /// Choose one wave of member turns whose input does not depend on another
 /// reply in the same wave. Routed responders are independent by construction;
 /// later handoff targets depend only on the wave that named them. The wave is
@@ -1809,18 +2028,16 @@ fn select_round_wave(
         // context rather than being started again.
     }
 
-    if everyone {
-        // Owner-selected route members belong to the original routing phase,
-        // even when the wave cap carries some of them into a later execution
-        // wave. They keep mention order ahead of handoffs generated by the
-        // first speakers.
-        while selected.len() < capacity {
-            let Some(id) = pending_route.pop_front() else {
-                break;
-            };
-            if let Some(agent) = agents.iter().find(|agent| agent.id == id) {
-                push_round_candidate(agent, String::new(), visited, &mut selected, capacity);
-            }
+    // Owner-selected route members belong to the original routing phase, even
+    // when the wave cap carries some of them into a later execution wave. They
+    // keep mention order ahead of handoffs generated by the first speakers.
+    // Group rounds start with an empty queue; owner steering can fill it.
+    while selected.len() < capacity {
+        let Some(id) = pending_route.pop_front() else {
+            break;
+        };
+        if let Some(agent) = agents.iter().find(|agent| agent.id == id) {
+            push_round_candidate(agent, String::new(), visited, &mut selected, capacity);
         }
     }
 
@@ -1862,11 +2079,13 @@ fn select_round_wave(
     }
 
     if first_wave {
-        // Automatic group-thread routing still opens with Lead alone. Other
-        // members depend on Lead's routing or on the phase that just settled;
-        // they are not independent proposals merely because their cards say
-        // they can speak when relevant.
-        if let Some(lead) = agents.iter().find(|agent| agent.id == "lead") {
+        // An explicit owner route is already a complete first wave. Without
+        // one, automatic group-thread routing still opens with Lead alone;
+        // other members depend on Lead's routing or on the phase that just
+        // settled rather than speaking merely because their cards allow it.
+        if selected.is_empty()
+            && let Some(lead) = agents.iter().find(|agent| agent.id == "lead")
+        {
             push_round_candidate(lead, String::new(), visited, &mut selected, capacity);
         }
         return selected;
@@ -2238,16 +2457,16 @@ impl PrismPool {
         client: Option<crate::state::ClientMessage>,
         zone: Option<String>,
         attachments: Vec<AttachmentRecord>,
-    ) -> Result<(), (u16, &'static str)> {
+        independent: bool,
+    ) -> Result<StartedRound, (u16, &'static str)> {
         self.start_round(
             RoundScope::Group(thread),
             text,
             client,
             zone,
-            RoundSource::New,
+            RoundSource::New { independent },
             attachments,
         )
-        .map(|_| ())
     }
 
     pub(crate) fn start_everyone_round(
@@ -2257,13 +2476,14 @@ impl PrismPool {
         client: Option<crate::state::ClientMessage>,
         zone: Option<String>,
         attachments: Vec<AttachmentRecord>,
+        independent: bool,
     ) -> Result<StartedRound, (u16, &'static str)> {
         self.start_round(
             RoundScope::Everyone(thread),
             text,
             client,
             zone,
-            RoundSource::New,
+            RoundSource::New { independent },
             attachments,
         )
     }
@@ -2303,19 +2523,23 @@ impl PrismPool {
             .clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let round_id = format!("group-round-{}", crate::next_request_id());
-        let entry_id = client.as_ref().map_or_else(
-            || match source {
-                RoundSource::Held(id) => id.to_owned(),
-                _ => format!("entry-{}", crate::next_request_id()),
-            },
-            |message| message.entry_id.clone(),
-        );
-        let mut latest = lane.latest.lock().unwrap_or_else(|e| e.into_inner());
+        let entry_id = match source {
+            RoundSource::Steering(message) => message.entry_id.clone(),
+            _ => client.as_ref().map_or_else(
+                || match source {
+                    RoundSource::Held(id) => id.to_owned(),
+                    _ => format!("entry-{}", crate::next_request_id()),
+                },
+                |message| message.entry_id.clone(),
+            ),
+        };
+        let mut lane_state = lane.lock_state();
         let (snapshot, route, answering) = {
             let mut state = self.lock_state();
             scope.record(&state)?;
             if state.control.paused {
-                if !matches!(source, RoundSource::New) || !matches!(scope, RoundScope::Everyone(_))
+                if !matches!(source, RoundSource::New { .. })
+                    || !matches!(scope, RoundScope::Everyone(_))
                 {
                     return Err((409, "admission_paused"));
                 }
@@ -2352,7 +2576,7 @@ impl PrismPool {
                 return Err((409, "agent_not_in_everyone"));
             }
             if let RoundSource::Held(id) = source {
-                if latest.is_some() {
+                if lane_state.latest.is_some() {
                     return Err((409, "round_busy"));
                 }
                 let index = state
@@ -2368,6 +2592,64 @@ impl PrismPool {
                 }
                 state.control.queue.remove(index);
             }
+            if let RoundSource::New { independent } = source
+                && lane_state.latest.is_some()
+            {
+                // A follow-up in the same lane never cancels work merely by
+                // arriving. Corrections are offered to active member engines
+                // immediately and injected into the next boundary; independent
+                // messages are recorded now but remain queued behind the round.
+                let kind = if independent {
+                    PendingRoundKind::Queued
+                } else {
+                    PendingRoundKind::Steer
+                };
+                let route_ids = if independent {
+                    Vec::new()
+                } else {
+                    steering_route_ids(&state, &scope, &text)
+                };
+                let steer_requests = if kind == PendingRoundKind::Steer {
+                    round_steer_requests(&state, scope.thread(), &text, &route_ids)
+                } else {
+                    Vec::new()
+                };
+                Self::record_round_message(
+                    &mut state,
+                    &scope,
+                    entry_id.clone(),
+                    &text,
+                    client.clone(),
+                    None,
+                    &attachments,
+                );
+                lane_state.steering.push_back(PendingRoundMessage {
+                    kind,
+                    entry_id,
+                    text: text.clone(),
+                    client,
+                    zone,
+                    attachments,
+                    replaces_route: kind == PendingRoundKind::Steer
+                        && steering_replaces_route(&text),
+                    route_ids,
+                });
+                state.bump();
+                let snapshot = state.clone();
+                drop(state);
+                drop(lane_state);
+                self.persist(&snapshot);
+                let steered_turns = steer_requests
+                    .into_iter()
+                    .filter(|(marble_id, request)| self.steer(marble_id, request.clone()))
+                    .count();
+                return Ok(StartedRound {
+                    steered: kind == PendingRoundKind::Steer,
+                    steered_turns,
+                    queued: kind == PendingRoundKind::Queued,
+                    ..Default::default()
+                });
+            }
             let route = if matches!(scope, RoundScope::Everyone(_)) {
                 crate::everyone::ensure_conversation(&mut state);
                 Some(match &source {
@@ -2381,19 +2663,30 @@ impl PrismPool {
             let answering = routing
                 .as_ref()
                 .map_or_else(Vec::new, |note| note.names.clone());
-            if let Some(previous) = latest.replace(cancel.clone()) {
+            if let Some(previous) = lane_state.latest.replace(cancel.clone()) {
                 previous.store(true, Ordering::Relaxed);
             }
             self.cancels.register(&round_id, cancel.clone());
-            Self::record_round_message(
-                &mut state,
-                &scope,
-                entry_id.clone(),
-                &text,
-                client,
-                routing,
-                &attachments,
-            );
+            if matches!(source, RoundSource::Steering(_)) {
+                if let Some(routing) = routing
+                    && let Some(entry) = state
+                        .transcript
+                        .iter_mut()
+                        .find(|entry| entry.id == entry_id)
+                {
+                    entry.routing = Some(routing);
+                }
+            } else {
+                Self::record_round_message(
+                    &mut state,
+                    &scope,
+                    entry_id.clone(),
+                    &text,
+                    client,
+                    routing,
+                    &attachments,
+                );
+            }
             state.bump();
             (state.clone(), route, answering)
         };
@@ -2411,7 +2704,11 @@ impl PrismPool {
                 serde_json::to_value(entry).unwrap(),
             );
         }
-        drop(latest);
+        drop(lane_state);
+        let seed_route = match &source {
+            RoundSource::Steering(message) => message.route_ids.clone(),
+            _ => Vec::new(),
+        };
         let retry = match source {
             RoundSource::Retry(task) => Some(task),
             _ => None,
@@ -2426,26 +2723,69 @@ impl PrismPool {
                 &text,
                 zone.as_deref(),
                 &cancel,
+                &lane,
                 everyone_round.as_ref(),
+                &seed_route,
                 &attachments,
             );
             pool.cancels.forget(&round_id);
-            let mut latest = lane.latest.lock().unwrap_or_else(|e| e.into_inner());
-            if latest
-                .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(current, &cancel))
-            {
-                *latest = None;
-            }
-            drop(latest);
+            let follow_on = {
+                let mut lane_state = lane.lock_state();
+                let current = lane_state
+                    .latest
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &cancel));
+                let follow_on = if cancel.load(Ordering::Relaxed) {
+                    // An explicit stop ends the work it targeted. Stale
+                    // corrections must not leak into a later unrelated round.
+                    lane_state.steering.clear();
+                    None
+                } else {
+                    lane_state.steering.pop_front()
+                };
+                // Keep the finished flag installed while a follow-on is being
+                // admitted. That closes the race where a new message could
+                // otherwise start a competing round before the queued owner
+                // input had replaced it; start_round replaces this flag below.
+                if current && follow_on.is_none() {
+                    lane_state.latest = None;
+                }
+                follow_on
+            };
             drop(running);
-            if let RoundScope::Everyone(thread) = scope {
+            let mut follow_on_started = false;
+            if let Some(message) = follow_on {
+                let started = pool.start_round(
+                    scope.clone(),
+                    message.text.clone(),
+                    message.client.clone(),
+                    message.zone.clone(),
+                    RoundSource::Steering(&message),
+                    message.attachments.clone(),
+                );
+                match started {
+                    Ok(_) => follow_on_started = true,
+                    Err(_) => {
+                        lane.push_front_follow_on(message);
+                        let mut lane_state = lane.lock_state();
+                        if lane_state
+                            .latest
+                            .as_ref()
+                            .is_some_and(|current| Arc::ptr_eq(current, &cancel))
+                        {
+                            lane_state.latest = None;
+                        }
+                    }
+                }
+            }
+            if !follow_on_started && let RoundScope::Everyone(thread) = scope {
                 pool.resume_held_everyone(&thread);
             }
         });
         Ok(StartedRound {
             held: None,
             answering,
+            ..Default::default()
         })
     }
 
@@ -2483,7 +2823,9 @@ impl PrismPool {
         message: &str,
         zone: Option<&str>,
         cancel: &Arc<AtomicBool>,
+        lane: &Arc<GroupLane>,
         everyone_round: Option<&EveryoneRound>,
+        seed_route: &[String],
         attachments: &[AttachmentRecord],
     ) {
         let thread = scope.thread();
@@ -2494,7 +2836,7 @@ impl PrismPool {
         let mut replies = Vec::<(String, String)>::new();
         let mut pending_route: VecDeque<String> = route
             .map(|route| route.ids.iter().cloned().collect())
-            .unwrap_or_default();
+            .unwrap_or_else(|| seed_route.iter().cloned().collect());
         let mut pending_handoffs = VecDeque::new();
         // Explicitly selected responders keep their places. Handoffs can fill
         // the rest of the same four-turn budget used by ordinary group chats.
@@ -2508,12 +2850,15 @@ impl PrismPool {
         let everyone_entry = everyone.then_some(entry_id);
         let retry_task_id = retry.map(|task| task.id.as_str());
         let round_run_id = crate::next_request_id();
+        let mut round_attachments = attachments.to_vec();
 
         while turns_attempted < turn_budget {
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
             let capacity = MARBLE_ENGINES.min(turn_budget - turns_attempted);
+            let steering = lane.peek_steering();
+            apply_steering_route(&steering, &mut pending_route, &mut visited);
             let wave = {
                 let state = self.lock_state();
                 let Ok(record) = scope.record(&state) else {
@@ -2554,6 +2899,21 @@ impl PrismPool {
                 if candidates.is_empty() {
                     Vec::new()
                 } else {
+                    for message in &steering {
+                        round_attachments.extend(message.attachments.clone());
+                    }
+                    let steering_context = if steering.is_empty() {
+                        String::new()
+                    } else {
+                        let corrections = steering
+                            .iter()
+                            .map(|message| format!("- {}", message.text))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        format!(
+                            "\nOwner steering received while the round was running. Apply it from this phase boundary; do not treat it as a competing request or restart finished work:\n{corrections}"
+                        )
+                    };
                     let available = state
                         .prism
                         .marbles
@@ -2620,6 +2980,7 @@ impl PrismPool {
                                 context.push_str(parent);
                             }
                             context.push_str(&recovered_context);
+                            context.push_str(&steering_context);
                             let round_reservation = everyone.then(|| {
                                 format!("round:{round_run_id}:{}", candidate.agent.id)
                             });
@@ -2632,6 +2993,14 @@ impl PrismPool {
                         .collect::<Vec<_>>()
                 }
             };
+            if !wave.is_empty() {
+                lane.consume_steering(
+                    &steering
+                        .iter()
+                        .map(|message| message.entry_id.clone())
+                        .collect(),
+                );
+            }
             if wave.is_empty() {
                 break;
             }
@@ -2659,6 +3028,7 @@ impl PrismPool {
                 self.persist(&snapshot);
             }
 
+            let wave_attachments = round_attachments.as_slice();
             let results = std::thread::scope(|threads| {
                 let mut handles = Vec::new();
                 for turn in &wave {
@@ -2694,7 +3064,7 @@ impl PrismPool {
                                 round_reservation: turn.round_reservation.as_deref(),
                                 retry_task_id,
                             }),
-                            attachments,
+                            wave_attachments,
                             None,
                         )
                     }));
@@ -2950,7 +3320,48 @@ impl PrismPool {
     }
 
     pub fn resume_held(self: &Arc<Self>) -> usize {
-        self.resume_held_turns(None)
+        self.resume_pending_round_follow_ons() + self.resume_held_turns(None)
+    }
+
+    /// Start owner input that was left behind a finished lane while admission
+    /// was paused or closing. The rows already exist; this only admits the
+    /// oldest one per idle lane and keeps the rest in order behind it.
+    fn resume_pending_round_follow_ons(self: &Arc<Self>) -> usize {
+        let lanes: Vec<_> = self
+            .groups
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .map(|(scope, lane)| (scope.clone(), Arc::clone(lane)))
+            .collect();
+        let mut admitted = 0;
+        for (scope, lane) in lanes {
+            let message = {
+                let mut lane_state = lane.lock_state();
+                if lane_state.latest.is_some() {
+                    None
+                } else {
+                    lane_state.steering.pop_front()
+                }
+            };
+            let Some(message) = message else {
+                continue;
+            };
+            let started = self.start_round(
+                scope,
+                message.text.clone(),
+                message.client.clone(),
+                message.zone.clone(),
+                RoundSource::Steering(&message),
+                message.attachments.clone(),
+            );
+            if started.is_ok() {
+                admitted += 1;
+            } else {
+                lane.push_front_follow_on(message);
+            }
+        }
+        admitted
     }
 
     pub(crate) fn resume_held_private(self: &Arc<Self>, chat: &str) -> usize {
@@ -5480,7 +5891,7 @@ mod tests {
         }));
         pool.lock_state().control.paused = true;
         let hold = |text: &str| {
-            pool.start_everyone_round(thread.clone(), text.into(), None, None, Vec::new())
+            pool.start_everyone_round(thread.clone(), text.into(), None, None, Vec::new(), false)
                 .unwrap()
                 .held
                 .unwrap()
@@ -5499,7 +5910,7 @@ mod tests {
             RoundSource::Held(&second),
             Vec::new(),
         );
-        if let Some(cancel) = lane.latest.lock().unwrap().as_ref() {
+        if let Some(cancel) = lane.lock_state().latest.as_ref() {
             cancel.store(true, Ordering::Relaxed);
         }
         assert!(matches!(stale_dispatch, Err((409, "queue_entry_not_head"))));
@@ -5514,6 +5925,190 @@ mod tests {
             [&first, &second]
         );
         assert!(state.transcript.is_empty());
+    }
+
+    fn steering_test_pool(state: ProductState) -> Arc<PrismPool> {
+        let root = std::env::temp_dir();
+        Arc::new(PrismPool::new(PrismPoolParts {
+            factory: Arc::new(|| panic!("steering admission tests do not start engines")),
+            cwd: root.clone(),
+            sessions: root.clone(),
+            state: Arc::new(Mutex::new(state)),
+            store: None,
+            live: LiveStore::in_data_dir(&root),
+            events: EventBus::default(),
+            cancels: CancelRegistry::default(),
+            approvals: ApprovalInbox::default(),
+            timeout: Duration::from_secs(1),
+        }))
+    }
+
+    #[test]
+    fn an_owner_correction_is_recorded_without_cancelling_the_active_round() {
+        let mut state = ProductState::default();
+        state.prism.install_template();
+        let thread = state.start_everyone_thread("FIFO").id;
+        let scope = RoundScope::Everyone(thread.clone());
+        let pool = steering_test_pool(state);
+        let lane = pool
+            .groups
+            .lock()
+            .unwrap()
+            .entry(scope)
+            .or_default()
+            .clone();
+        let active_cancel = Arc::new(AtomicBool::new(false));
+        lane.lock_state().latest = Some(active_cancel.clone());
+
+        let round = pool
+            .start_everyone_round(
+                thread.clone(),
+                "@designer instead focus on the layout".into(),
+                None,
+                None,
+                Vec::new(),
+                false,
+            )
+            .unwrap();
+
+        assert!(round.steered);
+        assert!(!round.queued);
+        assert_eq!(round.steered_turns, 0);
+        assert!(!active_cancel.load(Ordering::Relaxed));
+        let state = pool.lock_state();
+        let row = state
+            .transcript
+            .iter()
+            .find(|entry| entry.thread_id.as_deref() == Some(thread.as_str()))
+            .expect("steering row");
+        assert_eq!(row.kind, "user");
+        assert_eq!(row.text, "@designer instead focus on the layout");
+        drop(state);
+        let lane_state = lane.lock_state();
+        let pending = lane_state.steering.front().expect("pending steering");
+        assert_eq!(pending.kind, PendingRoundKind::Steer);
+        assert_eq!(pending.route_ids, ["designer"]);
+        assert!(pending.replaces_route);
+    }
+
+    #[test]
+    fn an_independent_owner_message_queues_behind_the_active_round() {
+        let mut state = ProductState::default();
+        state.prism.install_template();
+        let thread = state.start_everyone_thread("FIFO").id;
+        let scope = RoundScope::Everyone(thread.clone());
+        let pool = steering_test_pool(state);
+        let lane = pool
+            .groups
+            .lock()
+            .unwrap()
+            .entry(scope)
+            .or_default()
+            .clone();
+        let active_cancel = Arc::new(AtomicBool::new(false));
+        lane.lock_state().latest = Some(active_cancel.clone());
+
+        let round = pool
+            .start_everyone_round(
+                thread,
+                "new task: review the billing copy".into(),
+                None,
+                None,
+                Vec::new(),
+                true,
+            )
+            .unwrap();
+
+        assert!(round.queued);
+        assert!(!round.steered);
+        assert!(!active_cancel.load(Ordering::Relaxed));
+        let lane_state = lane.lock_state();
+        let pending = lane_state.steering.front().expect("queued owner message");
+        assert_eq!(pending.kind, PendingRoundKind::Queued);
+        assert!(pending.route_ids.is_empty());
+    }
+
+    #[test]
+    fn steering_route_replacement_reorders_pending_work_and_reopens_named_members() {
+        let mut pending: VecDeque<String> = vec!["researcher".into(), "engineer".into()]
+            .into_iter()
+            .collect();
+        let mut visited = vec!["designer".to_owned(), "lead".to_owned()];
+        let steering = [PendingRoundMessage {
+            kind: PendingRoundKind::Steer,
+            entry_id: "entry-steer".into(),
+            text: "@designer instead take over".into(),
+            client: None,
+            zone: None,
+            attachments: Vec::new(),
+            route_ids: vec!["designer".into()],
+            replaces_route: true,
+        }];
+
+        apply_steering_route(&steering, &mut pending, &mut visited);
+
+        assert_eq!(pending.iter().collect::<Vec<_>>(), ["designer"]);
+        assert_eq!(visited, ["lead"]);
+    }
+
+    #[test]
+    fn additive_steering_mentions_lead_the_route_without_losing_pending_members() {
+        let mut pending: VecDeque<String> = vec!["researcher".into(), "engineer".into()]
+            .into_iter()
+            .collect();
+        let mut visited = Vec::new();
+        let steering = [PendingRoundMessage {
+            kind: PendingRoundKind::Steer,
+            entry_id: "entry-steer".into(),
+            text: "@designer can you look too".into(),
+            client: None,
+            zone: None,
+            attachments: Vec::new(),
+            route_ids: vec!["designer".into()],
+            replaces_route: false,
+        }];
+
+        apply_steering_route(&steering, &mut pending, &mut visited);
+
+        assert_eq!(
+            pending.iter().collect::<Vec<_>>(),
+            ["designer", "researcher", "engineer"]
+        );
+    }
+
+    #[test]
+    fn active_round_steer_requests_include_member_sessions_but_not_ticket_work() {
+        let mut state = ProductState::default();
+        state.prism.install_template();
+        let thread = "thread-one";
+        for (id, conversation) in [
+            (
+                "engineer",
+                crate::everyone::session_id("engineer", Some(thread)),
+            ),
+            (
+                "researcher",
+                crate::everyone::ticket_session_id("researcher", thread),
+            ),
+        ] {
+            state.upsert_task(TaskRecord {
+                id: format!("task-{id}"),
+                conversation_id: conversation,
+                marble_id: id.into(),
+                status: "running".into(),
+                owner: "prism".into(),
+                prompt: "round prompt".into(),
+                ..Default::default()
+            });
+        }
+
+        let requests = round_steer_requests(&state, thread, "use the other file", &[]);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].0, "engineer");
+        assert_eq!(requests[0].1.task_id, "task-engineer");
+        assert!(
+            round_steer_requests(&state, thread, "redirect", &["researcher".into()]).is_empty()
+        );
     }
 
     fn roster() -> PrismState {

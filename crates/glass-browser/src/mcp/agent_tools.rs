@@ -140,7 +140,7 @@ pub(crate) fn agent_tools() -> Vec<Value> {
         ),
         tool(
             "browser_upload_file",
-            "Attach local files to a file input (<input type=file>) without opening a file picker. Paths are absolute or relative to the working directory. Then click the form's submit button. Example: {\"target\":\"name=Receipt file\",\"paths\":[\"receipt.pdf\"]}.",
+            "Attach local files to a file input, or target the button/label that opens a file picker and Glass will click it and answer the intercepted picker. Paths are absolute or relative to the working directory. Then click the form's submit button. Example: {\"target\":\"name=Receipt file\",\"paths\":[\"receipt.pdf\"]}.",
             json!({"type":"object","properties":{"target":target_schema(),"paths":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"string","minLength":1,"maxLength":4096}}},"required":["target","paths"],"additionalProperties":false}),
         ),
         tool(

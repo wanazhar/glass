@@ -290,6 +290,21 @@ impl CdpBrowserSession {
                 .await;
             return Err(error.into());
         }
+        if self.file_chooser_interception.load(Ordering::Relaxed)
+            && let Err(error) = self
+                .cdp
+                .set_file_chooser_interception_for(&new_session, true)
+                .await
+        {
+            let _ = self
+                .cdp
+                .send_browser(
+                    "Target.detachFromTarget",
+                    Some(serde_json::json!({"sessionId": new_session})),
+                )
+                .await;
+            return Err(error.into());
+        }
         if let Some(interception) = &self.policy_interception {
             if let Err(error) = enable_fetch_for(&self.cdp, &new_session).await {
                 let _ = self

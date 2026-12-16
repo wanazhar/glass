@@ -371,6 +371,7 @@ pub struct DesktopProxy {
     ensure_in_progress: AtomicBool,
     status_cache: Mutex<Option<Value>>,
     realtime_input_session: Mutex<Option<String>>,
+    current_session_cache: Mutex<Option<String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -1335,6 +1336,7 @@ impl DesktopProxy {
             ensure_in_progress: AtomicBool::new(false),
             status_cache: Mutex::new(None),
             realtime_input_session: Mutex::new(None),
+            current_session_cache: Mutex::new(None),
         }
     }
 
@@ -2008,11 +2010,23 @@ impl DesktopProxy {
 
     pub(crate) fn current_session_id(&self) -> Result<String, String> {
         let status = self.call("status", json!({}))?;
-        status["sessionId"]
+        let session_id = status["sessionId"]
             .as_str()
             .filter(|session_id| !session_id.is_empty())
             .map(str::to_owned)
-            .ok_or_else(|| "desktop session is unavailable".into())
+            .ok_or("desktop session is unavailable")?;
+        *self
+            .current_session_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(session_id.clone());
+        Ok(session_id)
+    }
+
+    pub(crate) fn cached_current_session_id(&self) -> Option<String> {
+        self.current_session_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
     }
 
     /// Read Core's AT-SPI-backed focused-editable state for the realtime

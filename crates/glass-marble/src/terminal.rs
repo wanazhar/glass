@@ -732,6 +732,14 @@ fn valid_terminal_text(value: &str, max_chars: usize) -> String {
         .collect()
 }
 
+fn valid_focus_token(value: &str, max_chars: usize) -> Option<String> {
+    if value.is_empty() || value.chars().count() > max_chars || value.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(value.to_string())
+}
+
 /// Shared runtime registry for terminals and Activity focus.
 #[derive(Debug, Clone)]
 pub struct TerminalManager {
@@ -755,6 +763,87 @@ impl TerminalManager {
 
     pub fn workspace(&self) -> &Path {
         &self.workspace
+    }
+
+    /// Follow one marble's headed browser work. Browser automation is shown
+    /// through the shared desktop surface, but the focus keeps the persistent
+    /// profile identity so clients can tell browser work apart from direct
+    /// desktop control.
+    pub fn note_browser_activity(&self, marble_id: &str, browser_profile_id: Option<&str>) {
+        self.note_external_focus("browser", marble_id, None, browser_profile_id);
+    }
+
+    /// Follow one marble's direct desktop work. The desktop session id is
+    /// host metadata only; it never carries screen content or input.
+    pub fn note_desktop_activity(&self, marble_id: &str, desktop_session_id: Option<&str>) {
+        self.note_external_focus("desktop", marble_id, desktop_session_id, None);
+    }
+
+    fn note_external_focus(
+        &self,
+        kind: &str,
+        marble_id: &str,
+        desktop_session_id: Option<&str>,
+        browser_profile_id: Option<&str>,
+    ) {
+        let Some(marble_id) = valid_focus_token(marble_id, 128) else {
+            return;
+        };
+        let desktop_session_id = desktop_session_id.and_then(|id| valid_focus_token(id, 256));
+        let browser_profile_id = browser_profile_id.and_then(|id| valid_focus_token(id, 128));
+        let (event, bus) = {
+            let mut inner = self.lock_inner();
+            let unchanged = inner.focus.kind == kind
+                && inner.focus.desktop_session_id == desktop_session_id
+                && inner.focus.browser_profile_id == browser_profile_id
+                && inner.active_marble_id.as_deref() == Some(marble_id.as_str());
+            if unchanged {
+                return;
+            }
+            for existing in inner.terminals.values() {
+                existing.lock_shared().info.active = false;
+            }
+            inner.focus = ActivityFocusTarget {
+                kind: kind.into(),
+                terminal_id: None,
+                cli_session_id: None,
+                desktop_session_id,
+                browser_profile_id,
+                updated_at: now_millis(),
+            };
+            inner.active_marble_id = Some(marble_id);
+            (activity_event(&inner), inner.events.clone())
+        };
+        bus.publish("", "", "activity.focus", event);
+    }
+
+    /// Translate semantic browser/desktop step events into Activity focus.
+    /// The watcher is deliberately event-driven: it does not poll desktops,
+    /// browsers, workspaces, or terminal contents.
+    pub fn spawn_activity_focus_watcher(&self) -> Result<(), String> {
+        let receiver = {
+            let events = self.lock_inner().events.clone();
+            events.subscribe()
+        };
+        let manager = self.clone();
+        std::thread::Builder::new()
+            .name("marble-activity-focus".into())
+            .spawn(move || {
+                while let Ok(event) = receiver.recv() {
+                    let marble = event.data["marble"].as_str().unwrap_or_default();
+                    match event.kind.as_str() {
+                        "browser.step" => {
+                            manager.note_browser_activity(marble, event.data["profile"].as_str())
+                        }
+                        "desktop.step" => {
+                            manager.note_desktop_activity(marble, event.data["sessionId"].as_str())
+                        }
+                        _ => {}
+                    }
+                }
+            })
+            .map(|_| ())
+            .map_err(|error| format!("could not start the Activity focus watcher: {error}"))
     }
 
     fn lock_inner(&self) -> std::sync::MutexGuard<'_, TerminalManagerInner> {

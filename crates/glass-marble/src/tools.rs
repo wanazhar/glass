@@ -1519,12 +1519,15 @@ impl ToolRouter {
         self
     }
 
-    pub(crate) fn browser_options(&self) -> crate::browser::BrowserSessionOptions {
-        let profile = self
-            .browser_profile_source
+    pub(crate) fn current_browser_profile(&self) -> Option<String> {
+        self.browser_profile_source
             .as_ref()
             .map(|source| source())
-            .or_else(|| self.browser_profile.clone());
+            .or_else(|| self.browser_profile.clone())
+    }
+
+    pub(crate) fn browser_options(&self) -> crate::browser::BrowserSessionOptions {
+        let profile = self.current_browser_profile();
         let mut options = crate::browser::BrowserSessionOptions {
             profile,
             headed: self.browser_headed,
@@ -1561,6 +1564,12 @@ impl ToolRouter {
 
     pub(crate) fn desktop_available(&self) -> bool {
         cfg!(target_os = "linux") && self.desktop.is_some()
+    }
+
+    pub(crate) fn cached_desktop_session_id(&self) -> Option<String> {
+        self.desktop
+            .as_ref()
+            .and_then(|desktop| desktop.cached_current_session_id())
     }
 
     pub(crate) fn with_browser_policy(

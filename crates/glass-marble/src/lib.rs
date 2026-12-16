@@ -69,8 +69,8 @@ pub mod worker;
 
 pub use control::{ControlEntry, ControlGrant, ControlProfile, ControlState, QueuedTurn, Verdict};
 pub use conversation::{
-    ApprovalInbox, CancelToken, Conversation, SteerRequest, default_assistant_instructions,
-    marble_session_instructions,
+    ApprovalInbox, CancelToken, Conversation, SteerDelivery, SteerRequest,
+    default_assistant_instructions, marble_session_instructions,
 };
 pub use crates::{BinaryReach, CRATES_TOOL, CrateMap, WorkspaceCrate};
 pub use events::{EventBus, TurnEvent};

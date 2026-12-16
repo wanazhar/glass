@@ -516,6 +516,7 @@ impl MarbleServer {
                 action: action.into(),
                 text: text.into(),
             }),
+            delivery: None,
         };
         let queued = if let Some(marble_id) = marble_id {
             self.prism

@@ -32,7 +32,8 @@ use crate::tools::{
 };
 use crate::worker::{CancelRegistry, now_millis};
 use crate::{
-    ApprovalInbox, Conversation, HostPolicy, MarbleError, SteerRequest, TurnOptions, run_turn,
+    ApprovalInbox, Conversation, HostPolicy, MarbleError, SteerDelivery, SteerRequest, TurnOptions,
+    run_turn,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1679,6 +1680,9 @@ struct PendingRoundMessage {
     /// Replacement language such as "instead" or "take over" supersedes the
     /// unstarted portion of the original route; additive mentions only reorder.
     replaces_route: bool,
+    /// Shared acknowledgement for immediate engine delivery. If no boundary
+    /// consumes the correction, this decides whether a follow-on is still owed.
+    delivery: Option<SteerDelivery>,
 }
 
 #[derive(Default)]
@@ -1718,6 +1722,60 @@ impl GroupLane {
 
     fn push_front_follow_on(&self, message: PendingRoundMessage) {
         self.lock_state().steering.push_front(message);
+    }
+
+    fn pop_follow_on_from(state: &mut GroupLaneState) -> Option<PendingRoundMessage> {
+        loop {
+            let message = state.steering.pop_front()?;
+            if message.kind == PendingRoundKind::Steer
+                && message
+                    .delivery
+                    .as_ref()
+                    .is_some_and(SteerDelivery::delivered)
+            {
+                continue;
+            }
+            return Some(message);
+        }
+    }
+
+    /// Finish one lane atomically: choose queued owner input still owed a
+    /// follow-on, or release the finished-round flag only after proving none
+    /// exists. Holding one lock keeps a newly arriving owner message from
+    /// slipping into the queue after that proof and before the flag clears.
+    fn finish_round(
+        &self,
+        cancel: &Arc<AtomicBool>,
+        cancelled: bool,
+    ) -> Option<PendingRoundMessage> {
+        let mut state = self.lock_state();
+        let current = state
+            .latest
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, cancel));
+        let follow_on = if cancelled {
+            // An explicit stop ends the work it targeted. Stale corrections
+            // must not leak into a later unrelated round.
+            state.steering.clear();
+            None
+        } else {
+            Self::pop_follow_on_from(&mut state)
+        };
+        if current && follow_on.is_none() {
+            state.latest = None;
+        }
+        follow_on
+    }
+
+    /// Take follow-on work only while the lane is idle, in the same lock that
+    /// proves idleness.
+    fn pop_idle_follow_on(&self) -> Option<PendingRoundMessage> {
+        let mut state = self.lock_state();
+        if state.latest.is_some() {
+            None
+        } else {
+            Self::pop_follow_on_from(&mut state)
+        }
     }
 }
 
@@ -2054,6 +2112,7 @@ fn round_steer_requests(
     thread: &str,
     text: &str,
     route_ids: &[String],
+    delivery: &SteerDelivery,
 ) -> Vec<(String, SteerRequest)> {
     let mut seen = HashSet::new();
     state
@@ -2075,6 +2134,7 @@ fn round_steer_requests(
                     task_id: task.id.clone(),
                     text: text.to_owned(),
                     pebble: None,
+                    delivery: Some(delivery.clone()),
                 },
             )
         })
@@ -2115,6 +2175,27 @@ fn apply_steering_route(
         pending_route.extend(existing);
         visited.retain(|id| !redirected.contains(id.as_str()));
     }
+}
+
+/// Corrections whose next boundary actually carried them into a started wave,
+/// plus corrections already acknowledged by an active engine. If no turn in
+/// the wave produced a reply, unacknowledged corrections stay queued so the
+/// lane can retry them instead of treating submission as delivery.
+fn consumed_boundary_entries(
+    steering: &[PendingRoundMessage],
+    boundary_delivered: bool,
+) -> HashSet<String> {
+    steering
+        .iter()
+        .filter(|message| {
+            boundary_delivered
+                || message
+                    .delivery
+                    .as_ref()
+                    .is_some_and(SteerDelivery::delivered)
+        })
+        .map(|message| message.entry_id.clone())
+        .collect()
 }
 
 /// Choose one wave of member turns whose input does not depend on another
@@ -2754,8 +2835,10 @@ impl PrismPool {
                 } else {
                     steering_route_ids(&state, &scope, &text)
                 };
-                let steer_requests = if kind == PendingRoundKind::Steer {
-                    round_steer_requests(&state, scope.thread(), &text, &route_ids)
+                let delivery =
+                    (kind == PendingRoundKind::Steer).then(|| SteerDelivery::new(entry_id.clone()));
+                let steer_requests = if let Some(delivery) = delivery.as_ref() {
+                    round_steer_requests(&state, scope.thread(), &text, &route_ids, delivery)
                 } else {
                     Vec::new()
                 };
@@ -2778,6 +2861,7 @@ impl PrismPool {
                     replaces_route: kind == PendingRoundKind::Steer
                         && steering_replaces_route(&text),
                     route_ids,
+                    delivery,
                 });
                 state.bump();
                 let snapshot = state.clone();
@@ -2874,29 +2958,11 @@ impl PrismPool {
                 &attachments,
             );
             pool.cancels.forget(&round_id);
-            let follow_on = {
-                let mut lane_state = lane.lock_state();
-                let current = lane_state
-                    .latest
-                    .as_ref()
-                    .is_some_and(|current| Arc::ptr_eq(current, &cancel));
-                let follow_on = if cancel.load(Ordering::Relaxed) {
-                    // An explicit stop ends the work it targeted. Stale
-                    // corrections must not leak into a later unrelated round.
-                    lane_state.steering.clear();
-                    None
-                } else {
-                    lane_state.steering.pop_front()
-                };
-                // Keep the finished flag installed while a follow-on is being
-                // admitted. That closes the race where a new message could
-                // otherwise start a competing round before the queued owner
-                // input had replaced it; start_round replaces this flag below.
-                if current && follow_on.is_none() {
-                    lane_state.latest = None;
-                }
-                follow_on
-            };
+            // Keep the finished flag installed while a follow-on is being
+            // admitted. That closes the race where a new message could
+            // otherwise start a competing round before the queued owner input
+            // had replaced it; start_round replaces this flag below.
+            let follow_on = lane.finish_round(&cancel, cancel.load(Ordering::Relaxed));
             drop(running);
             let mut follow_on_started = false;
             if let Some(message) = follow_on {
@@ -3138,14 +3204,6 @@ impl PrismPool {
                         .collect::<Vec<_>>()
                 }
             };
-            if !wave.is_empty() {
-                lane.consume_steering(
-                    &steering
-                        .iter()
-                        .map(|message| message.entry_id.clone())
-                        .collect(),
-                );
-            }
             if wave.is_empty() {
                 break;
             }
@@ -3221,6 +3279,9 @@ impl PrismPool {
                     .map(|handle| handle.join().unwrap())
                     .collect::<Vec<_>>()
             });
+
+            let boundary_delivered = results.iter().any(Option::is_some);
+            lane.consume_steering(&consumed_boundary_entries(&steering, boundary_delivered));
 
             if everyone {
                 let (snapshot, removed, changed) = {
@@ -3483,14 +3544,7 @@ impl PrismPool {
             .collect();
         let mut admitted = 0;
         for (scope, lane) in lanes {
-            let message = {
-                let mut lane_state = lane.lock_state();
-                if lane_state.latest.is_some() {
-                    None
-                } else {
-                    lane_state.steering.pop_front()
-                }
-            };
+            let message = lane.pop_idle_follow_on();
             let Some(message) = message else {
                 continue;
             };
@@ -6264,6 +6318,103 @@ mod tests {
         assert!(pending.route_ids.is_empty());
     }
 
+    fn pending_round_message(
+        kind: PendingRoundKind,
+        entry_id: &str,
+        delivery: Option<SteerDelivery>,
+    ) -> PendingRoundMessage {
+        PendingRoundMessage {
+            kind,
+            entry_id: entry_id.into(),
+            text: format!("owner input {entry_id}"),
+            client: None,
+            zone: None,
+            attachments: Vec::new(),
+            route_ids: Vec::new(),
+            replaces_route: false,
+            delivery,
+        }
+    }
+
+    #[test]
+    fn delivered_immediate_steering_is_not_started_again_as_a_follow_on() {
+        let lane = GroupLane::default();
+        let delivered = SteerDelivery::new("entry-delivered".into());
+        let undelivered = SteerDelivery::new("entry-undelivered".into());
+        lane.lock_state().steering.push_back(pending_round_message(
+            PendingRoundKind::Steer,
+            "entry-delivered",
+            Some(delivered.clone()),
+        ));
+        lane.lock_state().steering.push_back(pending_round_message(
+            PendingRoundKind::Steer,
+            "entry-undelivered",
+            Some(undelivered),
+        ));
+        delivered.mark_delivered();
+
+        let follow_on = lane.pop_idle_follow_on().expect("undelivered correction");
+
+        assert_eq!(follow_on.entry_id, "entry-undelivered");
+        assert!(lane.lock_state().steering.is_empty());
+    }
+
+    #[test]
+    fn independent_messages_remain_follow_ons_even_after_delivered_corrections() {
+        let lane = GroupLane::default();
+        let delivered = SteerDelivery::new("entry-delivered".into());
+        lane.lock_state().steering.push_back(pending_round_message(
+            PendingRoundKind::Steer,
+            "entry-delivered",
+            Some(delivered.clone()),
+        ));
+        lane.lock_state().steering.push_back(pending_round_message(
+            PendingRoundKind::Queued,
+            "entry-independent",
+            None,
+        ));
+        delivered.mark_delivered();
+
+        let follow_on = lane
+            .pop_idle_follow_on()
+            .expect("independent owner message");
+
+        assert_eq!(follow_on.kind, PendingRoundKind::Queued);
+        assert_eq!(follow_on.entry_id, "entry-independent");
+        assert!(lane.pop_idle_follow_on().is_none());
+    }
+
+    #[test]
+    fn boundary_consumption_requires_a_reply_unless_core_acknowledged_delivery() {
+        let acknowledged = SteerDelivery::new("entry-acknowledged".into());
+        let unacknowledged = SteerDelivery::new("entry-unacknowledged".into());
+        acknowledged.mark_delivered();
+        let steering = vec![
+            pending_round_message(
+                PendingRoundKind::Steer,
+                "entry-acknowledged",
+                Some(acknowledged),
+            ),
+            pending_round_message(
+                PendingRoundKind::Steer,
+                "entry-unacknowledged",
+                Some(unacknowledged),
+            ),
+        ];
+
+        assert_eq!(
+            consumed_boundary_entries(&steering, false),
+            HashSet::from(["entry-acknowledged".to_string()])
+        );
+        assert_eq!(
+            consumed_boundary_entries(&steering, true),
+            HashSet::from([
+                "entry-acknowledged".to_string(),
+                "entry-unacknowledged".to_string()
+            ])
+        );
+    }
+
     #[test]
     fn steering_route_replacement_reorders_pending_work_and_reopens_named_members() {
         let mut pending: VecDeque<String> = vec!["researcher".into(), "engineer".into()]
@@ -6279,6 +6430,7 @@ mod tests {
             attachments: Vec::new(),
             route_ids: vec!["designer".into()],
             replaces_route: true,
+            delivery: None,
         }];
 
         apply_steering_route(&steering, &mut pending, &mut visited);
@@ -6302,6 +6454,7 @@ mod tests {
             attachments: Vec::new(),
             route_ids: vec!["designer".into()],
             replaces_route: false,
+            delivery: None,
         }];
 
         apply_steering_route(&steering, &mut pending, &mut visited);
@@ -6338,12 +6491,25 @@ mod tests {
             });
         }
 
-        let requests = round_steer_requests(&state, thread, "use the other file", &[]);
+        let requests = round_steer_requests(
+            &state,
+            thread,
+            "use the other file",
+            &[],
+            &SteerDelivery::new("entry-steer".into()),
+        );
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].0, "engineer");
         assert_eq!(requests[0].1.task_id, "task-engineer");
         assert!(
-            round_steer_requests(&state, thread, "redirect", &["researcher".into()]).is_empty()
+            round_steer_requests(
+                &state,
+                thread,
+                "redirect",
+                &["researcher".into()],
+                &SteerDelivery::new("entry-steer".into()),
+            )
+            .is_empty()
         );
     }
 

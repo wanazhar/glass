@@ -733,7 +733,7 @@ impl MemoryState {
             source_entry_id,
             recipient,
         } = turn;
-        let shared_chat = crate::everyone::is_session(conversation);
+        let shared_chat = crate::everyone::is_thread_scoped_session(conversation);
         match action {
             AgentKnowledgeAction::Remember { text } => {
                 if let Ok(fact) = self.remember(&text, "fact", conversation, false, owner)
@@ -996,6 +996,7 @@ impl MemoryState {
         owner: Option<&str>,
         limit: usize,
         thread_id: Option<&str>,
+        shared_chat: bool,
     ) -> Vec<MemorySearchHit> {
         let query = normalize(query);
         if query.is_empty() {
@@ -1019,11 +1020,26 @@ impl MemoryState {
                     .is_none_or(|owner| fact.owner == owner || fact.owner.is_empty() || fact.shared)
             })
             .filter(|fact| {
-                thread_id.is_none_or(|thread| {
-                    fact.thread_id.as_deref() == Some(thread)
-                        || fact.thread_id.is_none()
+                if shared_chat {
+                    let Some(thread) = thread_id else {
+                        return false;
+                    };
+                    // Shared rooms are not a search oracle for private memory.
+                    // This mirrors the prompt-time visibility rule exactly:
+                    // global/shared facts are safe, while one Marble's own fact
+                    // needs explicit consent for this thread unless it was an
+                    // inferred fact whose provenance is this same thread.
+                    fact.shared
+                        || fact.owner.is_empty()
                         || fact.permitted_threads.iter().any(|id| id == thread)
-                })
+                        || (!fact.explicit && fact.thread_id.as_deref() == Some(thread))
+                } else {
+                    thread_id.is_none_or(|thread| {
+                        fact.thread_id.as_deref() == Some(thread)
+                            || fact.thread_id.is_none()
+                            || fact.permitted_threads.iter().any(|id| id == thread)
+                    })
+                }
             })
             .filter_map(|fact| {
                 let text = normalize(&fact.text).to_ascii_lowercase();
@@ -2135,6 +2151,94 @@ mod tests {
         assert_eq!(memory.recently_deleted.len(), 1);
         memory.expire_deleted(deleted_at + RETENTION_MS);
         assert!(!memory.restore(&fact.id));
+    }
+
+    #[test]
+    fn ticket_sessions_are_shared_memory_contexts() {
+        let mut memory = MemoryState::default();
+        let conversation = crate::everyone::ticket_session_id("ada", "group-one");
+        memory.apply_agent_action(
+            AgentKnowledgeAction::AskToShare,
+            KnowledgeTurn {
+                owner: "ada",
+                conversation: &conversation,
+                thread: Some("group-one"),
+                task_id: "task-1",
+                source_entry_id: None,
+                recipient: None,
+            },
+        );
+        assert_eq!(memory.consent_requests.len(), 1);
+        assert_eq!(memory.consent_requests[0].thread_id, "group-one");
+    }
+
+    #[test]
+    fn shared_thread_search_cannot_reveal_private_memories() {
+        let mut memory = MemoryState::default();
+        let private = memory
+            .remember(
+                "Confidential cobalt detail",
+                "fact",
+                "private-chat",
+                false,
+                "ada",
+            )
+            .unwrap();
+        let thread_fact = memory
+            .remember(
+                "Thread-local project detail",
+                "fact",
+                "shared-chat",
+                false,
+                "ada",
+            )
+            .unwrap();
+        memory
+            .facts
+            .iter_mut()
+            .find(|fact| fact.id == thread_fact.id)
+            .unwrap()
+            .thread_id = Some("group-one".into());
+        let shared = memory
+            .remember("Public orange fact", "fact", "shared-chat", true, "ada")
+            .unwrap();
+        memory
+            .facts
+            .iter_mut()
+            .find(|fact| fact.id == shared.id)
+            .unwrap()
+            .shared = true;
+
+        let search = |memory: &MemoryState, query: &str| {
+            memory.search(query, &[], Some("ada"), 10, Some("group-one"), true)
+        };
+        assert!(search(&memory, "Confidential cobalt").is_empty());
+        assert_eq!(search(&memory, "Thread-local project").len(), 1);
+        assert_eq!(search(&memory, "Public orange").len(), 1);
+
+        memory.ask_consent("ada", "group-one", "task");
+        let consent = memory.consent_requests[0].id.clone();
+        assert!(memory.resolve_consent(&consent, Some(&private.id)));
+        assert_eq!(search(&memory, "Confidential cobalt").len(), 1);
+        assert!(
+            memory
+                .search(
+                    "Confidential cobalt",
+                    &[],
+                    Some("ada"),
+                    10,
+                    Some("group-two"),
+                    true,
+                )
+                .is_empty()
+        );
+        // Outside a shared room, recall keeps the owner's normal private memory access.
+        assert_eq!(
+            memory
+                .search("Confidential cobalt", &[], Some("ada"), 10, None, false)
+                .len(),
+            1
+        );
     }
 
     #[test]

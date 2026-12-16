@@ -3079,7 +3079,7 @@ impl Conversation {
             instructions.push_str(&self.host_context_block(card.as_ref()));
             instructions.push_str(&self.tool_manual(&state, card.as_ref(), conversation_id));
             instructions.push('\n');
-            let shared_chat = crate::everyone::is_session(conversation_id);
+            let shared_chat = crate::everyone::is_thread_scoped_session(conversation_id);
             let thread = state
                 .threads
                 .iter()

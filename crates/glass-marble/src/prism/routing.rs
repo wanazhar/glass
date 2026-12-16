@@ -1514,9 +1514,10 @@ Task:
             .clamp(1, 50) as usize;
         let state = self.lock_state();
         let thread = state.task_threads.get(&scope.task_id).map(String::as_str);
+        let shared_chat = crate::everyone::is_thread_scoped_session(&scope.conversation_id);
         let hits = state
             .memory
-            .search(query, &kinds, Some(&marble.id), limit, thread);
+            .search(query, &kinds, Some(&marble.id), limit, thread, shared_chat);
         ToolOutcome::ok(json!({"hits":hits}).to_string())
     }
 

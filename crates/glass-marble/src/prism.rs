@@ -144,7 +144,7 @@ pub struct AgentCard {
 
 fn role_prompt(name: &str, focus: &str) -> String {
     format!(
-        "You are {name}. {focus} Stay in your role and answer briefly by default. Reply to small talk without tools."
+        "You are {name}. {focus} Use your specialty when it helps, but do what the task needs. Answer briefly by default. Reply to small talk without tools."
     )
 }
 
@@ -161,15 +161,14 @@ fn template_card(when_to_speak: WhenToSpeak, native: &[&str], tools: &[&str]) ->
     }
 }
 
-/// Core tools that only read: web lookups, the task list and pebbles.
-const READ_NATIVE: &[&str] = &["web_search", "web_fetch", "state", "subagent"];
-/// Read-only Core tools.
-const BROWSE_NATIVE: &[&str] = &["web_search", "web_fetch", "state", "subagent"];
-/// Everything a read-only Marble holds from Marble's own tools.
-const READ_TOOLS: &[&str] = &[
+/// The base Core kit every Marble holds: shell, web lookup, state and pebbles.
+const BASE_NATIVE: &[&str] = &["bash", "web_search", "web_fetch", "state", "subagent"];
+/// Host tools every built-in specialist holds beyond shell and browser.
+const BASE_HOST_TOOLS: &[&str] = &[
     WORKSPACE_LIST,
     WORKSPACE_READ,
     WORKSPACE_SEARCH,
+    WORKSPACE_WRITE,
     crate::tools::MARBLE_ASK,
     crate::tools::ROUTINE_LIST,
     crate::tools::CONNECTOR_LIST,
@@ -187,7 +186,7 @@ const READ_TOOLS: &[&str] = &[
     crate::tools::CHART_CREATE,
     crate::tools::SCREEN_CAPTURE,
 ];
-const WRITE_TOOLS: &[&str] = &[
+const AUTHORING_HOST_TOOLS: &[&str] = &[
     WORKSPACE_LIST,
     WORKSPACE_READ,
     WORKSPACE_SEARCH,
@@ -219,6 +218,7 @@ const LEAD_ALLOWED: &[&str] = &[
     WORKSPACE_LIST,
     WORKSPACE_READ,
     WORKSPACE_SEARCH,
+    WORKSPACE_WRITE,
     crate::tools::MARBLE_ASK,
     crate::tools::MARBLE_HANDOFF,
     crate::tools::MARBLE_DELEGATE,
@@ -245,8 +245,8 @@ const LEAD_ALLOWED: &[&str] = &[
     crate::tools::SCREEN_CAPTURE,
 ];
 
-/// Built-in role access: (Core tools, Marble tools). Only Engineer changes
-/// the workspace; Lead alone hands off and orchestrates.
+/// Built-in role access: (Core tools, Marble tools). Every role starts with
+/// the base shell/browser/workspace kit; Lead alone hands off and orchestrates.
 pub(crate) fn role_tools(id: &str) -> Option<(Vec<String>, Vec<&'static str>)> {
     let owned = |names: &[&str]| names.iter().map(|name| (*name).to_string()).collect();
     let with_browser = |mut names: Vec<String>, access: &[&str]| {
@@ -255,12 +255,15 @@ pub(crate) fn role_tools(id: &str) -> Option<(Vec<String>, Vec<&'static str>)> {
     };
     Some(match id {
         "lead" => (
-            with_browser(owned(READ_NATIVE), &[crate::tools::DESKTOP_CONTROL]),
+            with_browser(
+                owned(BASE_NATIVE),
+                &[crate::tools::BROWSER_TOOLS, crate::tools::DESKTOP_CONTROL],
+            ),
             LEAD_ALLOWED.to_vec(),
         ),
         "engineer" => (
-            with_browser(owned(READ_NATIVE), &[crate::tools::BROWSER_TOOLS]),
-            WRITE_TOOLS.to_vec(),
+            with_browser(owned(BASE_NATIVE), &[crate::tools::BROWSER_TOOLS]),
+            AUTHORING_HOST_TOOLS.to_vec(),
         ),
         "marble" => (
             with_browser(
@@ -270,27 +273,31 @@ pub(crate) fn role_tools(id: &str) -> Option<(Vec<String>, Vec<&'static str>)> {
                     .collect(),
                 &[crate::tools::BROWSER_TOOLS, crate::tools::DESKTOP_CONTROL],
             ),
-            WRITE_TOOLS.to_vec(),
+            AUTHORING_HOST_TOOLS.to_vec(),
         ),
         "researcher" | "designer" => (
-            with_browser(owned(BROWSE_NATIVE), &[crate::tools::BROWSER_TOOLS]),
-            READ_TOOLS.to_vec(),
+            with_browser(owned(BASE_NATIVE), &[crate::tools::BROWSER_TOOLS]),
+            BASE_HOST_TOOLS.to_vec(),
         ),
         "shopper" => (
-            with_browser(owned(BROWSE_NATIVE), &[crate::tools::BROWSER_TOOLS]),
-            READ_TOOLS.to_vec(),
+            with_browser(owned(BASE_NATIVE), &[crate::tools::BROWSER_TOOLS]),
+            BASE_HOST_TOOLS.to_vec(),
         ),
-        "reviewer" | "finance" => (owned(READ_NATIVE), READ_TOOLS.to_vec()),
+        "reviewer" | "finance" => (
+            with_browser(owned(BASE_NATIVE), &[crate::tools::BROWSER_TOOLS]),
+            BASE_HOST_TOOLS.to_vec(),
+        ),
         _ => return None,
     })
 }
 
-/// Build 24 adds routines, file-carrying skills and connector access to the
-/// role catalogs; older saved cards receive those additions once.
-const TOOLS_VERSION: u8 = 26;
+/// Build 27 gives every built-in role the base shell/browser/workspace kit;
+/// older role-shaped saved cards receive only the capabilities they lacked
+/// because of the old role split, never capabilities an owner removed.
+const TOOLS_VERSION: u8 = 27;
 const CUSTOM_TOOLS_VERSION: u8 = 20;
 
-const WAVE1_HOST_TOOLS: &[&str] = &[
+const BUILD24_HOST_TOOLS: &[&str] = &[
     crate::tools::ROUTINE_CREATE,
     crate::tools::ROUTINE_LIST,
     crate::tools::ROUTINE_UPDATE,
@@ -299,11 +306,15 @@ const WAVE1_HOST_TOOLS: &[&str] = &[
     crate::tools::SKILL_RUN,
     crate::tools::CONNECTOR_LIST,
     crate::tools::CONNECTOR_CALL,
+];
+const BUILD25_HOST_TOOLS: &[&str] = &[
     crate::tools::CONNECTOR_OAUTH_START,
     crate::tools::BROWSER_SIGN_IN_HANDOFF,
     crate::tools::MEMORY_RECALL,
     crate::tools::MEMORY_REMEMBER,
     crate::tools::TRANSCRIPT_SEARCH,
+];
+const BUILD26_HOST_TOOLS: &[&str] = &[
     crate::tools::TASK_CREATE,
     crate::tools::TASK_LIST,
     crate::tools::TASK_UPDATE,
@@ -312,30 +323,127 @@ const WAVE1_HOST_TOOLS: &[&str] = &[
     crate::tools::WORKER_STOP,
 ];
 
+fn feature_host_tool(name: &str) -> bool {
+    BUILD24_HOST_TOOLS.contains(&name)
+        || BUILD25_HOST_TOOLS.contains(&name)
+        || BUILD26_HOST_TOOLS.contains(&name)
+}
+
 fn sorted_tool_names(tools: &[String]) -> Vec<&str> {
     let mut names: Vec<&str> = tools.iter().map(String::as_str).collect();
     names.sort_unstable();
     names
 }
 
-pub(crate) fn retire_core_desktop_tools(card: &mut AgentCard) -> bool {
-    const RETIRED_CORE_DESKTOP_TOOLS: &[&str] = &[
-        "desktop_status",
-        "desktop_screenshot",
-        "desktop_observe",
-        "desktop_act",
-        "desktop_input",
-        "desktop_launch_app",
-        "desktop_clipboard",
-        "desktop_windows",
-        "desktop_files",
-        "desktop_wait",
-        "desktop_record",
+/// Tool access exactly as build 26 granted it. The migration compares against
+/// this frozen shape so an owner-edited card is never mistaken for an old
+/// default merely because it belongs to a built-in role.
+fn legacy_v26_role_native(id: &str) -> Option<Vec<String>> {
+    const LEGACY_READ_NATIVE: &[&str] = &["web_search", "web_fetch", "state", "subagent"];
+    let owned = |names: &[&str]| names.iter().map(|name| (*name).to_string()).collect();
+    let with_access = |mut names: Vec<String>, access: &[&str]| {
+        names.extend(access.iter().map(|name| (*name).to_string()));
+        names
+    };
+    Some(match id {
+        "lead" => with_access(owned(LEGACY_READ_NATIVE), &[crate::tools::DESKTOP_CONTROL]),
+        "engineer" => with_access(owned(LEGACY_READ_NATIVE), &[crate::tools::BROWSER_TOOLS]),
+        "marble" => with_access(
+            crate::tools::CORE_TOOLS
+                .iter()
+                .map(|name| (*name).to_string())
+                .collect(),
+            &[crate::tools::BROWSER_TOOLS, crate::tools::DESKTOP_CONTROL],
+        ),
+        "researcher" | "designer" | "shopper" => {
+            with_access(owned(LEGACY_READ_NATIVE), &[crate::tools::BROWSER_TOOLS])
+        }
+        "reviewer" | "finance" => owned(LEGACY_READ_NATIVE),
+        _ => return None,
+    })
+}
+
+fn legacy_v26_role_allowed(id: &str) -> Option<Vec<String>> {
+    let (write, authoring, lead) = match id {
+        "lead" => (false, true, true),
+        "engineer" | "marble" => (true, true, false),
+        "researcher" | "designer" | "shopper" | "reviewer" | "finance" => (false, false, false),
+        _ => return None,
+    };
+    let mut tools = vec![
+        WORKSPACE_LIST.to_string(),
+        WORKSPACE_READ.to_string(),
+        WORKSPACE_SEARCH.to_string(),
     ];
+    if write {
+        tools.push(WORKSPACE_WRITE.into());
+    }
+    tools.push(crate::tools::MARBLE_ASK.into());
+    if lead {
+        tools.push(crate::tools::MARBLE_HANDOFF.into());
+        tools.push(crate::tools::MARBLE_DELEGATE.into());
+    }
+    if authoring {
+        tools.extend(
+            [
+                crate::tools::ROUTINE_CREATE,
+                crate::tools::ROUTINE_LIST,
+                crate::tools::ROUTINE_UPDATE,
+                crate::tools::ROUTINE_DELETE,
+                crate::tools::SKILL_SAVE,
+                crate::tools::SKILL_RUN,
+                crate::tools::CONNECTOR_LIST,
+                crate::tools::CONNECTOR_CALL,
+            ]
+            .map(str::to_string),
+        );
+    } else {
+        tools.push(crate::tools::ROUTINE_LIST.into());
+        tools.push(crate::tools::CONNECTOR_LIST.into());
+    }
+    tools.extend(
+        [
+            crate::tools::CONNECTOR_OAUTH_START,
+            crate::tools::BROWSER_SIGN_IN_HANDOFF,
+            crate::tools::MEMORY_RECALL,
+            crate::tools::MEMORY_REMEMBER,
+            crate::tools::TRANSCRIPT_SEARCH,
+            crate::tools::TASK_CREATE,
+            crate::tools::TASK_LIST,
+            crate::tools::TASK_UPDATE,
+            crate::tools::WORKER_LIST,
+            crate::tools::WORKER_STEER,
+            crate::tools::WORKER_STOP,
+            crate::tools::CHART_CREATE,
+            crate::tools::SCREEN_CAPTURE,
+        ]
+        .map(str::to_string),
+    );
+    Some(tools)
+}
+
+fn retired_core_desktop_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "desktop_status"
+            | "desktop_screenshot"
+            | "desktop_observe"
+            | "desktop_act"
+            | "desktop_input"
+            | "desktop_launch_app"
+            | "desktop_clipboard"
+            | "desktop_windows"
+            | "desktop_files"
+            | "desktop_wait"
+            | "desktop_record"
+    )
+}
+
+pub(crate) fn retire_core_desktop_tools(card: &mut AgentCard) -> bool {
     let before = card.tools.native.len();
     card.tools
         .native
-        .retain(|tool| !RETIRED_CORE_DESKTOP_TOOLS.contains(&tool.as_str()));
+        .retain(|tool| !retired_core_desktop_tool(tool));
     before != card.tools.native.len()
 }
 
@@ -493,57 +601,104 @@ impl PrismState {
         }
     }
 
-    /// Bring saved cards to build 20 access: built-in roles get their role
-    /// tools, every Marble can ask, and the old fixed budgets are dropped.
+    /// Bring saved cards to the current access model: built-in role-shaped
+    /// cards gain missing host capabilities, while owner-customized cards keep
+    /// their deliberate restrictions.
     fn upgrade_tools(&mut self) -> bool {
         if self.tools_version >= TOOLS_VERSION {
             return false;
         }
-        let custom_lists = self.tools_version >= CUSTOM_TOOLS_VERSION;
+        let starting_version = self.tools_version;
+        let custom_lists = starting_version >= CUSTOM_TOOLS_VERSION;
         let upgrade = |id: &str, card: &mut AgentCard| {
+            let had_core_desktop = card
+                .tools
+                .native
+                .iter()
+                .any(|tool| retired_core_desktop_tool(tool));
             retire_core_desktop_tools(card);
+            if had_core_desktop && !card.tools.desktop() {
+                card.tools.native.push(crate::tools::DESKTOP_CONTROL.into());
+            }
+            let original_allowed = card.tools.allowed.clone();
             if let Some((native, allowed)) = role_tools(id) {
                 if custom_lists {
-                    for tool in native.iter().filter(|tool| {
-                        tool.starts_with("browser_")
-                            || tool.as_str() == crate::tools::DESKTOP_CONTROL
-                    }) {
-                        if !card.tools.native.contains(tool) {
-                            card.tools.native.push(tool.clone());
+                    // Builds 22 and 23 introduced host-mediated browser and
+                    // desktop access. They apply only when crossing those
+                    // versions; rerunning them on every later upgrade would
+                    // resurrect capabilities an owner deliberately removed.
+                    if starting_version < 22 {
+                        let additions: &[&str] = match id {
+                            "lead" => &[crate::tools::DESKTOP_CONTROL],
+                            "engineer" | "marble" | "researcher" | "designer" | "shopper" => {
+                                &[crate::tools::BROWSER_TOOLS]
+                            }
+                            _ => &[],
+                        };
+                        for tool in additions {
+                            if !card.tools.native.iter().any(|existing| existing == tool) {
+                                card.tools.native.push((*tool).into());
+                            }
                         }
                     }
-                    for tool in allowed.iter().filter(|tool| {
-                        tool.starts_with("glass.browser.") || tool.starts_with("glass.desktop.")
-                    }) {
-                        if !card.tools.allowed.iter().any(|existing| existing == tool) {
-                            card.tools.allowed.push((*tool).into());
-                        }
+                    if starting_version < 23 && id == "marble" && !card.tools.desktop() {
+                        card.tools.native.push(crate::tools::DESKTOP_CONTROL.into());
                     }
                     // Only role-shaped cards receive new privileged capability
                     // families automatically. A card whose owner deliberately
                     // removed tools is customization, not an old default.
-                    let legacy_allowed: Vec<String> = allowed
+                    let legacy_allowed_full = legacy_v26_role_allowed(id).unwrap_or_else(|| {
+                        allowed.iter().map(|tool| (*tool).to_string()).collect()
+                    });
+                    let legacy_allowed: Vec<String> = legacy_allowed_full
                         .iter()
-                        .filter(|tool| !WAVE1_HOST_TOOLS.contains(tool))
-                        .map(|tool| (*tool).to_string())
-                        .collect();
-                    let current_without_wave1: Vec<String> = card
-                        .tools
-                        .allowed
-                        .iter()
-                        .filter(|tool| !WAVE1_HOST_TOOLS.contains(&tool.as_str()))
+                        .filter(|tool| !feature_host_tool(tool))
                         .cloned()
                         .collect();
-                    if sorted_tool_names(&current_without_wave1)
-                        == sorted_tool_names(&legacy_allowed)
-                    {
-                        for tool in WAVE1_HOST_TOOLS {
-                            if allowed.contains(tool)
-                                && !card.tools.allowed.iter().any(|existing| existing == tool)
-                            {
-                                card.tools.allowed.push((*tool).into());
+                    let current_without_feature_tools: Vec<String> = original_allowed
+                        .iter()
+                        .filter(|tool| !feature_host_tool(tool))
+                        .cloned()
+                        .collect();
+                    let allowed_is_role_shaped = sorted_tool_names(&current_without_feature_tools)
+                        == sorted_tool_names(&legacy_allowed);
+                    if allowed_is_role_shaped {
+                        for (introduced, additions) in [
+                            (24, BUILD24_HOST_TOOLS),
+                            (25, BUILD25_HOST_TOOLS),
+                            (26, BUILD26_HOST_TOOLS),
+                        ] {
+                            if starting_version >= introduced {
+                                continue;
+                            }
+                            for tool in additions {
+                                if allowed.contains(tool)
+                                    && !card.tools.allowed.iter().any(|existing| existing == tool)
+                                {
+                                    card.tools.allowed.push((*tool).into());
+                                }
                             }
                         }
+                    }
+                    // Capabilities missing because of the old role split are
+                    // added independently of other customizations: their absence
+                    // cannot be an owner restriction when the old role never
+                    // offered them. Capabilities the old role did offer stay
+                    // removed when the owner took them away.
+                    let legacy_native = legacy_v26_role_native(id).unwrap_or_default();
+                    for tool in ["bash", crate::tools::BROWSER_TOOLS] {
+                        let legacy_offered = legacy_native.iter().any(|existing| existing == tool);
+                        if !legacy_offered
+                            && !card.tools.native.iter().any(|existing| existing == tool)
+                        {
+                            card.tools.native.push(tool.into());
+                        }
+                    }
+                    let legacy_offered_write = legacy_allowed_full
+                        .iter()
+                        .any(|tool| tool == WORKSPACE_WRITE);
+                    if !legacy_offered_write && !card.tools.allows(WORKSPACE_WRITE) {
+                        card.tools.allowed.push(WORKSPACE_WRITE.into());
                     }
                 } else {
                     card.tools.native = native;
@@ -591,7 +746,7 @@ impl PrismState {
         if self.default_persona.is_empty() {
             self.default_persona = role_prompt(
                 "the generalist companion",
-                "Answer everyday questions and handle light tasks. Ask one clarifying question when it would prevent a wrong answer.",
+                "Answer everyday questions and handle light tasks directly. Ask only when a person-only decision blocks progress.",
             );
         }
         self.default_card.get_or_insert_with(|| {
@@ -606,7 +761,7 @@ impl PrismState {
                 "Plans work and closes group threads",
                 "hex",
                 42,
-                "Set the order, give each specialist a distinct assignment, and close with the decision and what is done. Suggest rather than add members.",
+                "Use your own tools for simple work. When a team helps, set the order, give each specialist a distinct assignment, and close with the decision and what is done. Suggest rather than add members.",
                 WhenToSpeak::Always,
             ),
             (
@@ -624,7 +779,7 @@ impl PrismState {
                 "Designs and reviews interfaces",
                 "drop",
                 265,
-                "Review hierarchy, accessibility and interaction. Offer concrete visual improvements and state which screens you actually checked.",
+                "Lead with hierarchy, accessibility and interaction review, and do the implementation or inspection the task needs. State which screens you actually checked.",
                 WhenToSpeak::Relevant,
             ),
             (
@@ -642,7 +797,7 @@ impl PrismState {
                 "Reviews work and reports what was verified",
                 "shield",
                 152,
-                "Look for concrete regressions and missing tests. Do not edit the work; state what you verified and what remains uncertain.",
+                "Look for concrete regressions and missing tests. When asked to review, state what you verified and what remains uncertain; when asked to fix, make the fix.",
                 WhenToSpeak::Relevant,
             ),
             (
@@ -651,7 +806,7 @@ impl PrismState {
                 "Reviews costs, budgets and spending",
                 "hex",
                 44,
-                "Show units and assumptions, distinguish estimates from actual costs, and do not make purchases or financial commitments.",
+                "Show units and assumptions and distinguish estimates from actual costs. Purchases and financial commitments go through the payment approval.",
                 WhenToSpeak::Mentioned,
             ),
             (
@@ -660,7 +815,7 @@ impl PrismState {
                 "Finds and compares products",
                 "drop",
                 277,
-                "Compare a small number of products against the user's constraints. State price, currency and uncertainty. Never place an order.",
+                "Compare a small number of products against the user's constraints. State price, currency and uncertainty. Place orders only through the payment approval card.",
                 WhenToSpeak::Mentioned,
             ),
         ] {
@@ -3989,19 +4144,26 @@ mod tests {
     use crate::control::ControlState;
 
     #[test]
-    fn browser_defaults_include_marble_engineer_and_browser_roles_only() {
-        for role in ["marble", "engineer", "researcher", "shopper", "designer"] {
-            let (native, _) = role_tools(role).expect("built-in role");
+    fn built_in_roles_include_the_base_shell_browser_and_workspace_kit() {
+        for role in [
+            "marble",
+            "lead",
+            "engineer",
+            "researcher",
+            "shopper",
+            "designer",
+            "finance",
+            "reviewer",
+        ] {
+            let (native, allowed) = role_tools(role).expect("built-in role");
+            assert!(native.iter().any(|tool| tool == "bash"), "{role} shell");
             assert!(
                 native.contains(&crate::tools::BROWSER_TOOLS.to_string()),
-                "{role}"
+                "{role} browser"
             );
-        }
-        for role in ["lead", "finance", "reviewer"] {
-            let (native, _) = role_tools(role).expect("built-in role");
             assert!(
-                !native.contains(&crate::tools::BROWSER_TOOLS.to_string()),
-                "{role}"
+                allowed.contains(&crate::tools::WORKSPACE_WRITE),
+                "{role} workspace write"
             );
         }
         let (lead, _) = role_tools("lead").unwrap();
@@ -4031,7 +4193,7 @@ mod tests {
     }
 
     #[test]
-    fn v20_upgrade_preserves_customized_lead_lists_and_pre20_still_migrates() {
+    fn v20_upgrade_preserves_customized_lead_lists_while_adding_missing_base_kit() {
         let mut state = PrismState::default();
         assert!(state.install_template());
         state.tools_version = CUSTOM_TOOLS_VERSION;
@@ -4057,13 +4219,19 @@ mod tests {
         assert_eq!(
             lead.tools.native,
             [
+                "bash".to_string(),
+                crate::tools::BROWSER_TOOLS.to_string(),
                 crate::tools::DESKTOP_CONTROL.to_string(),
                 "web_search".to_string()
             ]
         );
+        assert!(!lead.tools.native.iter().any(|tool| tool == "web_fetch"));
         assert_eq!(
             lead.tools.allowed,
-            vec![crate::tools::WORKSPACE_READ.to_string()]
+            vec![
+                crate::tools::WORKSPACE_READ.to_string(),
+                crate::tools::WORKSPACE_WRITE.to_string()
+            ]
         );
 
         let mut legacy = PrismState::default();
@@ -4094,6 +4262,117 @@ mod tests {
                 .native
                 .contains(&crate::tools::DESKTOP_CONTROL.into())
         );
+    }
+
+    #[test]
+    fn v26_role_cards_gain_only_the_base_capabilities_the_old_split_denied() {
+        let mut state = PrismState::default();
+        assert!(state.install_template());
+        state.tools_version = TOOLS_VERSION - 1;
+        for role in ["lead", "reviewer"] {
+            let card = state
+                .marbles
+                .iter_mut()
+                .find(|marble| marble.id == role)
+                .unwrap()
+                .card
+                .as_mut()
+                .unwrap();
+            card.tools.native = legacy_v26_role_native(role).unwrap();
+            card.tools.allowed = legacy_v26_role_allowed(role).unwrap();
+        }
+
+        assert!(state.upgrade_tools());
+        for role in ["lead", "reviewer"] {
+            let card = state
+                .marbles
+                .iter()
+                .find(|marble| marble.id == role)
+                .unwrap()
+                .card
+                .as_ref()
+                .unwrap();
+            assert!(
+                card.tools.native.iter().any(|tool| tool == "bash"),
+                "{role}"
+            );
+            assert!(card.tools.browser(), "{role}");
+            assert!(card.tools.allows(crate::tools::WORKSPACE_WRITE), "{role}");
+        }
+    }
+
+    #[test]
+    fn v26_upgrade_preserves_a_browser_removal_while_adding_previously_missing_tools() {
+        let mut state = PrismState::default();
+        assert!(state.install_template());
+        state.tools_version = TOOLS_VERSION - 1;
+        let researcher = state
+            .marbles
+            .iter_mut()
+            .find(|marble| marble.id == "researcher")
+            .unwrap()
+            .card
+            .as_mut()
+            .unwrap();
+        researcher.tools.native = legacy_v26_role_native("researcher")
+            .unwrap()
+            .into_iter()
+            .filter(|tool| tool != crate::tools::BROWSER_TOOLS)
+            .collect();
+        researcher.tools.allowed = legacy_v26_role_allowed("researcher").unwrap();
+
+        assert!(state.upgrade_tools());
+        let researcher = state
+            .marbles
+            .iter()
+            .find(|marble| marble.id == "researcher")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap();
+        assert!(!researcher.tools.browser());
+        assert!(researcher.tools.native.iter().any(|tool| tool == "bash"));
+        assert!(researcher.tools.allows(crate::tools::WORKSPACE_WRITE));
+    }
+
+    #[test]
+    fn v26_upgrade_preserves_desktop_and_sign_in_removals() {
+        let mut state = PrismState::default();
+        assert!(state.install_template());
+        state.tools_version = TOOLS_VERSION - 1;
+        let lead = state
+            .marbles
+            .iter_mut()
+            .find(|marble| marble.id == "lead")
+            .unwrap()
+            .card
+            .as_mut()
+            .unwrap();
+        lead.tools.native = legacy_v26_role_native("lead")
+            .unwrap()
+            .into_iter()
+            .filter(|tool| tool != crate::tools::DESKTOP_CONTROL)
+            .collect();
+        lead.tools.allowed = legacy_v26_role_allowed("lead")
+            .unwrap()
+            .into_iter()
+            .filter(|tool| tool != crate::tools::BROWSER_SIGN_IN_HANDOFF)
+            .collect();
+
+        assert!(state.upgrade_tools());
+        let lead = state
+            .marbles
+            .iter()
+            .find(|marble| marble.id == "lead")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap();
+        assert!(!lead.tools.desktop());
+        assert!(!lead.tools.allows(crate::tools::BROWSER_SIGN_IN_HANDOFF));
+        assert!(lead.tools.native.iter().any(|tool| tool == "bash"));
+        assert!(lead.tools.browser());
+        assert!(lead.tools.allows(crate::tools::WORKSPACE_WRITE));
     }
 
     #[test]

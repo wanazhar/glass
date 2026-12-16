@@ -2622,13 +2622,22 @@ impl Conversation {
                 *existing = entry;
             }
         }
-        if self.roster.is_empty() {
+        if self.roster.is_empty() || crate::everyone::is_council_session(&self.active_conversation)
+        {
             tools.retain(|tool| {
                 !matches!(
                     tool.name.as_str(),
                     crate::tools::MARBLE_ASK
                         | crate::tools::MARBLE_HANDOFF
                         | crate::tools::MARBLE_DELEGATE
+                )
+            });
+        }
+        if crate::everyone::is_cheap_council_session(&self.active_conversation) {
+            tools.retain(|tool| {
+                matches!(
+                    tool.name.as_str(),
+                    crate::tools::COUNCIL_CRITIQUE | crate::tools::COUNCIL_VOTE
                 )
             });
         }

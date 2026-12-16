@@ -100,6 +100,16 @@ pub const WORKER_STEER: &str = "glass.worker.steer";
 pub const WORKER_STOP: &str = "glass.worker.stop";
 /// Add or update one owned item on a durable task's team board.
 pub const BOARD_UPDATE: &str = "glass.board.update";
+/// Convene one bounded council for a judgment call.
+pub const COUNCIL_CONVENE: &str = "glass.council.convene";
+/// Add or revise this member's structured council proposal.
+pub const COUNCIL_PROPOSE: &str = "glass.council.propose";
+/// Record a structured critique of one proposal.
+pub const COUNCIL_CRITIQUE: &str = "glass.council.critique";
+/// Record this member's structured council vote.
+pub const COUNCIL_VOTE: &str = "glass.council.vote";
+/// Chair-only council synthesis and decision.
+pub const COUNCIL_DECIDE: &str = "glass.council.decide";
 /// Start one coding CLI in a real Herdr terminal.
 pub const CLI_START: &str = "glass.cli.start";
 /// Send follow-up input to one running coding CLI.
@@ -157,6 +167,11 @@ pub const MARBLE_TOOLS: &[&str] = &[
     WORKER_STEER,
     WORKER_STOP,
     BOARD_UPDATE,
+    COUNCIL_CONVENE,
+    COUNCIL_PROPOSE,
+    COUNCIL_CRITIQUE,
+    COUNCIL_VOTE,
+    COUNCIL_DECIDE,
     CLI_START,
     CLI_SEND,
     CLI_READ,
@@ -366,6 +381,11 @@ pub fn is_write_tool(name: &str) -> bool {
                 | TASK_CREATE
                 | TASK_UPDATE
                 | BOARD_UPDATE
+                | COUNCIL_CONVENE
+                | COUNCIL_PROPOSE
+                | COUNCIL_CRITIQUE
+                | COUNCIL_VOTE
+                | COUNCIL_DECIDE
                 | CLI_START
                 | CLI_SEND
                 | CLI_STOP
@@ -946,6 +966,91 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
                     }
                 },
                 "required":["task"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: COUNCIL_CONVENE.into(),
+            description: "Convene a bounded council for a judgment call. Members propose in parallel, a critic reviews, members vote, and the chair synthesizes a decision."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "question":{"type":"string","maxLength":2000},
+                    "members":{"type":"array","maxItems":8,"items":marble_schema(roster, "Council member from the roster.")},
+                    "budget":{
+                        "type":"object",
+                        "properties":{
+                            "maxTurns":{"type":"integer","minimum":1,"maximum":32},
+                            "maxTokens":{"type":"integer","minimum":1000,"maximum":2000000},
+                            "deadlineMs":{"type":"integer","minimum":10000,"maximum":3600000}
+                        },
+                        "additionalProperties":false
+                    }
+                },
+                "required":["question"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: COUNCIL_PROPOSE.into(),
+            description: "Record your structured proposal for the council's current propose or revise phase."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "council":{"type":"string","maxLength":180},
+                    "text":{"type":"string","maxLength":8000},
+                    "evidenceRefs":{"type":"array","maxItems":16,"items":{"type":"string","maxLength":240}}
+                },
+                "required":["council","text"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: COUNCIL_CRITIQUE.into(),
+            description: "Record a structured critique of one council proposal."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "council":{"type":"string","maxLength":180},
+                    "targetProposal":{"type":"integer","minimum":0},
+                    "text":{"type":"string","maxLength":8000},
+                    "severity":{"type":"string","enum":["low","medium","high"]}
+                },
+                "required":["council","targetProposal","text","severity"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: COUNCIL_VOTE.into(),
+            description: "Record your one structured vote for a council proposal."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "council":{"type":"string","maxLength":180},
+                    "option":{"type":"integer","minimum":0},
+                    "confidence":{"type":"number","minimum":0,"maximum":1},
+                    "rationale":{"type":"string","maxLength":2000}
+                },
+                "required":["council","option","confidence","rationale"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: COUNCIL_DECIDE.into(),
+            description: "Chair-only: synthesize the council decision and record dissent."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "council":{"type":"string","maxLength":180},
+                    "decision":{"type":"string","maxLength":8000},
+                    "dissent":{"type":"array","maxItems":8,"items":{"type":"object","properties":{"marble":{"type":"string"},"text":{"type":"string","maxLength":2000}},"required":["marble","text"],"additionalProperties":false}}
+                },
+                "required":["council","decision"],
                 "additionalProperties":false
             }),
         },

@@ -813,6 +813,9 @@ pub struct ProductState {
     /// Typed multi-Marble coordination board for each durable task.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub team_boards: Vec<crate::team::TeamBoard>,
+    /// Durable councils whose phases and artifacts survive restart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub councils: Vec<crate::council::Council>,
     /// External and derived worker metadata.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workers: Vec<WorkerRecord>,

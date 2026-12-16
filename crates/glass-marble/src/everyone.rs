@@ -184,6 +184,26 @@ pub(crate) fn is_group_round_session(id: &str) -> bool {
     is_session(id) || is_group_session(id)
 }
 
+/// Whether one hidden engine session belongs to council orchestration. Council
+/// turns are group-scoped for visibility, but peer fanout is host-orchestrated
+/// there rather than something a member may invoke itself.
+pub(crate) fn is_council_session(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix(SESSION_PREFIX) else {
+        return false;
+    };
+    let Some((thread, _)) = rest.split_once("__") else {
+        return false;
+    };
+    thread.starts_with("council-thread-")
+}
+
+/// Whether this is the separate cheap judgment lane of one council. These
+/// lanes expose only structured council artifacts, never the member's general
+/// workspace/browser/shell kit.
+pub(crate) fn is_cheap_council_session(id: &str) -> bool {
+    is_council_session(id) && scoped_thread(id).is_some_and(|thread| thread.ends_with("-cheap"))
+}
+
 pub(crate) fn group_session_thread(id: &str) -> Option<&str> {
     let rest = id
         .strip_prefix(SESSION_PREFIX)

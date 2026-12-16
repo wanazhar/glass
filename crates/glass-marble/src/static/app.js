@@ -15,7 +15,7 @@
     const events = ['hello', 'turn_start', 'waiting', 'text', 'text_reset', 'reasoning', 'tool', 'tool_start', 'tool_end', 'tool_progress',
         'tool_cancel', 'usage', 'steered', 'queued', 'notice', 'error', 'settled', 'cancel_requested',
         'approval', 'approval_pending', 'approval_resolved', 'state', 'control_denied', 'control', 'memory',
-        'memory_suggestion', 'routine', 'retention', 'steer_queued', 'steer_rejected', 'conversation', 'prism', 'everyone', 'handoff', 'runtime'];
+        'memory_suggestion', 'routine', 'retention', 'steer_queued', 'steer_rejected', 'conversation', 'prism', 'everyone', 'handoff', 'council', 'runtime'];
     function el(tag, cls, ...children) {
         const node = document.createElement(tag);
         if (cls) node.className = cls;
@@ -227,12 +227,56 @@
         const label = name === 'bash' ? t('Running command') : t('Using ') + name;
         return el('div', 'tool-step', icon('tool'), el('span', '', label, tool.text || tool.summary ? ' · ' + String(tool.text || tool.summary).slice(0, 240) : ''));
     }
+    function councilCard(entry, key) {
+        const council = entry.payload?.council || {};
+        const phase = council.phase || entry.status || t('convened');
+        const card = el('div', 'request-card council-card', el('h3', '', t('Council'), el('span', 'phase', phase)));
+        card.append(el('p', 'council-question', council.question || entry.text));
+        const spent = council.spent || {}; const budget = council.budget || {};
+        card.append(el('p', 'muted small', t('Budget: ') + String(spent.turns || 0) + '/' + String(budget.maxTurns || 0) + t(' turns · ') + String(spent.totalTokens || 0) + '/' + String(budget.maxTokens || 0) + t(' tokens')));
+        const proposals = council.proposals || [];
+        if (proposals.length) {
+            const list = el('div', 'council-proposals');
+            proposals.forEach((proposal, index) => {
+                const detail = disclosure((person(proposal.marble)?.name || proposal.marble || t('Member')) + (proposal.revised ? t(' · revised') : ''), el('div', '', prose(proposal.text), ...(proposal.evidenceRefs?.length ? [el('p', 'muted small', t('Evidence: ') + proposal.evidenceRefs.join(', '))] : [])), key + '-proposal-' + index);
+                list.append(el('div', 'council-proposal', el('p', 'muted small', t('Proposal ') + index), detail));
+            });
+            card.append(disclosure(t('Proposals (') + proposals.length + ')', list, key + '-proposals'));
+        }
+        const votes = council.votes || [];
+        if (votes.length) {
+            const tally = proposals.map((_, index) => votes.filter(vote => vote.option === index).length);
+            card.append(el('p', 'muted small', t('Votes: ') + tally.map((count, index) => index + ': ' + count).join(' · ')));
+            const rationale = el('div');
+            votes.forEach(vote => rationale.append(el('p', 'small muted', (person(vote.marble)?.name || vote.marble) + t(' → proposal ') + vote.option + ' · ' + Math.round((vote.confidence || 0) * 100) + '% — ' + (vote.rationale || ''))));
+            card.append(disclosure(t('Vote rationale'), rationale, key + '-votes'));
+        }
+        if ((council.critiques || []).length) {
+            const critiques = el('div');
+            council.critiques.forEach(critique => critiques.append(el('p', 'small muted', (person(critique.marble)?.name || critique.marble) + t(' on proposal ') + critique.targetProposal + ' · ' + critique.severity + ' — ' + critique.text)));
+            card.append(disclosure(t('Critiques (') + council.critiques.length + ')', critiques, key + '-critiques'));
+        }
+        if (council.decision?.text) {
+            card.append(el('h4', '', council.decision.overruled ? t('Owner decision') : t('Decision')), prose(council.decision.text));
+            for (const dissent of council.decision.dissent || []) card.append(el('p', 'small muted', t('Dissent — ') + (person(dissent.marble)?.name || dissent.marble) + ': ' + dissent.text));
+        }
+        const actions = el('div', 'actions');
+        if (!['done', 'cancelled'].includes(phase)) actions.append(button(t('Cancel council'), () => action(key, '/api/councils/' + enc(council.id) + '/cancel')));
+        if (phase !== 'cancelled') actions.append(button(t('Overrule'), () => {
+            const decision = window.prompt(t('Decision the council should record'));
+            if (decision?.trim()) action(key, '/api/councils/' + enc(council.id) + '/overrule', { decision });
+        }));
+        if (actions.childNodes.length) card.append(actions);
+        card.append(errorNode(key));
+        return card;
+    }
     function entryNode(entry, fallback, key) {
         if (entry.kind === 'failure') {
             const task = tasks().find(task => task.id === entry.taskId);
             return el('div', 'system-line', entry.text, ...(task ? [retry(task)] : []));
         }
         if (entry.kind === 'handoff') return el('p', 'handoff', L.handoffLine(entry));
+        if (entry.kind === 'council') return councilCard(entry, key);
         if (entry.kind === 'system') return el('div', 'system-line', entry.text);
         if (entry.kind === 'reasoning') return disclosure(t('Thought'), prose(entry.text), key);
         if (entry.kind === 'tool') return toolStep({ tool: entry.text });

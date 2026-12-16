@@ -34,6 +34,7 @@ use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::time::Duration;
 
 mod accounts;
+mod councils;
 mod tasks;
 
 pub const STATIC_HTML: &str = include_str!("static/index.html");
@@ -2400,6 +2401,9 @@ impl MarbleServer {
         }
         if head.method == "POST" && path == "/api/voice/speak" {
             return self.speak(body);
+        }
+        if path == "/api/councils" || path.starts_with("/api/councils/") {
+            return self.councils_route(head, path, body);
         }
         if path == "/api/tasks"
             || path == "/api/workers"
@@ -5625,6 +5629,68 @@ impl MarbleServer {
                 Ok(id) => id,
                 Err(response) => return response,
             };
+        if Self::council_trigger(&text)
+            && let Some(pool) = self.prism.as_ref()
+        {
+            // A council command is still an owner message in the visible
+            // thread. Record it before convening so the inline council card
+            // never makes the person's request disappear from history.
+            let council_thread = {
+                let mut guard = self.lock_state();
+                let council_thread = thread
+                    .clone()
+                    .unwrap_or_else(|| guard.start_everyone_thread(&format!("Council: {text}")).id);
+                crate::everyone::mirror(
+                    &mut guard,
+                    crate::everyone::USER_SPEAKER,
+                    "You",
+                    "user",
+                    text.clone(),
+                    "",
+                    None,
+                );
+                let entry = guard
+                    .transcript
+                    .last_mut()
+                    .expect("the user entry was just mirrored");
+                entry.thread_id = Some(council_thread.clone());
+                entry.attachments = attachments.clone();
+                if let Some(client) = &client {
+                    entry.id = client.entry_id.clone();
+                    entry.client_message_id = Some(client.id.clone());
+                }
+                guard.refresh_thread(&council_thread);
+                guard.bump();
+                council_thread
+            };
+            self.save_state();
+            self.events.publish(
+                crate::everyone::EVERYONE_CONVERSATION,
+                "",
+                "everyone",
+                json!({"kind": "user", "thread_id":council_thread}),
+            );
+            return match pool.convene_council(
+                Some(council_thread.as_str()),
+                None,
+                &text,
+                Vec::new(),
+                crate::council::CouncilBudget::default(),
+            ) {
+                Ok(council) => Response::json(
+                    202,
+                    json!({
+                        "ok":true,
+                        "accepted":true,
+                        "council":council.document(),
+                        "conversationId":crate::everyone::EVERYONE_CONVERSATION,
+                    }),
+                ),
+                Err(message) => {
+                    Response::json(400, json!({"error":"invalid_council","message":message}))
+                }
+            };
+        }
         if let Some((pool, round_thread)) = self.prism.as_ref().zip(thread.as_ref()) {
             return match pool.start_everyone_round(
                 round_thread.clone(),
@@ -7600,6 +7666,13 @@ impl MarbleServer {
             events.publish_replies(&deleted);
         }
         *state = deleted;
+    }
+
+    /// Explicit owner council convening phrases. The whole message remains the
+    /// question because "this" often refers to the thread context around it.
+    fn council_trigger(text: &str) -> bool {
+        let lower = text.trim().to_lowercase();
+        lower.starts_with("@council") || lower.starts_with("debate this")
     }
 
     /// Whether the owner explicitly marked a same-thread round message as a
@@ -12971,6 +13044,14 @@ mod tests {
     }
 
     #[test]
+    fn council_trigger_is_explicit_and_bounded() {
+        assert!(MarbleServer::council_trigger("@council should we ship?"));
+        assert!(MarbleServer::council_trigger("debate this migration plan"));
+        assert!(!MarbleServer::council_trigger("please debate this later"));
+        assert!(!MarbleServer::council_trigger("council notes"));
+    }
+
+    #[test]
     fn round_messages_default_to_steering_and_honor_explicit_independent_intent() {
         assert!(!MarbleServer::round_message_is_independent(
             &json!({"text":"use the other file"})
@@ -13345,6 +13426,127 @@ mod tests {
             "/api/tasks/task-board/board/items",
             r#"{"ownerMarbleId":"missing","title":"bad owner"}"#,
         );
+        assert_eq!(status, 404);
+    }
+
+    #[test]
+    fn council_routes_create_list_overrule_and_cancel_typed_objects() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (steer_tx, _steer_rx) = mpsc::channel();
+        let shared = Arc::new(Mutex::new(ProductState::default()));
+        shared
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .prism
+            .install_template();
+        let server = MarbleServer::new(MarbleServerParts {
+            listener,
+            state: Arc::clone(&shared),
+            store: None,
+            approvals: ApprovalInbox::default(),
+            events: EventBus::default(),
+            turn_tx: crate::worker::TurnSender::detached(),
+            steer_tx,
+            policy: AccessPolicy::new(None),
+            cancels: crate::worker::CancelRegistry::default(),
+        });
+        let root = std::env::temp_dir().join(format!("glass-council-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let pool = Arc::new(PrismPool::new(crate::prism::PrismPoolParts {
+            factory: Arc::new(|| std::process::Command::new("/bin/sh")),
+            cwd: root.clone(),
+            sessions: root.clone(),
+            state: Arc::clone(&shared),
+            store: None,
+            live: crate::live::LiveStore::in_data_dir(&root),
+            events: EventBus::default(),
+            cancels: crate::worker::CancelRegistry::default(),
+            approvals: ApprovalInbox::default(),
+            timeout: Duration::from_millis(20),
+            core_binary: None,
+        }));
+        // The route test exercises admission, validation and owner controls, not
+        // a real engine. Pausing admission makes every member turn return before
+        // one could spawn while the HTTP contract is asserted.
+        shared
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .control
+            .paused = true;
+        let server = server.with_prism(pool);
+
+        let (status, body) = server.handle(
+            "POST",
+            "/api/councils",
+            r#"{"question":"choose the reversible path","members":["lead","researcher"],"budget":{"maxTurns":12,"maxTokens":200000,"deadlineMs":900000}}"#,
+        );
+        assert_eq!(status, 202, "{body}");
+        let created: Value = serde_json::from_str(&body).unwrap();
+        assert!(created["ok"].as_bool().unwrap());
+        assert_eq!(created["council"]["phase"], "propose");
+        assert_eq!(created["council"]["chair"], "lead");
+        assert_eq!(created["council"]["members"], json!(["lead", "researcher"]));
+        assert!(!created["council"]["taskId"].as_str().unwrap().is_empty());
+        let created_id = created["council"]["id"].as_str().unwrap().to_owned();
+
+        let (status, body) = server.handle("GET", "/api/councils", "");
+        assert_eq!(status, 200);
+        let listed: Value = serde_json::from_str(&body).unwrap();
+        assert!(
+            listed["councils"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|council| council["id"] == created_id)
+        );
+
+        // Owner controls are tested without racing the paused orchestrator:
+        // these durable objects have no runner and exercise the exact route
+        // mutations against a known active phase.
+        let mut manual = crate::council::Council::new(
+            "thread-manual",
+            "task-manual",
+            "manual question",
+            "lead",
+            vec!["lead".into(), "researcher".into()],
+            crate::council::CouncilBudget::default(),
+            10,
+        );
+        manual.id = "council-manual".into();
+        manual.phase = "synthesize".into();
+        {
+            let mut state = shared.lock().unwrap_or_else(|error| error.into_inner());
+            state.councils.push(manual);
+        }
+        let (status, body) = server.handle(
+            "POST",
+            "/api/councils/council-manual/overrule",
+            r#"{"decision":"owner chooses the safe path"}"#,
+        );
+        assert_eq!(status, 200, "{body}");
+        let overruled: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(overruled["council"]["phase"], "done");
+        assert_eq!(overruled["council"]["decision"]["overruled"], true);
+
+        let mut active = crate::council::Council::new(
+            "thread-active",
+            "task-active",
+            "active question",
+            "lead",
+            vec!["lead".into(), "researcher".into()],
+            crate::council::CouncilBudget::default(),
+            10,
+        );
+        active.id = "council-active".into();
+        {
+            let mut state = shared.lock().unwrap_or_else(|error| error.into_inner());
+            state.councils.push(active);
+        }
+        let (status, body) = server.handle("POST", "/api/councils/council-active/cancel", "");
+        assert_eq!(status, 200, "{body}");
+        let cancelled: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(cancelled["council"]["phase"], "cancelled");
+        let (status, _) = server.handle("GET", "/api/councils/missing", "");
         assert_eq!(status, 404);
     }
 

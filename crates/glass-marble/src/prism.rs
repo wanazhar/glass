@@ -17,6 +17,7 @@
 //! working is refused rather than silently queued behind an engine nobody can
 //! see, so presence never claims two things are happening in one place.
 
+mod council;
 mod routing;
 
 use crate::attachments::{AttachmentRecord, AttachmentStore};
@@ -182,6 +183,9 @@ const BASE_HOST_TOOLS: &[&str] = &[
     crate::tools::TASK_LIST,
     crate::tools::TASK_UPDATE,
     crate::tools::BOARD_UPDATE,
+    crate::tools::COUNCIL_PROPOSE,
+    crate::tools::COUNCIL_CRITIQUE,
+    crate::tools::COUNCIL_VOTE,
     crate::tools::WORKER_LIST,
     crate::tools::WORKER_STEER,
     crate::tools::WORKER_STOP,
@@ -221,6 +225,9 @@ const AUTHORING_HOST_TOOLS: &[&str] = &[
     crate::tools::TASK_LIST,
     crate::tools::TASK_UPDATE,
     crate::tools::BOARD_UPDATE,
+    crate::tools::COUNCIL_PROPOSE,
+    crate::tools::COUNCIL_CRITIQUE,
+    crate::tools::COUNCIL_VOTE,
     crate::tools::WORKER_LIST,
     crate::tools::WORKER_STEER,
     crate::tools::WORKER_STOP,
@@ -249,6 +256,7 @@ const LEAD_ALLOWED: &[&str] = &[
     crate::tools::MARBLE_ASK,
     crate::tools::MARBLE_HANDOFF,
     crate::tools::MARBLE_DELEGATE,
+    crate::tools::COUNCIL_CONVENE,
     crate::tools::ROUTINE_CREATE,
     crate::tools::ROUTINE_LIST,
     crate::tools::ROUTINE_UPDATE,
@@ -266,6 +274,10 @@ const LEAD_ALLOWED: &[&str] = &[
     crate::tools::TASK_LIST,
     crate::tools::TASK_UPDATE,
     crate::tools::BOARD_UPDATE,
+    crate::tools::COUNCIL_PROPOSE,
+    crate::tools::COUNCIL_CRITIQUE,
+    crate::tools::COUNCIL_VOTE,
+    crate::tools::COUNCIL_DECIDE,
     crate::tools::WORKER_LIST,
     crate::tools::WORKER_STEER,
     crate::tools::WORKER_STOP,
@@ -338,12 +350,13 @@ pub(crate) fn role_tools(id: &str) -> Option<(Vec<String>, Vec<&'static str>)> {
 /// build 28 introduces team-board coordination, build 29 lets non-Leads hold
 /// delegation for peer orchestration inside group rounds, build 30 introduces
 /// coding-CLI orchestration in the base Marble host kit, build 31 adds
-/// durable channels, Pages, and provider-backed image generation, and build
-/// 32 adds host-mediated resumable Drive uploads. Older
+/// durable channels, Pages, and provider-backed image generation, build 32 adds
+/// host-mediated resumable Drive uploads, and build 33 introduces structured
+/// council artifacts. Older
 /// built-in role cards receive capabilities that were impossible when those
 /// cards were written; additive host features still follow the role-shape
 /// comparison so capabilities an owner removed are not resurrected.
-const TOOLS_VERSION: u8 = 32;
+const TOOLS_VERSION: u8 = 33;
 const CUSTOM_TOOLS_VERSION: u8 = 20;
 
 const BUILD24_HOST_TOOLS: &[&str] = &[
@@ -398,6 +411,11 @@ const BUILD31_HOST_TOOLS: &[&str] = &[
     crate::tools::MEDIA_GENERATE_IMAGE,
 ];
 const BUILD32_HOST_TOOLS: &[&str] = &[crate::tools::MEDIA_UPLOAD_DRIVE];
+const BUILD33_COUNCIL_TOOLS: &[&str] = &[
+    crate::tools::COUNCIL_PROPOSE,
+    crate::tools::COUNCIL_CRITIQUE,
+    crate::tools::COUNCIL_VOTE,
+];
 
 fn sorted_tool_names(tools: &[String]) -> Vec<&str> {
     let mut names: Vec<&str> = tools.iter().map(String::as_str).collect();
@@ -856,6 +874,24 @@ impl PrismState {
                                 && !card.tools.allowed.iter().any(|existing| existing == tool)
                             {
                                 card.tools.allowed.push((*tool).into());
+                            }
+                        }
+                    }
+                }
+                // Council artifact tools were impossible before build 33. They
+                // are low-privilege writes scoped to the exact hidden council
+                // turn, so every built-in role that may sit on a council gets
+                // them; convening and deciding remain Lead-only.
+                if starting_version < 33 {
+                    for tool in BUILD33_COUNCIL_TOOLS {
+                        if !card.tools.allowed.iter().any(|existing| existing == tool) {
+                            card.tools.allowed.push((*tool).into());
+                        }
+                    }
+                    if id == "lead" {
+                        for tool in [crate::tools::COUNCIL_CONVENE, crate::tools::COUNCIL_DECIDE] {
+                            if !card.tools.allows(tool) {
+                                card.tools.allowed.push(tool.into());
                             }
                         }
                     }
@@ -1691,6 +1727,13 @@ struct GroupTurn<'a> {
     everyone_entry: Option<&'a str>,
     round_reservation: Option<&'a str>,
     retry_task_id: Option<&'a str>,
+    /// Ordinary rounds require the speaker still to belong to the visible
+    /// thread. Councils reuse this hidden-session machinery with a synthetic
+    /// council thread, whose membership is the durable council object instead.
+    validate_membership: bool,
+    /// Cheap structured phases lower output/reasoning caps without changing
+    /// the marble's configured main model.
+    cheap: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -2262,6 +2305,8 @@ pub struct PrismPool {
     reply_attachments: Mutex<HashMap<String, Vec<AttachmentRecord>>>,
     /// The chat a dispatch claimed for the turn its thread runs.
     dispatch_claims: Mutex<HashMap<std::thread::ThreadId, String>>,
+    /// Cancellation flags for active council orchestration, keyed by council id.
+    council_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 
 struct PrismEngine {
@@ -2475,6 +2520,7 @@ impl PrismPool {
             engines: Mutex::new(HashMap::new()),
             slot_turns: Mutex::new(HashMap::new()),
             dispatch_claims: Mutex::new(HashMap::new()),
+            council_cancels: Mutex::new(HashMap::new()),
             groups: Mutex::new(HashMap::new()),
             task_depths: Mutex::new(HashMap::new()),
             pending_depths: Mutex::new(HashMap::new()),
@@ -3162,6 +3208,8 @@ impl PrismPool {
                                 everyone_entry,
                                 round_reservation: turn.round_reservation.as_deref(),
                                 retry_task_id,
+                                validate_membership: true,
+                                cheap: false,
                             }),
                             wave_attachments,
                             None,
@@ -4106,6 +4154,12 @@ impl PrismPool {
         } else {
             self.turn_conversation(marble, thread_id.as_deref())
         };
+        if let Some(group) = &group {
+            let state = self.lock_state();
+            if group.cancel.load(Ordering::Relaxed) || state.control.paused {
+                return None;
+            }
+        }
         let claimed = self
             .dispatch_claims
             .lock()
@@ -4146,7 +4200,9 @@ impl PrismPool {
             if group.cancel.load(Ordering::Relaxed) || state.control.paused {
                 return None;
             }
-            let still_member = if let Some(entry_id) = group.everyone_entry {
+            let still_member = if !group.validate_membership {
+                true
+            } else if let Some(entry_id) = group.everyone_entry {
                 state.transcript.iter().any(|entry| entry.id == entry_id)
                     && (marble.id == "marble"
                         || state
@@ -4180,7 +4236,18 @@ impl PrismPool {
         let conversation = &mut *guard;
         conversation.set_store(self.store.as_deref());
         conversation.set_knowledge_owner(&marble.id);
-        conversation.set_agent_tools(marble.card.as_ref().map(|card| card.tools.clone()));
+        conversation.set_agent_tools(if group.as_ref().is_some_and(|group| group.cheap) {
+            Some(crate::tools::AgentTools {
+                native: Vec::new(),
+                allowed: vec![
+                    crate::tools::COUNCIL_CRITIQUE.into(),
+                    crate::tools::COUNCIL_VOTE.into(),
+                ],
+                pebbles: Some(0),
+            })
+        } else {
+            marble.card.as_ref().map(|card| card.tools.clone())
+        });
         conversation.set_autonomy(marble.card.as_ref().and_then(|card| card.autonomy.clone()));
         {
             let state = self.lock_state();
@@ -4196,7 +4263,13 @@ impl PrismPool {
             let (restricted, allowed_hosts) = state.control.browser_policy();
             conversation.set_browser_policy(restricted, allowed_hosts);
         }
-        if let Some(card) = marble.card.as_ref() {
+        if group.as_ref().is_some_and(|group| group.cheap) {
+            // Council votes and critiques are structured judgments, not open-
+            // ended composition. Their separate lane starts on the host model
+            // and removes long generation, extra deliberation, images, native
+            // tools, and every host tool except the structured artifacts.
+            conversation.set_session_limits(Some(2_048), Some(256), Some(false));
+        } else if let Some(card) = marble.card.as_ref() {
             conversation.set_session_limits(
                 card.max_tokens,
                 card.reasoning_budget,
@@ -4207,7 +4280,14 @@ impl PrismPool {
         }
         let host_model = self.lock_state().model.trim().to_owned();
         conversation.set_model((!host_model.is_empty()).then_some(host_model));
-        conversation.set_card_model(marble.model(""));
+        conversation.set_card_model(if group.as_ref().is_some_and(|group| group.cheap) {
+            // Critique/vote judgment passes use the host default model as the
+            // cheap baseline rather than a member's premium per-Marble choice.
+            // An empty host default leaves Core's configured default in place.
+            None
+        } else {
+            marble.model("")
+        });
         if let Some(retry) = group.as_ref().and_then(|group| group.retry_task_id) {
             self.lock_state()
                 .conversation_mut(&conversation_id)
@@ -4893,11 +4973,12 @@ impl PrismPool {
             .everyone_pending
             .contains_key(&format!("marble:{}", marble.id))
             || thread.is_some_and(|id| {
-                state.threads.iter().any(|thread| {
-                    thread.id == id
-                        && (thread.conversation_id == crate::everyone::EVERYONE_CONVERSATION
-                            || thread.group.is_some())
-                })
+                id.starts_with("council-thread-")
+                    || state.threads.iter().any(|thread| {
+                        thread.id == id
+                            && (thread.conversation_id == crate::everyone::EVERYONE_CONVERSATION
+                                || thread.group.is_some())
+                    })
             })
         {
             let id = crate::everyone::session_id(&marble.id, thread);
@@ -5328,7 +5409,7 @@ mod tests {
     }
 
     #[test]
-    fn post30_cli_tool_removal_is_not_resurrected() {
+    fn post33_cli_tool_removal_is_not_resurrected() {
         let mut state = PrismState::default();
         assert!(state.install_template());
         state.tools_version = 30;
@@ -5454,6 +5535,11 @@ mod tests {
                 crate::tools::CLI_START.to_string(),
                 crate::tools::CLI_STATUS.to_string(),
                 crate::tools::CLI_STOP.to_string(),
+                crate::tools::COUNCIL_CONVENE.to_string(),
+                crate::tools::COUNCIL_CRITIQUE.to_string(),
+                crate::tools::COUNCIL_DECIDE.to_string(),
+                crate::tools::COUNCIL_PROPOSE.to_string(),
+                crate::tools::COUNCIL_VOTE.to_string(),
                 crate::tools::WORKSPACE_READ.to_string(),
                 crate::tools::WORKSPACE_WRITE.to_string(),
             ]

@@ -90,6 +90,10 @@ summary { cursor: pointer; font-size: 13px; }
 details.thought .prose { margin-top: 10px; }
 .request-card { border: 1px solid var(--line); border-radius: 12px; padding: 16px; background: var(--surface); margin: 10px 0; }
 .request-card .actions { margin-top: 12px; }
+.council-card h3 { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.council-card .phase { color: var(--muted); font-size: 12px; font-weight: 500; text-transform: uppercase; letter-spacing: .04em; }
+.council-question { font-weight: 650; }
+.council-proposal { border-left: 2px solid var(--line); padding-left: 10px; margin: 8px 0; }
 #composer-area { position: sticky; bottom: 0; z-index: 4; padding: 12px 30px 24px; }
 .compose-wrap { max-width: 730px; margin: auto; position: relative; }
 .compose-hint { font-size: 12px; color: var(--muted); margin: 0 12px 9px; min-height: 18px; }

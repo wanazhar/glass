@@ -1342,29 +1342,6 @@ impl CdpClient {
         Ok(())
     }
 
-    pub async fn set_file_chooser_interception(&self, enabled: bool) -> Result<(), CdpError> {
-        self.send(
-            "Page.setInterceptFileChooserDialog",
-            Some(serde_json::json!({"enabled": enabled})),
-        )
-        .await?;
-        Ok(())
-    }
-
-    pub async fn set_file_chooser_interception_for(
-        &self,
-        session_id: &str,
-        enabled: bool,
-    ) -> Result<(), CdpError> {
-        self.send_to_session(
-            session_id,
-            "Page.setInterceptFileChooserDialog",
-            Some(serde_json::json!({"enabled": enabled})),
-        )
-        .await?;
-        Ok(())
-    }
-
     pub async fn cancel_open_file_chooser(&self) -> Result<(), CdpError> {
         self.send(
             "Page.setInterceptFileChooserDialog",

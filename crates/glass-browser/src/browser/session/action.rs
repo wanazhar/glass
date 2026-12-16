@@ -25,6 +25,97 @@ pub(crate) fn media_control_intent(target: &str) -> BrowserResult<Option<bool>> 
     )
 }
 
+struct OpenFileChooser {
+    backend_node_id: Option<i64>,
+    multiple: bool,
+}
+
+struct FileChooserInterceptionGuard {
+    cdp: CdpClient,
+    session_id: Option<String>,
+    armed: bool,
+}
+
+impl FileChooserInterceptionGuard {
+    async fn arm(session: &CdpBrowserSession) -> Result<Self, CdpError> {
+        let cdp = session.cdp.clone();
+        let session_id = cdp.current_session_id();
+        let guard = Self {
+            cdp: cdp.clone(),
+            session_id: session_id.clone(),
+            armed: true,
+        };
+        let result = set_file_chooser_interception(&cdp, session_id.as_deref(), true, false).await;
+        match result {
+            Ok(()) => Ok(guard),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn cancel_open(&self) -> Result<(), CdpError> {
+        set_file_chooser_interception(&self.cdp, self.session_id.as_deref(), true, true).await
+    }
+
+    async fn disarm(&mut self) -> Result<(), CdpError> {
+        let result =
+            set_file_chooser_interception(&self.cdp, self.session_id.as_deref(), false, false)
+                .await;
+        if result.is_ok() {
+            self.armed = false;
+        }
+        result
+    }
+}
+
+impl Drop for FileChooserInterceptionGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let cdp = self.cdp.clone();
+        let session_id = self.session_id.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let _ =
+                    set_file_chooser_interception(&cdp, session_id.as_deref(), true, true).await;
+                let _ =
+                    set_file_chooser_interception(&cdp, session_id.as_deref(), false, false).await;
+            });
+        }
+    }
+}
+
+async fn set_file_chooser_interception(
+    cdp: &CdpClient,
+    session_id: Option<&str>,
+    enabled: bool,
+    cancel: bool,
+) -> Result<(), CdpError> {
+    let mut params = serde_json::json!({"enabled": enabled});
+    if cancel {
+        params["cancel"] = serde_json::json!(true);
+    }
+    if let Some(session_id) = session_id {
+        cdp.send_to_session(
+            session_id,
+            "Page.setInterceptFileChooserDialog",
+            Some(params),
+        )
+        .await?;
+    } else {
+        cdp.send("Page.setInterceptFileChooserDialog", Some(params))
+            .await?;
+    }
+    Ok(())
+}
+
+fn file_chooser_cleanup_error<T>(result: BrowserResult<T>, detail: String) -> BrowserResult<T> {
+    match result {
+        Err(existing) => Err(format!("{existing}; {detail}").into()),
+        Ok(_) => Err(detail.into()),
+    }
+}
+
 impl CdpBrowserSession {
     /// Click exact frame-local viewport coordinates. This is an explicit,
     /// policy-gated escape hatch for canvas and map surfaces where no DOM
@@ -603,9 +694,6 @@ impl CdpBrowserSession {
             .with_current_route(async {
                 self.require_expected_revision(expected_revision)?;
                 let files = self.validated_upload_files(paths)?;
-                if self.open_file_chooser().await.is_some() {
-                    return self.complete_file_chooser_upload(&files, None).await;
-                }
                 let element = self.resolve_element(target).await?;
                 let object_id = self
                     .cdp
@@ -675,40 +763,91 @@ impl CdpBrowserSession {
         files: &[String],
         element: ResolvedElement,
     ) -> BrowserResult<ActionOutcome> {
-        self.enable_file_chooser_interception().await?;
-        self.click(target).await?;
-        self.wait_for_file_chooser().await?;
-        self.complete_file_chooser_upload(files, Some(element))
-            .await
+        let mut chooser_events = self.cdp.subscribe_events_with_params();
+        let session_id = self.cdp.current_session_id();
+        let operation = async move {
+            self.click(target).await?;
+            let chooser = self
+                .wait_for_file_chooser(&mut chooser_events, session_id.as_deref())
+                .await?;
+            self.complete_file_chooser_upload(&chooser, files, Some(element))
+                .await
+        };
+        self.with_file_chooser_interception(operation).await
     }
 
-    fn file_chooser_session_key(&self) -> String {
-        self.cdp.current_session_id().unwrap_or_default()
+    async fn with_file_chooser_interception<F, T>(&self, operation: F) -> BrowserResult<T>
+    where
+        F: std::future::Future<Output = BrowserResult<T>>,
+    {
+        let mut guard = FileChooserInterceptionGuard::arm(self).await?;
+        let mut result = operation.await;
+        let cancel_result = guard.cancel_open().await;
+        if result.is_err()
+            && let Err(error) = cancel_result
+        {
+            result = file_chooser_cleanup_error(
+                result,
+                format!("the intercepted file picker could not be cancelled: {error}"),
+            );
+        }
+        if let Err(error) = guard.disarm().await {
+            result = file_chooser_cleanup_error(
+                result,
+                format!("file chooser interception could not be disabled: {error}"),
+            );
+        }
+        result
     }
 
-    async fn open_file_chooser(&self) -> Option<OpenFileChooser> {
-        let session_key = self.file_chooser_session_key();
-        self.file_choosers.lock().await.get(&session_key).cloned()
-    }
-
-    async fn wait_for_file_chooser(&self) -> BrowserResult<()> {
+    async fn wait_for_file_chooser(
+        &self,
+        events: &mut tokio::sync::broadcast::Receiver<CdpEventWithParams>,
+        session_id: Option<&str>,
+    ) -> BrowserResult<OpenFileChooser> {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            if self.open_file_chooser().await.is_some() {
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 return Err(
                     "the file picker did not open after the upload control was clicked".into(),
                 );
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            let event = match tokio::time::timeout(remaining, events.recv()).await {
+                Err(_) => {
+                    return Err(
+                        "the file picker did not open after the upload control was clicked".into(),
+                    );
+                }
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(count))) => {
+                    return Err(format!(
+                        "the browser event stream lagged while waiting for the file picker ({count} events dropped)"
+                    )
+                    .into());
+                }
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                    return Err(
+                        "the browser event stream closed while waiting for the file picker".into(),
+                    );
+                }
+                Ok(Ok(event)) => event,
+            };
+            if event.method != "Page.fileChooserOpened" {
+                continue;
+            }
+            let matches_session = match (event.session_id.as_deref(), session_id) {
+                (Some(event_session), Some(active_session)) => event_session == active_session,
+                (None, None) => true,
+                _ => false,
+            };
+            if !matches_session {
+                continue;
+            }
+            return Ok(OpenFileChooser {
+                backend_node_id: event.params["backendNodeId"].as_i64(),
+                multiple: event.params["mode"].as_str() == Some("selectMultiple"),
+            });
         }
-    }
-
-    async fn clear_file_chooser(&self) {
-        let session_key = self.file_chooser_session_key();
-        self.file_choosers.lock().await.remove(&session_key);
     }
 
     async fn answer_file_chooser(
@@ -727,19 +866,15 @@ impl CdpBrowserSession {
 
     async fn cancel_file_chooser(&self) -> BrowserResult<()> {
         self.cdp.cancel_open_file_chooser().await?;
-        self.clear_file_chooser().await;
         Ok(())
     }
 
     async fn complete_file_chooser_upload(
         &self,
+        chooser: &OpenFileChooser,
         files: &[String],
         element: Option<ResolvedElement>,
     ) -> BrowserResult<ActionOutcome> {
-        let chooser = self
-            .open_file_chooser()
-            .await
-            .ok_or("the file picker closed before files could be supplied")?;
         if chooser.backend_node_id.is_none() {
             if let Err(error) = self.cancel_file_chooser().await {
                 return Err(format!(
@@ -758,8 +893,7 @@ impl CdpBrowserSession {
             }
             return Err("the file picker accepts only one file".into());
         }
-        self.answer_file_chooser(&chooser, files).await?;
-        self.clear_file_chooser().await;
+        self.answer_file_chooser(chooser, files).await?;
         let backend_node_id = chooser
             .backend_node_id
             .ok_or("the file picker is not backed by a file input element")?;

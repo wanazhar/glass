@@ -924,6 +924,35 @@ untrusted Slack content, explicitly not an owner instruction and unable to
 authorize actions by itself. Inbound email provider webhooks remain disabled
 rather than exposed as a dead switch.
 
+## Pages
+
+A Page is durable structured output owned by one Marble. It has a `kind` of
+`report` or `dashboard`, a title, a bounded list of blocks, a visibility, a
+monotonic `revision`, and the conversation it came from. Blocks are typed
+objects (`markdown`, `chart`, `metric`, `table`, or `image`) whose `data`
+payloads stay exact in private product state. The host rejects unknown types,
+duplicate or unsafe block ids, non-object data, NUL bytes, and oversized pages
+instead of silently rewriting the owner's or agent's content.
+
+`glass.page.create`, `glass.page.update`, and `glass.page.list` are the agent
+surface. Creation accepts the same fields as the HTTP route and returns the
+full Page; update requires the current revision and returns a conflict when it
+is stale. Listing returns summaries with `blockCount` rather than every block.
+The owner routes are `GET/POST /api/pages`, `GET /api/pages/{id}`, and
+`POST /api/pages/{id}/update` or `/delete`. Owner-created Pages default to the
+default Marble and its current conversation; the caller may choose another
+existing Marble or supply the conversation context explicitly.
+
+`private` Pages are visible only through the authenticated surface. Marking a
+Page `shared` mints an opaque public-link token; unsharing revokes it, and
+sharing again rotates it rather than resurrecting the old link.
+`GET /api/pages/shared/{shareToken}` is deliberately outside cookie auth: the
+token is the link capability, the comparison is constant-time, and the response
+is a scrubbed document with credential-shaped text redacted. It carries no
+private transcript or credential material, is marked `no-store`, and the token
+is redacted from request logs. The token itself is not a provider credential,
+but it is still never written to diagnostics.
+
 ## Reaching you
 
 Two channels, both optional, both configured from the WebUI or the API. Every
@@ -1056,10 +1085,14 @@ recognition rather than falling back to a network service.
 | `/api/triggers?routineId=…` | GET | List durable triggers, optionally for one routine |
 | `/api/triggers/{id}/update` `/delete` `/rotate-secret` | POST | Update or delete a trigger, or rotate a webhook trigger's vault-backed secret |
 | `/api/trigger-events/{pathToken}` | POST | Unauthenticated inbound webhook receiver; requires `X-Marble-Trigger-Secret` when the trigger requires it and accepts at most 64 KiB |
-| `/api/channels` | GET/POST | List channels, or create one durable email channel (`marbleId`, `kind`, `name`, optional `connectorId`, `inbound`, `outbound`) |
+| `/api/channels` | GET/POST | List channels, or create one durable email or Slack channel (`marbleId`, `kind`, `name`, optional `connectorId`, `inbound`, `outbound`) |
 | `/api/channels/{id}/{action}` | POST | `update`, `delete`, or `test` one channel |
 | `/api/channels/drafts` | GET/POST | List drafts (`status` or `channelId` filters), or create one owner draft (`channelId`, optional `target`/`subject`, required `body`) |
-| `/api/channels/drafts/{id}/{action}` | POST | `approve`, `edit`, or `discard` one exact draft; approval is the owner authorization that sends through Gmail |
+| `/api/channels/drafts/{id}/{action}` | POST | `approve`, `edit`, or `discard` one exact draft; approval is the owner authorization that sends through the channel connector |
+| `/api/pages` | GET/POST | List Page summaries (`marbleId` or `conversationId` filters), or create one durable report/dashboard (`title`, `kind`, optional `blocks`, `visibility`, `marbleId`, `conversationId`) |
+| `/api/pages/{id}` | GET | Read one full Page for the authenticated owner |
+| `/api/pages/{id}/{action}` | POST | `update` with the current revision or `delete` one Page |
+| `/api/pages/shared/{shareToken}` | GET | Public scrubbed shared Page; unauthenticated and token-capability protected, `404` after unshare or token rotation |
 | `/api/notifications` | GET/POST | Read or update notification settings; webhook URLs are write-only and read back only as masked display values |
 | `/api/notifications/test` | POST | Deliver a test notification and report each channel |
 | `/api/diagnostics/ios` | POST | Accept a bounded batch of redacted iOS diagnostic records for the host's private journal |

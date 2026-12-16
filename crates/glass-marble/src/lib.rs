@@ -41,6 +41,7 @@ pub mod memory;
 pub mod normalize;
 pub mod notify;
 pub mod oauth;
+pub mod pages;
 pub mod presence;
 pub mod prism;
 pub mod routine;

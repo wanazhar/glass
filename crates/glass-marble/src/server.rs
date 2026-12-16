@@ -436,6 +436,8 @@ struct RequestLog<'a> {
 fn request_log_path(path: &str) -> &str {
     if path.starts_with("/api/trigger-events/") {
         "/api/trigger-events/<redacted>"
+    } else if path.starts_with("/api/pages/shared/") {
+        "/api/pages/shared/<redacted>"
     } else {
         path
     }
@@ -1544,6 +1546,14 @@ impl MarbleServer {
             // provider credentials before admitting anything.
             return self.receive_channel_event(&decode_path_segment(id), head, body, raw_body);
         }
+        if head.method == "GET"
+            && let Some(token) = path.strip_prefix("/api/pages/shared/")
+        {
+            // Shared Pages are public-link documents. The opaque token is the
+            // capability, and the response is a scrubbed page rather than a
+            // slice of private product state.
+            return self.shared_page(&decode_path_segment(token));
+        }
         if !self.policy.authorize(head) {
             return Response::error(401, "unauthorized");
         }
@@ -1993,6 +2003,25 @@ impl MarbleServer {
                 "delete" => return self.delete_credential(&id),
                 "rotate" => return self.rotate_credential(&id, body),
                 _ => {}
+            }
+        }
+        if head.method == "GET" && path == "/api/pages" {
+            return self.pages_response(head);
+        }
+        if head.method == "POST" && path == "/api/pages" {
+            return self.create_page(body);
+        }
+        if let Some(rest) = path.strip_prefix("/api/pages/") {
+            let mut parts = rest.split('/');
+            let id = decode_path_segment(parts.next().unwrap_or_default());
+            let action = parts.next();
+            if parts.next().is_none() && !id.is_empty() {
+                match (head.method.as_str(), action) {
+                    ("GET", None) => return self.page_response(&id),
+                    ("POST", Some("update")) => return self.update_page(&id, body),
+                    ("POST", Some("delete")) => return self.delete_page(&id),
+                    _ => {}
+                }
             }
         }
         if head.method == "GET" && path == "/api/channels" {
@@ -3301,6 +3330,248 @@ impl MarbleServer {
         self.events
             .publish("", "", "connector.updated", json!({"connector": outcome}));
         Response::json(200, json!({"ok":true,"connector":outcome}))
+    }
+
+    /// `GET /api/pages` — owner-visible summaries with optional marble and
+    /// conversation filters. Blocks stay out of list rows so one dashboard does
+    /// not make every page-list response large.
+    fn pages_response(&self, head: &RequestHead) -> Response {
+        let marble = head.query_param("marbleId");
+        let conversation = head.query_param("conversationId");
+        let state = self.lock_state();
+        let pages: Vec<Value> = state
+            .pages
+            .iter()
+            .filter(|page| {
+                marble
+                    .as_deref()
+                    .filter(|id| !id.is_empty())
+                    .is_none_or(|id| page.marble_id == id)
+                    && conversation
+                        .as_deref()
+                        .filter(|id| !id.is_empty())
+                        .is_none_or(|id| page.conversation_id == id)
+            })
+            .map(crate::pages::Page::summary)
+            .collect();
+        Response::json(200, json!({"pages":pages}))
+    }
+
+    fn page_response(&self, id: &str) -> Response {
+        let state = self.lock_state();
+        state
+            .pages
+            .iter()
+            .find(|page| page.id == id)
+            .map(|page| Response::json(200, json!({"page":page.document()})))
+            .unwrap_or_else(|| Response::error(404, "unknown_page"))
+    }
+
+    /// `GET /api/pages/shared/{shareToken}` without cookie auth. The token is
+    /// a capability for exactly one visibility=shared page; private pages and
+    /// revoked tokens are indistinguishable from unknown pages.
+    fn shared_page(&self, token: &str) -> Response {
+        if token.is_empty() || token.len() > 256 {
+            return Response::error(404, "unknown_page");
+        }
+        let state = self.lock_state();
+        state
+            .pages
+            .iter()
+            .find(|page| {
+                page.visibility == crate::pages::PAGE_VISIBILITY_SHARED
+                    && page
+                        .share_token
+                        .as_deref()
+                        .is_some_and(|expected| crate::pages::share_token_matches(expected, token))
+            })
+            .map(|page| {
+                Response::json(200, json!({"page":page.public_document()}))
+                    .with_header("Cache-Control", "no-store")
+            })
+            .unwrap_or_else(|| Response::error(404, "unknown_page"))
+    }
+
+    fn invalid_page(message: impl Into<String>) -> Response {
+        Response::json(
+            400,
+            json!({"error":"invalid_page","message":message.into()}),
+        )
+    }
+
+    /// `POST /api/pages` — owner-created page. Marble-created pages normally
+    /// arrive through `glass.page.create`; both paths share one durable shape.
+    fn create_page(&self, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let Some(object) = parsed.as_object() else {
+            return Self::invalid_page("page body must be an object");
+        };
+        let marble_id = match object.get("marbleId") {
+            None | Some(Value::Null) => "marble".to_string(),
+            Some(Value::String(id)) if !id.trim().is_empty() => id.trim().to_string(),
+            Some(_) => return Self::invalid_page("marbleId must be a non-empty string"),
+        };
+        let Some(title) = object.get("title").and_then(Value::as_str) else {
+            return Self::invalid_page("title is required");
+        };
+        let Some(kind) = object.get("kind").and_then(Value::as_str) else {
+            return Self::invalid_page("kind is required");
+        };
+        let blocks = match crate::pages::parse_blocks(object.get("blocks")) {
+            Ok(blocks) => blocks,
+            Err(message) => return Self::invalid_page(message),
+        };
+        let visibility = match object.get("visibility") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(visibility)) => Some(visibility.as_str()),
+            Some(_) => return Self::invalid_page("visibility must be private or shared"),
+        };
+        let requested_conversation = match object.get("conversationId") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(id)) => {
+                let id = id.trim();
+                if id.chars().count() > 200 || id.chars().any(|character| character.is_control()) {
+                    return Self::invalid_page("conversationId is invalid");
+                }
+                (!id.is_empty()).then(|| id.to_string())
+            }
+            Some(_) => return Self::invalid_page("conversationId must be a string"),
+        };
+        let page = {
+            let mut state = self.lock_state();
+            if state.pages.len() >= crate::pages::MAX_PAGES {
+                return Response::json(409, json!({"error":"page_limit"}));
+            }
+            if !crate::channels::valid_marble_id(&state, &marble_id) {
+                return Response::error(404, "unknown_marble");
+            }
+            let conversation_id = requested_conversation.unwrap_or_else(|| {
+                state
+                    .prism
+                    .get(&marble_id)
+                    .map(|marble| marble.conversation_id.clone())
+                    .filter(|id| !id.is_empty())
+                    .or_else(|| {
+                        state
+                            .conversations
+                            .iter()
+                            .find(|conversation| !conversation.archived)
+                            .map(|conversation| conversation.id.clone())
+                    })
+                    .unwrap_or_default()
+            });
+            let page = match crate::pages::build_page(
+                &marble_id,
+                &conversation_id,
+                title,
+                kind,
+                blocks,
+                visibility,
+            ) {
+                Ok(page) => page,
+                Err(message) => return Self::invalid_page(message),
+            };
+            state.pages.push(page.clone());
+            state.bump();
+            page
+        };
+        self.save_state();
+        self.events
+            .publish("", "", "page.created", json!({"page":page.document()}));
+        Response::json(202, json!({"ok":true,"page":page.document()}))
+    }
+
+    /// `POST /api/pages/{id}/update` — revision-checked owner update. A stale
+    /// revision is a conflict rather than a silent last-write-wins overwrite.
+    fn update_page(&self, id: &str, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let Some(object) = parsed.as_object() else {
+            return Self::invalid_page("page body must be an object");
+        };
+        let Some(revision) = object.get("revision").and_then(Value::as_u64) else {
+            return Self::invalid_page("revision is required");
+        };
+        let title = match object.get("title") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(title)) => Some(title.as_str()),
+            Some(_) => return Self::invalid_page("title must be a string"),
+        };
+        let blocks = match object.get("blocks") {
+            None => None,
+            Some(value) => match crate::pages::parse_blocks(Some(value)) {
+                Ok(blocks) => Some(blocks),
+                Err(message) => return Self::invalid_page(message),
+            },
+        };
+        let visibility = match object.get("visibility") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(visibility)) => Some(visibility.as_str()),
+            Some(_) => return Self::invalid_page("visibility must be private or shared"),
+        };
+        let (page, changed) = {
+            let mut state = self.lock_state();
+            let Some(index) = state.pages.iter().position(|page| page.id == id) else {
+                return Response::error(404, "unknown_page");
+            };
+            if state.pages[index].revision != revision {
+                return Response::json(
+                    409,
+                    json!({
+                        "error":"page_revision_conflict",
+                        "message":"the page changed; fetch it again and retry with the current revision",
+                        "page":state.pages[index].summary()
+                    }),
+                );
+            }
+            let changed = match crate::pages::apply_update(
+                &mut state.pages[index],
+                title,
+                blocks,
+                visibility,
+            ) {
+                Ok(changed) => changed,
+                Err(message) => return Self::invalid_page(message),
+            };
+            if changed {
+                state.bump();
+            }
+            (state.pages[index].clone(), changed)
+        };
+        if changed {
+            self.save_state();
+            self.events
+                .publish("", "", "page.updated", json!({"page":page.document()}));
+        }
+        Response::json(
+            200,
+            json!({"ok":true,"changed":changed,"page":page.document()}),
+        )
+    }
+
+    fn delete_page(&self, id: &str) -> Response {
+        let page = {
+            let mut state = self.lock_state();
+            let Some(index) = state.pages.iter().position(|page| page.id == id) else {
+                return Response::error(404, "unknown_page");
+            };
+            let page = state.pages.remove(index);
+            state.bump();
+            page
+        };
+        self.save_state();
+        self.events.publish(
+            "",
+            "",
+            "page.deleted",
+            json!({"pageId":page.id,"marbleId":page.marble_id}),
+        );
+        Response::json(200, json!({"ok":true,"deleted":true}))
     }
 
     fn channel_bool_field(
@@ -14007,6 +14278,122 @@ mod tests {
                 .any(|connector| connector.id == connector_id)
         );
         let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn pages_routes_create_update_share_revoke_and_delete() {
+        let mut server = test_server(None);
+        server.policy = AccessPolicy::new(Some("owner-token".into()));
+        let owner = |method: &str, path: &str| {
+            RequestHead::new(method, path).with_header("authorization", "Bearer owner-token")
+        };
+
+        assert_eq!(server.handle("GET", "/api/pages", "").0, 401);
+        let create = server.handle_request(
+            &owner("POST", "/api/pages"),
+            r#"{"title":"Weekly report","kind":"report","visibility":"shared","blocks":[{"id":"intro","type":"markdown","data":{"text":"token=abc123 owner@example.com"}}]}"#,
+        );
+        assert_eq!(create.status, 202, "{}", create.body);
+        let created: Value = serde_json::from_str(&create.body).unwrap();
+        let page_id = created["page"]["id"].as_str().unwrap().to_string();
+        let first_token = created["page"]["shareToken"].as_str().unwrap().to_string();
+        assert_eq!(created["page"]["revision"], 1);
+        assert_eq!(created["page"]["marbleId"], "marble");
+
+        let list = server.handle_request(&owner("GET", "/api/pages?marbleId=marble"), "");
+        assert_eq!(list.status, 200);
+        let list: Value = serde_json::from_str(&list.body).unwrap();
+        assert_eq!(list["pages"].as_array().unwrap().len(), 1);
+        assert!(list["pages"][0].get("blocks").is_none());
+        assert_eq!(list["pages"][0]["blockCount"], 1);
+
+        let public = server.handle_request(
+            &RequestHead::new("GET", &format!("/api/pages/shared/{first_token}")),
+            "",
+        );
+        assert_eq!(public.status, 200, "{}", public.body);
+        let public_page: Value = serde_json::from_str(&public.body).unwrap();
+        assert_eq!(
+            public_page["page"]["blocks"][0]["data"]["text"],
+            "token=[redacted] owner@example.com"
+        );
+        assert!(
+            server.lock_state().pages[0].blocks[0].data["text"]
+                .as_str()
+                .unwrap()
+                .contains("token=abc123"),
+            "the private durable page keeps exact content"
+        );
+        assert_eq!(
+            server
+                .handle_request(
+                    &RequestHead::new("GET", "/api/pages/shared/wrong-token"),
+                    "",
+                )
+                .status,
+            404
+        );
+
+        let stale = server.handle_request(
+            &owner("POST", &format!("/api/pages/{page_id}/update")),
+            r#"{"revision":99,"visibility":"private"}"#,
+        );
+        assert_eq!(stale.status, 409);
+        assert_eq!(
+            serde_json::from_str::<Value>(&stale.body).unwrap()["error"],
+            "page_revision_conflict"
+        );
+
+        let private = server.handle_request(
+            &owner("POST", &format!("/api/pages/{page_id}/update")),
+            r#"{"revision":1,"visibility":"private"}"#,
+        );
+        assert_eq!(private.status, 200, "{}", private.body);
+        let private: Value = serde_json::from_str(&private.body).unwrap();
+        assert_eq!(private["page"]["revision"], 2);
+        assert!(private["page"].get("shareToken").is_none());
+        assert_eq!(
+            server
+                .handle_request(
+                    &RequestHead::new("GET", &format!("/api/pages/shared/{first_token}")),
+                    "",
+                )
+                .status,
+            404,
+            "unsharing revokes the public link"
+        );
+
+        let reshared = server.handle_request(
+            &owner("POST", &format!("/api/pages/{page_id}/update")),
+            r#"{"revision":2,"visibility":"shared"}"#,
+        );
+        assert_eq!(reshared.status, 200, "{}", reshared.body);
+        let reshared: Value = serde_json::from_str(&reshared.body).unwrap();
+        let second_token = reshared["page"]["shareToken"].as_str().unwrap();
+        assert_ne!(first_token, second_token);
+        assert_eq!(
+            server
+                .handle_request(
+                    &RequestHead::new("GET", &format!("/api/pages/shared/{second_token}")),
+                    "",
+                )
+                .status,
+            200
+        );
+
+        let delete =
+            server.handle_request(&owner("POST", &format!("/api/pages/{page_id}/delete")), "");
+        assert_eq!(delete.status, 200);
+        assert_eq!(
+            server
+                .handle_request(&owner("GET", &format!("/api/pages/{page_id}")), "")
+                .status,
+            404
+        );
+        assert_eq!(
+            request_log_path("/api/pages/shared/abc123"),
+            "/api/pages/shared/<redacted>"
+        );
     }
 
     #[test]

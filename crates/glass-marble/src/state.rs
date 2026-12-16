@@ -857,6 +857,10 @@ pub struct ProductState {
     /// content survives so the approved bytes are the bytes sent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channel_drafts: Vec<crate::channels::ChannelDraft>,
+    /// Durable report/dashboard Pages. Private state keeps exact page blocks;
+    /// only the public shared representation redacts credential-shaped text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<crate::pages::Page>,
     /// Persistent browser profiles owned by Marbles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub browser_profiles: Vec<crate::accounts::BrowserProfileRecord>,

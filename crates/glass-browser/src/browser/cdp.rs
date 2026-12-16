@@ -1467,6 +1467,33 @@ impl CdpClient {
         Ok(())
     }
 
+    /// Queue one session-scoped command without waiting for its response.
+    ///
+    /// This is reserved for control-plane operations whose response is
+    /// deliberately blocked until a later debugger resume. Queueing through
+    /// the same ordered connection actor still guarantees that Chrome receives
+    /// this command before subsequently queued commands.
+    pub(crate) fn send_to_session_fire_and_forget(
+        &self,
+        session_id: &str,
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<(), CdpError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let request = CdpRequest {
+            id,
+            method: method.to_string(),
+            params,
+            session_id: Some(session_id.to_string()),
+        };
+        let json = serde_json::to_string(&request)
+            .map_err(|error| CdpError::transport(format!("failed to encode request: {error}")))?;
+        self.tx
+            .send(Command::FireAndForget { json })
+            .map_err(|_| CdpError::transport("CDP connection is closed"))?;
+        Ok(())
+    }
+
     /// Ask the connection task to close its WebSocket.
     pub async fn close(&self) {
         let _ = self.tx.send(Command::Close);

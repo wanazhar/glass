@@ -47,6 +47,12 @@ struct SharedBrowserOwner {
     users: usize,
 }
 
+struct SharedTargetRegistration {
+    owner_key: BrowserOwnerKey,
+    root_target_id: String,
+    lane_id: String,
+}
+
 enum SharedTargetError {
     OwnerUnavailable(String),
     Tool(String),
@@ -54,9 +60,13 @@ enum SharedTargetError {
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(180);
 const BROWSER_ENDPOINT_METHOD: &str = "glass/browserEndpoint";
+const CONTROL_REGISTER_LANE_METHOD: &str = "glass/control/registerLane";
+const CONTROL_UNREGISTER_LANE_METHOD: &str = "glass/control/unregisterLane";
+const CONTROL_TARGET_STATE_METHOD: &str = "glass/control/targetState";
 const MAX_RESULT_BYTES: usize = 12_000;
 const CLIENT_IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
 const MAX_COLLISION_ATTEMPTS: usize = 1000;
+const CONTROL_TARGET_RELEASE_WAIT: Duration = Duration::from_secs(6);
 
 struct PreparedBrowserDownload {
     final_directory: PathBuf,
@@ -89,7 +99,8 @@ pub struct BrowserPool {
     client_locks: Mutex<HashMap<BrowserSessionKey, Arc<Mutex<()>>>>,
     shared_owners: Mutex<HashMap<BrowserOwnerKey, SharedBrowserOwner>>,
     owner_locks: Mutex<HashMap<BrowserOwnerKey, Arc<Mutex<()>>>>,
-    shared_targets: Mutex<HashMap<BrowserSessionKey, (BrowserOwnerKey, String)>>,
+    shared_targets: Mutex<HashMap<BrowserSessionKey, SharedTargetRegistration>>,
+    control_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     download_lock: Mutex<()>,
     chromium_available: bool,
     last_used: Mutex<HashMap<BrowserSessionKey, Instant>>,
@@ -127,6 +138,7 @@ impl BrowserPool {
             shared_owners: Mutex::new(HashMap::new()),
             owner_locks: Mutex::new(HashMap::new()),
             shared_targets: Mutex::new(HashMap::new()),
+            control_locks: Mutex::new(HashMap::new()),
             download_lock: Mutex::new(()),
             chromium_available: detect_system_chrome().is_some(),
             last_used: Mutex::new(HashMap::new()),
@@ -341,6 +353,46 @@ impl BrowserPool {
         {
             return crate::tools::ToolOutcome::error(error);
         }
+        // Direct-url tab creation cannot be allowed to race control-plane
+        // registration in a shared browser: Chromium starts the document
+        // before the owner has armed that lane's network policy. Create a
+        // paused blank root instead, then let the owner navigate it after
+        // registration and interception are in place.
+        if raw_name == "browser_tabs"
+            && arguments["action"].as_str() == Some("new")
+            && self.shared_owner_key(options).is_some()
+            && arguments["url"]
+                .as_str()
+                .is_some_and(|url| url.len() > 8192)
+        {
+            return crate::tools::ToolOutcome::error("browser tab URL exceeds the 8192-byte limit");
+        }
+        let deferred_target_url = if raw_name == "browser_tabs"
+            && arguments["action"].as_str() == Some("new")
+            && self.shared_owner_key(options).is_some()
+        {
+            let url = forwarded["url"]
+                .as_str()
+                .filter(|url| !url.trim().is_empty() && url.len() <= 8192)
+                .map(normalize_browser_target_url)
+                .filter(|url| url != "about:blank");
+            if let (Some(url), Some(object)) = (url, forwarded.as_object_mut()) {
+                object.insert("url".into(), json!("about:blank"));
+                Some(url)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if raw_name == "browser_tabs"
+            && arguments["action"].as_str() == Some("select")
+            && let Some(target_id) = arguments["id"].as_str()
+            && let Err(error) =
+                self.wait_for_lane_target_release(workspace, allowed_hosts, options, target_id)
+        {
+            return crate::tools::ToolOutcome::error(error);
+        }
         // Chromium download behavior is browser-wide for persistent-profile
         // targets. Marble lanes are separate MCP children, so serialize the
         // bounded capture here; one lane cannot retarget another lane's file.
@@ -354,6 +406,30 @@ impl BrowserPool {
         }
         match self.call_with_options(workspace, &raw_name, forwarded, allowed_hosts, options) {
             Ok(mut result) => {
+                if raw_name == "browser_tabs"
+                    && arguments["action"].as_str() == Some("new")
+                    && result["isError"] != true
+                {
+                    match self.register_lane_created_target(
+                        workspace,
+                        allowed_hosts,
+                        options,
+                        &result,
+                        deferred_target_url.as_deref(),
+                    ) {
+                        Ok(()) => {
+                            if let Some(url) = deferred_target_url.as_deref() {
+                                rewrite_browser_tabs_result_url(&mut result, url);
+                            }
+                        }
+                        Err(error) => {
+                            result = json!({
+                                "content":[{"type":"text","text":error}],
+                                "isError":true
+                            });
+                        }
+                    }
+                }
                 if wants_screenshot && result["isError"] != true {
                     let capture_note = match self.call_with_options(
                         workspace,
@@ -1124,6 +1200,185 @@ impl BrowserPool {
         drop(removed);
     }
 
+    fn control_lane_lock(&self, lane_id: &str) -> Arc<Mutex<()>> {
+        self.control_locks
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .entry(lane_id.to_owned())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
+    fn control_lane_id(key: &BrowserSessionKey) -> String {
+        use sha1::Digest as _;
+
+        let mut hasher = sha1::Sha1::new();
+        hasher.update(b"glass-marble-browser-lane-v1\0");
+        hasher.update(format!("{key:?}").as_bytes());
+        format!("lane_{:x}", hasher.finalize())
+    }
+
+    fn register_control_lane(
+        owner: &Arc<Mutex<Client>>,
+        lane_id: &str,
+        target_id: &str,
+        allowed_hosts: &[String],
+        initial_url: Option<&str>,
+    ) -> Result<(), String> {
+        let response = Self::owner_request(
+            owner,
+            CONTROL_REGISTER_LANE_METHOD,
+            json!({
+                "laneId": lane_id,
+                "rootTargetId": target_id,
+                "initialUrl": initial_url,
+                "policy": {
+                    "preset": "development",
+                    "allowedHosts": allowed_hosts,
+                    "deniedHosts": []
+                }
+            }),
+        )?;
+        (response["registered"] == true && response["released"] == true)
+            .then_some(())
+            .ok_or_else(|| "the shared browser control plane rejected lane registration".into())
+    }
+
+    fn unregister_control_lane(owner: &Arc<Mutex<Client>>, lane_id: &str) -> Result<(), String> {
+        let response = Self::owner_request(
+            owner,
+            CONTROL_UNREGISTER_LANE_METHOD,
+            json!({"laneId": lane_id}),
+        )?;
+        (response["unregistered"] == true)
+            .then_some(())
+            .ok_or_else(|| "the shared browser control plane rejected lane removal".into())
+    }
+
+    fn browser_tabs_result_target_id(result: &Value) -> Result<String, String> {
+        let text = result["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item["text"].as_str())
+            .next()
+            .ok_or_else(|| "the browser tab call returned no target".to_owned())?;
+        let target = serde_json::from_str::<Value>(text)
+            .map_err(|error| format!("the browser tab target was invalid: {error}"))?;
+        target["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| "the browser tab call returned no target id".to_owned())
+    }
+
+    fn register_lane_created_target(
+        &self,
+        workspace: &Path,
+        allowed_hosts: &[String],
+        options: &BrowserSessionOptions,
+        result: &Value,
+        initial_url: Option<&str>,
+    ) -> Result<(), String> {
+        if self.shared_owner_key(options).is_none() {
+            return Ok(());
+        }
+        let key = Self::session_key(workspace, allowed_hosts, options)
+            .ok_or("browser workspace is unavailable")?;
+        let registration = self
+            .shared_targets
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&key)
+            .map(|registration| (registration.owner_key.clone(), registration.lane_id.clone()));
+        let Some((owner_key, lane_id)) = registration else {
+            return Err("the shared browser lane registration is unavailable".into());
+        };
+        let target_id = Self::browser_tabs_result_target_id(result)?;
+        let owner = self
+            .shared_owners
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&owner_key)
+            .map(|owner| Arc::clone(&owner.client))
+            .ok_or("the shared browser owner is unavailable")?;
+        let lane_lock = self.control_lane_lock(&lane_id);
+        let _lane_guard = lane_lock.lock().unwrap_or_else(|error| error.into_inner());
+        Self::register_control_lane(
+            &owner,
+            &lane_id,
+            &target_id,
+            &key.allowed_hosts,
+            initial_url,
+        )
+        .map_err(|error| {
+            Self::close_shared_target(&owner, &target_id);
+            format!("the new browser tab could not be isolated for this lane: {error}")
+        })
+    }
+
+    fn wait_for_lane_target_release(
+        &self,
+        workspace: &Path,
+        allowed_hosts: &[String],
+        options: &BrowserSessionOptions,
+        target_id: &str,
+    ) -> Result<(), String> {
+        if self.shared_owner_key(options).is_none() {
+            return Ok(());
+        }
+        let Some(key) = Self::session_key(workspace, allowed_hosts, options) else {
+            return Ok(());
+        };
+        let registration = self
+            .shared_targets
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&key)
+            .map(|registration| (registration.owner_key.clone(), registration.lane_id.clone()));
+        let Some((owner_key, lane_id)) = registration else {
+            return Ok(());
+        };
+        let owner = self
+            .shared_owners
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&owner_key)
+            .map(|owner| Arc::clone(&owner.client));
+        let Some(owner) = owner else {
+            return Err("the shared browser owner is unavailable".into());
+        };
+        let deadline = Instant::now() + CONTROL_TARGET_RELEASE_WAIT;
+        loop {
+            let response = Self::owner_request(
+                &owner,
+                CONTROL_TARGET_STATE_METHOD,
+                json!({"laneId": lane_id, "targetId": target_id}),
+            )?;
+            match response["state"].as_str() {
+                Some("released") => return Ok(()),
+                Some("failed") => {
+                    return Err(
+                        "the shared browser target was closed because control arming failed".into(),
+                    );
+                }
+                Some("paused") | Some("unknown") => {}
+                _ => {
+                    return Err(
+                        "the shared browser control plane returned an unknown target state".into(),
+                    );
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(
+                    "the shared browser target was not released by the control plane in time"
+                        .into(),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn create_shared_target(
         &self,
         owner: &Arc<Mutex<Client>>,
@@ -1143,27 +1398,8 @@ impl BrowserPool {
                 "the shared browser tab could not be opened: {error}"
             )));
         }
-        let text = result["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|item| item["text"].as_str())
-            .next()
-            .ok_or_else(|| {
-                SharedTargetError::Tool("the shared browser tab returned no target".into())
-            })?;
-        let target = serde_json::from_str::<Value>(text).map_err(|error| {
-            SharedTargetError::Tool(format!(
-                "the shared browser tab target was invalid: {error}"
-            ))
-        })?;
-        target["id"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                SharedTargetError::Tool("the shared browser tab returned no target id".into())
-            })
+        Self::browser_tabs_result_target_id(&result)
+            .map_err(|error| SharedTargetError::Tool(format!("the shared browser tab {error}")))
     }
 
     fn close_shared_target(owner: &Arc<Mutex<Client>>, target_id: &str) {
@@ -1208,6 +1444,18 @@ impl BrowserPool {
                 return Err(error);
             }
         };
+        let lane_id = Self::control_lane_id(key);
+        let lane_lock = self.control_lane_lock(&lane_id);
+        let _lane_guard = lane_lock.lock().unwrap_or_else(|error| error.into_inner());
+        if let Err(error) =
+            Self::register_control_lane(&owner, &lane_id, &target_id, &key.allowed_hosts, None)
+        {
+            Self::close_shared_target(&owner, &target_id);
+            self.release_shared_owner(&owner_key);
+            return Err(format!(
+                "the shared browser lane could not be isolated: {error}"
+            ));
+        }
         let client = match Client::spawn_attached(
             &self.binary,
             Some(workspace),
@@ -1218,7 +1466,7 @@ impl BrowserPool {
         ) {
             Ok(client) => client,
             Err(error) => {
-                Self::close_shared_target(&owner, &target_id);
+                let _ = Self::unregister_control_lane(&owner, &lane_id);
                 self.release_shared_owner(&owner_key);
                 return Err(error);
             }
@@ -1226,12 +1474,19 @@ impl BrowserPool {
         self.shared_targets
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .insert(key.clone(), (owner_key, target_id));
+            .insert(
+                key.clone(),
+                SharedTargetRegistration {
+                    owner_key,
+                    root_target_id: target_id,
+                    lane_id,
+                },
+            );
         Ok(Arc::new(Mutex::new(client)))
     }
 
     fn retire_shared_session(&self, key: &BrowserSessionKey) {
-        let Some((owner_key, target_id)) = self
+        let Some(registration) = self
             .shared_targets
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -1243,12 +1498,16 @@ impl BrowserPool {
             .shared_owners
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .get(&owner_key)
+            .get(&registration.owner_key)
             .map(|owner| Arc::clone(&owner.client));
         if let Some(owner) = owner {
-            Self::close_shared_target(&owner, &target_id);
+            let lane_lock = self.control_lane_lock(&registration.lane_id);
+            let _lane_guard = lane_lock.lock().unwrap_or_else(|error| error.into_inner());
+            if Self::unregister_control_lane(&owner, &registration.lane_id).is_err() {
+                Self::close_shared_target(&owner, &registration.root_target_id);
+            }
         }
-        self.release_shared_owner(&owner_key);
+        self.release_shared_owner(&registration.owner_key);
     }
 
     pub fn call(
@@ -1744,6 +2003,45 @@ pub(crate) fn browser_sign_in_fields(snapshot: &str) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+fn normalize_browser_target_url(url: &str) -> String {
+    let url = url.trim();
+    if url.starts_with("http://")
+        || url.starts_with("https://")
+        || url.starts_with("about:")
+        || url.starts_with("file:")
+        || url.starts_with("data:")
+    {
+        url.to_owned()
+    } else {
+        format!("https://{url}")
+    }
+}
+
+fn rewrite_browser_tabs_result_url(result: &mut Value, url: &str) {
+    let Some(items) = result["content"].as_array_mut() else {
+        return;
+    };
+    for item in items {
+        if item["type"] != "text" {
+            continue;
+        }
+        let Some(text) = item["text"].as_str() else {
+            continue;
+        };
+        let Ok(mut target) = serde_json::from_str::<Value>(text) else {
+            continue;
+        };
+        if target["id"].as_str().is_none() {
+            continue;
+        }
+        target["url"] = json!(url);
+        if let Ok(text) = serde_json::to_string(&target) {
+            item["text"] = json!(text);
+        }
+        return;
+    }
 }
 
 fn browser_result_error(result: &Value) -> String {
@@ -2986,6 +3284,14 @@ for line in sys.stdin:
         result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"fake","version":"1"}}
     elif method == "glass/browserEndpoint":
         result = {"port":47123,"attached":False}
+    elif method == "glass/control/registerLane":
+        root_id = request["params"]["rootTargetId"]
+        registered = "-created-" not in root_id or bool(request.get("params", {}).get("initialUrl"))
+        result = {"registered":registered,"released":registered,"laneId":request["params"]["laneId"],"rootTargetId":root_id}
+    elif method == "glass/control/unregisterLane":
+        result = {"unregistered":True,"laneId":request["params"]["laneId"],"closedTargets":1}
+    elif method == "glass/control/targetState":
+        result = {"laneId":request["params"]["laneId"],"targetId":request["params"]["targetId"],"state":"released"}
     elif method == "tools/list":
         result = {"tools":[
             {"name":"browser_snapshot","description":"Snapshot.","inputSchema":{"type":"object","properties":{}}},
@@ -2998,7 +3304,8 @@ for line in sys.stdin:
             action = request["params"]["arguments"]["action"]
             if action == "new":
                 created += 1
-                payload = {"id":"target-" + profile + "-" + str(created),"url":"about:blank","title":"","active":False}
+                target_id = "target-" + profile + "-" + str(created) if target == "owner" else target + "-created-" + str(created)
+                payload = {"id":target_id,"url":"about:blank","title":"","active":False}
             elif action == "list":
                 payload = []
             else:
@@ -3995,6 +4302,7 @@ for line in sys.stdin:
             shared_owners: Mutex::new(HashMap::new()),
             owner_locks: Mutex::new(HashMap::new()),
             shared_targets: Mutex::new(HashMap::new()),
+            control_locks: Mutex::new(HashMap::new()),
             download_lock: Mutex::new(()),
             chromium_available: false,
             last_used: Mutex::new(HashMap::new()),
@@ -4458,6 +4766,12 @@ for line in sys.stdin:
         result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"fake","version":"1"}}
     elif method == "glass/browserEndpoint":
         result = {"port":47123,"attached":False}
+    elif method == "glass/control/registerLane":
+        result = {"registered":True,"released":True,"laneId":request["params"]["laneId"],"rootTargetId":request["params"]["rootTargetId"]}
+    elif method == "glass/control/unregisterLane":
+        result = {"unregistered":True,"laneId":request["params"]["laneId"],"closedTargets":1}
+    elif method == "glass/control/targetState":
+        result = {"laneId":request["params"]["laneId"],"targetId":request["params"]["targetId"],"state":"released"}
     elif method == "tools/list":
         result = {"tools":[
             {"name":"browser_download","description":"Download.","inputSchema":{"type":"object","properties":{"directory":{"type":"string"}}}},
@@ -4736,6 +5050,29 @@ for line in sys.stdin:
                 .contains("target-shared-main-2")
         );
 
+        let opened = pool.execute_configured_with_options(
+            &workspace,
+            "glass.browser.tabs",
+            json!({"action":"new","url":"example.test/alpha-extra"}),
+            false,
+            &[],
+            &alpha,
+        );
+        assert!(!opened.is_error, "{}", opened.text);
+        assert!(
+            opened.text.contains("https://example.test/alpha-extra"),
+            "the lane-created tab result must preserve the requested URL after control registration"
+        );
+        let selected = pool.execute_configured_with_options(
+            &workspace,
+            "glass.browser.tabs",
+            json!({"action":"select","id":"target-shared-main-1-created-1"}),
+            false,
+            &[],
+            &alpha,
+        );
+        assert!(!selected.is_error, "{}", selected.text);
+
         let navigated = pool.execute_configured_with_options(
             &workspace,
             "glass.browser.navigate",
@@ -4796,6 +5133,12 @@ for line in sys.stdin:
         result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"fake","version":"1"}}
     elif method == "glass/browserEndpoint":
         result = {"port":47123,"attached":False}
+    elif method == "glass/control/registerLane":
+        result = {"registered":True,"released":True,"laneId":request["params"]["laneId"],"rootTargetId":request["params"]["rootTargetId"]}
+    elif method == "glass/control/unregisterLane":
+        result = {"unregistered":True,"laneId":request["params"]["laneId"],"closedTargets":1}
+    elif method == "glass/control/targetState":
+        result = {"laneId":request["params"]["laneId"],"targetId":request["params"]["targetId"],"state":"released"}
     elif method == "tools/list":
         result = {"tools":[
             {"name":"browser_snapshot","description":"Snapshot.","inputSchema":{"type":"object","properties":{}}},

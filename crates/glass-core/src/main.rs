@@ -5470,6 +5470,7 @@ impl Painter {
                 self.flush(&mut io);
                 self.waiting.set(false);
             }
+            Progress::Usage { .. } => {}
             Progress::Compacted { kept, dropped } => {
                 self.flush(&mut io);
                 self.notice(
@@ -5890,6 +5891,7 @@ mod totals_tests {
             cache_read: read,
             cache_write: write,
             output,
+            reasoning: 0,
             input_known: true,
             cache_read_known: true,
             cache_write_known: true,

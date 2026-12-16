@@ -380,14 +380,15 @@ mod tests {
     }
 
     fn test_config(root: &Path, base_url: String) -> crate::config::Config {
-        let mut cfg = crate::config::Config::default();
-        cfg.provider = "openai".into();
-        cfg.base_url = base_url;
-        cfg.api_key_env = None;
-        cfg.connection = None;
-        cfg.image_model = Some("test-image-model".into());
-        cfg.workspace = root.to_path_buf();
-        cfg
+        crate::config::Config {
+            provider: "openai".into(),
+            base_url,
+            api_key_env: None,
+            connection: None,
+            image_model: Some("test-image-model".into()),
+            workspace: root.to_path_buf(),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -455,8 +456,10 @@ mod tests {
     #[test]
     fn anthropic_is_truthfully_unsupported() {
         let root = temp_root("anthropic");
-        let mut cfg = crate::config::Config::default();
-        cfg.workspace = root.clone();
+        let cfg = crate::config::Config {
+            workspace: root.clone(),
+            ..Default::default()
+        };
         let error = generate_image(
             &cfg,
             &json!({"prompt":"draw","outputPath":".marble-media/image.png"}),

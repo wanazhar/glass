@@ -18,7 +18,8 @@ use crate::tools::{
     MEDIA_UPLOAD_DRIVE, MEMORY_RECALL, MEMORY_REMEMBER, PAGE_CREATE, PAGE_LIST, PAGE_UPDATE,
     REPLY_ATTACH, ROUTINE_CREATE, ROUTINE_DELETE, ROUTINE_LIST, ROUTINE_UPDATE, SCREEN_CAPTURE,
     SKILL_RUN, SKILL_SAVE, TASK_CREATE, TASK_LIST, TASK_UPDATE, TOOLS_DESCRIBE, TOOLS_LIST,
-    TOOLS_TIP, TRANSCRIPT_SEARCH, ToolOutcome, ToolScope, WORKER_LIST, WORKER_STEER, WORKER_STOP,
+    TOOLS_TIP, TRANSCRIPT_SEARCH, ToolOutcome, ToolScope, USAGE_GET, WORKER_LIST, WORKER_STEER,
+    WORKER_STOP,
 };
 use crate::worker::now_millis;
 use serde_json::{Value, json};
@@ -621,6 +622,7 @@ impl PrismPool {
             MEMORY_RECALL => self.memory_recall(&marble, scope, arguments),
             MEMORY_REMEMBER => self.memory_remember(&marble, scope, arguments),
             TRANSCRIPT_SEARCH => self.transcript_search(scope, arguments),
+            USAGE_GET => self.usage_get(&marble, root),
             TASK_CREATE => self.task_create(&marble, scope, arguments),
             TASK_LIST => self.task_list(&marble, scope, arguments),
             TASK_UPDATE => self.task_update(&marble, scope, arguments),
@@ -2002,6 +2004,30 @@ Task:
         }
     }
 
+    /// Usage is local durable accounting plus the honest provider-quota shape.
+    /// A fresh bounded Core status call supplies only the provider identity;
+    /// no provider-quota numbers are inferred from local use.
+    fn usage_get(&self, marble: &PrismMarble, root: &Path) -> ToolOutcome {
+        let auth = self
+            .core_binary
+            .as_ref()
+            .zip(self.data_dir())
+            .and_then(|(binary, data)| {
+                crate::core_ops::call(
+                    binary,
+                    root,
+                    &data.join("core-ops").join("usage"),
+                    "auth/status",
+                    json!({}),
+                )
+                .ok()
+            });
+        let state = self.lock_state();
+        let mut document = crate::usage::scoped_marble_usage(&state, &marble.id, auth.as_ref());
+        document["ok"] = json!(true);
+        ToolOutcome::ok(document.to_string())
+    }
+
     fn transcript_search(&self, scope: &ToolScope, arguments: &Value) -> ToolOutcome {
         let query = arguments["query"].as_str().unwrap_or_default().trim();
         if query.is_empty() {
@@ -3179,6 +3205,25 @@ Task:
             "costMicros": number("costMicros"),
             "costUnknown": usage["costUnknown"].as_bool().unwrap_or(true),
         });
+        if !scope.task_id.is_empty() {
+            let snapshot = {
+                let mut state = self.lock_state();
+                let entry = state.task_usage.entry(scope.task_id.clone()).or_default();
+                entry.add_usage(
+                    usage["inputTokens"].as_u64().unwrap_or(0),
+                    usage["outputTokens"].as_u64().unwrap_or(0),
+                    usage["cachedInputTokens"].as_u64().unwrap_or(0),
+                    0,
+                    usage["reasoningTokens"].as_u64().unwrap_or(0),
+                    usage["costMicros"].as_u64().unwrap_or(0),
+                    !usage["costUnknown"].as_bool().unwrap_or(true),
+                    now_millis(),
+                );
+                state.bump();
+                state.clone()
+            };
+            self.persist(&snapshot);
+        }
         ToolOutcome::ok(
             json!({
                 "ok": true,
@@ -5264,6 +5309,13 @@ for line in sys.stdin:
         assert_eq!(value["image"]["width"], 1);
         assert_eq!(value["image"]["mediaType"], "image/png");
         assert_eq!(value["image"]["usage"]["costUnknown"], true);
+        let media_usage = pool.lock_state().task_usage["task-media"].clone();
+        assert_eq!(media_usage.input_tokens, 3);
+        assert_eq!(media_usage.output_tokens, 2);
+        assert_eq!(media_usage.total_tokens(), 5);
+        assert_eq!(media_usage.cost_micros, 0);
+        assert!(!media_usage.cost_complete);
+        assert_eq!(media_usage.usage_records, 1);
         assert!(
             value["image"]["url"]
                 .as_str()
@@ -5320,6 +5372,46 @@ for line in sys.stdin:
             "steps": ["run it"],
             "files": files,
         })
+    }
+
+    #[test]
+    fn usage_get_returns_scoped_usage_quota_and_card_limits() {
+        let root =
+            std::env::temp_dir().join(format!("marble-usage-tool-{}", crate::next_request_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let pool = test_pool(&root);
+        {
+            let mut state = pool.lock_state();
+            state.prism.default_card = Some(crate::prism::AgentCard {
+                max_tokens_per_turn: 111,
+                max_tokens_per_day: 222,
+                ..crate::prism::AgentCard::default()
+            });
+            state.tasks.push(crate::state::TaskRecord {
+                id: "task-usage".into(),
+                marble_id: String::new(),
+                ..crate::state::TaskRecord::default()
+            });
+            let mut usage = crate::state::TaskUsage::default();
+            usage.add_usage(110, 20, 10, 90, 7, 500, true, 1_700_000_000_000);
+            state.task_usage.insert("task-usage".into(), usage);
+        }
+        let marble = pool.lock_state().prism.default_marble();
+        let outcome = pool.usage_get(&marble, &root);
+        assert!(!outcome.is_error, "{}", outcome.text);
+        let value: Value = serde_json::from_str(&outcome.text).unwrap();
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["id"], "marble");
+        assert_eq!(value["usage"]["inputTokens"], 110);
+        assert_eq!(value["usage"]["cachedInputTokens"], 10);
+        assert_eq!(value["usage"]["totalTokens"], 130);
+        assert_eq!(value["usage"]["reasoningTokens"], 7);
+        assert_eq!(value["usage"]["costMicros"], 500);
+        assert_eq!(value["limits"]["maxTokensPerTurn"], 111);
+        assert_eq!(value["limits"]["maxTokensPerDay"], 222);
+        assert_eq!(value["quota"]["status"], "unknown");
+        assert_eq!(value["tasks"].as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

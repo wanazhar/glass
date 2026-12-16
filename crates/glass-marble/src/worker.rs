@@ -1151,6 +1151,36 @@ fn run_command(
     } else {
         conversation.set_session_limits(None, None, Some(true));
     }
+    if let Some(reason) = {
+        let guard = lock(state);
+        crate::usage::daily_limit_error(&guard, &agent.id, now_millis())
+    } {
+        let conversation_id = request
+            .conversation_id
+            .clone()
+            .unwrap_or_else(|| format!("refused-{queued_id}"));
+        let snapshot = {
+            let mut guard = lock(state);
+            guard.conversation_mut(&conversation_id);
+            guard.set_task_status(&queued_id, "failed");
+            guard.record_failure(&conversation_id, &queued_id, &reason);
+            crate::everyone::mirror_settlement(&mut guard, &queued_id, "", "failed", &[]);
+            guard.bump();
+            guard.clone()
+        };
+        store::persist_optional(store, &snapshot);
+        publish_task(state, events, &queued_id, "task.settled");
+        events.publish(
+            &conversation_id,
+            &queued_id,
+            "error",
+            json!({"message": crate::failure::MESSAGE, "failure":crate::failure::FailureInfo::of(&reason), "revision": snapshot.revision}),
+        );
+        if let Some(sender) = sender.take() {
+            let _ = sender.send(Err(MarbleError::Protocol(reason)));
+        }
+        return;
+    }
     let routine = request
         .routine_id
         .as_deref()
@@ -1352,6 +1382,7 @@ fn run_command(
             round_cancel: None,
             on_accepted: Some(&mut on_accepted),
             live: live_turn.as_mut(),
+            max_turn_tokens: agent.card.as_ref().map(|card| card.max_tokens_per_turn),
         },
     );
     match result {

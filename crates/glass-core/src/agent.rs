@@ -191,6 +191,12 @@ pub enum Progress<'a> {
     Text(&'a str),
     /// Provider-exposed reasoning text or public summary.
     Reasoning(&'a str),
+    /// Provider-reported usage for one completed model response stream. This is
+    /// an increment, never the aggregate for a multi-round turn.
+    Usage {
+        usage: crate::provider::Usage,
+        rate_card: Option<crate::pricing::RateCard>,
+    },
     /// A tool is about to run.
     ToolStart {
         call_id: &'a str,
@@ -1824,6 +1830,10 @@ Allowing runs this one operation; denial grants nothing.",
                 Event::Usage(u) => {
                     out.last_input = Some(u.prompt_total());
                     out.usage = Some(u);
+                    self.emit(Progress::Usage {
+                        usage: u,
+                        rate_card: self.provider.rate_card(),
+                    });
                 }
                 Event::Warning(w) => {
                     let w = crate::live::sanitize_provider_detail(&w);
@@ -2139,6 +2149,7 @@ Allowing runs this one operation; denial grants nothing.",
                 total.output = total.output.saturating_add(u.output);
                 total.cache_read = total.cache_read.saturating_add(u.cache_read);
                 total.cache_write = total.cache_write.saturating_add(u.cache_write);
+                total.reasoning = total.reasoning.saturating_add(u.reasoning);
                 total.input_known &= u.input_known;
                 total.cache_read_known &= u.cache_read_known;
                 total.cache_write_known &= u.cache_write_known;
@@ -6341,6 +6352,116 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn usage_progress_is_one_increment_per_provider_response() {
+        struct UsageProvider(std::cell::Cell<bool>);
+        impl Provider for UsageProvider {
+            fn id(&self) -> &str {
+                "usage-progress"
+            }
+            fn rate_card(&self) -> Option<crate::pricing::RateCard> {
+                Some(crate::pricing::RateCard {
+                    input: 1.0,
+                    cache_read: 0.5,
+                    cache_write: 1.5,
+                    output: 2.0,
+                })
+            }
+            fn stream(
+                &self,
+                _: &Request<'_>,
+            ) -> Result<Box<dyn Iterator<Item = Event> + '_>, provider::Error> {
+                let first = !self.0.replace(true);
+                let usage = |input, cache_read, cache_write, output, reasoning| {
+                    Event::Usage(crate::provider::Usage {
+                        input,
+                        cache_read,
+                        cache_write,
+                        output,
+                        reasoning,
+                        input_known: true,
+                        cache_read_known: true,
+                        cache_write_known: true,
+                        output_known: true,
+                    })
+                };
+                let events = if first {
+                    vec![
+                        usage(1, 2, 4, 8, 3),
+                        Event::ToolCall {
+                            id: "check".into(),
+                            name: "bash".into(),
+                            arguments: r#"{"command":"printf checked"}"#.into(),
+                        },
+                        Event::Done,
+                    ]
+                } else {
+                    vec![
+                        Event::Text("Final answer".into()),
+                        usage(16, 32, 64, 128, 5),
+                        Event::Done,
+                    ]
+                };
+                Ok(Box::new(events.into_iter()))
+            }
+            fn context_window(&self) -> u32 {
+                200_000
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "gc-usage-progress-{}",
+            crate::auth::random(8).unwrap()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut session = Session::create(&dir).unwrap();
+        session.append(Record::User("Check".into()));
+        let mut state = State::new();
+        let provider = UsageProvider(std::cell::Cell::new(false));
+        let mut extensions = ext::Registry::empty();
+        let increments = std::cell::RefCell::new(Vec::new());
+        let output = {
+            let mut agent = Agent::new(
+                &provider,
+                &mut session,
+                &mut state,
+                &[],
+                &mut extensions,
+                &dir,
+            )
+            .with_progress(|progress| {
+                if let Progress::Usage { usage, rate_card } = progress {
+                    increments.borrow_mut().push((usage, rate_card));
+                }
+            });
+            let (output, stop) = agent.run_turn(no_pump).unwrap();
+            assert!(matches!(stop, Stop::Finished));
+            output
+        };
+
+        let increments = increments.borrow();
+        assert_eq!(increments.len(), 2);
+        assert_eq!(increments[0].0.input, 1);
+        assert_eq!(increments[0].0.cache_read, 2);
+        assert_eq!(increments[0].0.cache_write, 4);
+        assert_eq!(increments[0].0.output, 8);
+        assert_eq!(increments[0].0.reasoning, 3);
+        assert_eq!(increments[1].0.input, 16);
+        assert_eq!(increments[1].0.output, 128);
+        assert!(increments.iter().all(|(_, card)| card.is_some()));
+        let total = output
+            .usage
+            .expect("the turn output keeps the internal aggregate");
+        assert_eq!(total.input, 17);
+        assert_eq!(total.cache_read, 34);
+        assert_eq!(total.cache_write, 68);
+        assert_eq!(total.output, 136);
+        assert_eq!(total.reasoning, 8);
+        drop(increments);
+        drop(session);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn async_reasoning_recovery_preserves_effective_budget() {
         struct ReasoningProvider(std::sync::Arc<std::sync::Mutex<Vec<Option<u32>>>>, bool);
         impl Provider for ReasoningProvider {
@@ -6374,6 +6495,7 @@ for line in sys.stdin:
                             output: 1,
                             cache_read: 0,
                             cache_write: 0,
+                            reasoning: 0,
                             input_known: true,
                             cache_read_known: true,
                             cache_write_known: true,

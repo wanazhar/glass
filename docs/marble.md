@@ -1148,6 +1148,38 @@ as `media.upload` events with `id`, `connectorId`, `name`, `receivedBytes`,
 URL or token is included. Agent-initiated uploads emit the same event shape in
 the calling conversation/task.
 
+## Usage and token budgets
+
+Usage accounting uses one contract everywhere. `inputTokens` is the total
+prompt input — uncached input plus cache-read and cache-write tokens — while
+`cachedInputTokens` is only the cache-read bucket. `totalTokens` is contract
+input plus output. Provider-reported reasoning tokens are informational and
+are normally already part of output, never an extra billable bucket. Cost is
+recorded only when Core has an authoritative rate card and every priced usage
+bucket is present; otherwise `costMicros` remains zero rather than inventing
+a price. Image-generation usage is folded into the calling task once; Drive
+uploads have no model usage.
+
+`GET /api/usage` returns the host total, provider quota shape, every Marble's
+usage and limits, and per-task rows. `GET /api/usage/marbles/{id}` returns the
+same envelope scoped to one Marble. Providers do not expose a generic quota
+endpoint through Core, so quota is honestly `status:"unknown"` with zeroed
+numeric fields unless a provider explicitly reports otherwise; local token use
+is never presented as provider quota. `glass.usage.get` gives the calling
+Marble the same scoped usage, quota, limits, and task rows so it can preflight
+expensive work.
+
+Usage budgets live on the existing agent card as `maxTokensPerTurn` and
+`maxTokensPerDay`; zero or absent means unlimited. The turn cap uses the same
+contract total and is enforced when runtime usage events arrive: crossing it
+stops the turn with a visible budget reply rather than pretending exact
+preflight. It cannot revoke tokens already being generated inside one in-flight
+provider response. Runtime retries remain one logical turn for this cap. Daily budgets
+use UTC days. Once the configured day budget is exhausted, interactive
+admission refuses new work with `429 usage_limit_exceeded` before queueing,
+and execution paths re-check before dispatch so paused or routine work fails
+visibly instead of looping.
+
 ## Reaching you
 
 Two channels, both optional, both configured from the WebUI or the API. Every
@@ -1261,6 +1293,8 @@ recognition rather than falling back to a network service.
 | `/api/control/cli-tools` | POST | Set the CLIs allowed to keep their own credentials when confinement is on (`{"cliTools":["gh"]}`) |
 | `/api/models` | GET | Read the per-Marble model roster |
 | `/api/prism/marbles/{id}/model` | POST | Set one Marble's `model` |
+| `/api/usage` | GET | Host, per-Marble, quota, limits, and per-task usage accounting |
+| `/api/usage/marbles/{id}` | GET | The same usage envelope scoped to one Marble |
 | `/api/knowledge/{id}/files` | POST | Upload one file onto a skill |
 | `/api/knowledge/{id}/files/{path}` | GET / DELETE | Read or remove one skill file |
 | `/api/knowledge/{id}/{action}` | POST | `update`, `delete`, or `restore` one skill; deleted skills restore with their files inside the retention window |

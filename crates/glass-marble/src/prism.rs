@@ -142,6 +142,10 @@ pub struct AgentCard {
     pub max_tokens: Option<u32>,
     pub reasoning_budget: Option<u32>,
     pub image_input: Option<bool>,
+    /// Contract token budget for one turn; zero means unlimited.
+    pub max_tokens_per_turn: u64,
+    /// Contract token budget per UTC day; zero means unlimited.
+    pub max_tokens_per_day: u64,
 }
 
 fn role_prompt(name: &str, focus: &str) -> String {
@@ -180,6 +184,7 @@ const BASE_HOST_TOOLS: &[&str] = &[
     crate::tools::MEMORY_RECALL,
     crate::tools::MEMORY_REMEMBER,
     crate::tools::TRANSCRIPT_SEARCH,
+    crate::tools::USAGE_GET,
     crate::tools::TASK_CREATE,
     crate::tools::TASK_LIST,
     crate::tools::TASK_UPDATE,
@@ -222,6 +227,7 @@ const AUTHORING_HOST_TOOLS: &[&str] = &[
     crate::tools::MEMORY_RECALL,
     crate::tools::MEMORY_REMEMBER,
     crate::tools::TRANSCRIPT_SEARCH,
+    crate::tools::USAGE_GET,
     crate::tools::TASK_CREATE,
     crate::tools::TASK_LIST,
     crate::tools::TASK_UPDATE,
@@ -271,6 +277,7 @@ const LEAD_ALLOWED: &[&str] = &[
     crate::tools::MEMORY_RECALL,
     crate::tools::MEMORY_REMEMBER,
     crate::tools::TRANSCRIPT_SEARCH,
+    crate::tools::USAGE_GET,
     crate::tools::TASK_CREATE,
     crate::tools::TASK_LIST,
     crate::tools::TASK_UPDATE,
@@ -352,12 +359,12 @@ pub(crate) fn role_tools(id: &str) -> Option<(Vec<String>, Vec<&'static str>)> {
 /// delegation for peer orchestration inside group rounds, build 30 introduces
 /// coding-CLI orchestration in the base Marble host kit, build 31 adds
 /// durable channels, Pages, and provider-backed image generation, build 32 adds
-/// host-mediated resumable Drive uploads, and build 33 introduces structured
-/// council artifacts. Older
+/// host-mediated resumable Drive uploads, build 33 introduces structured
+/// council artifacts, and build 34 adds usage/quota awareness. Older
 /// built-in role cards receive capabilities that were impossible when those
 /// cards were written; additive host features still follow the role-shape
 /// comparison so capabilities an owner removed are not resurrected.
-const TOOLS_VERSION: u8 = 33;
+const TOOLS_VERSION: u8 = 34;
 const CUSTOM_TOOLS_VERSION: u8 = 20;
 
 const BUILD24_HOST_TOOLS: &[&str] = &[
@@ -417,6 +424,7 @@ const BUILD33_COUNCIL_TOOLS: &[&str] = &[
     crate::tools::COUNCIL_CRITIQUE,
     crate::tools::COUNCIL_VOTE,
 ];
+const BUILD34_HOST_TOOLS: &[&str] = &[crate::tools::USAGE_GET];
 
 fn sorted_tool_names(tools: &[String]) -> Vec<&str> {
     let mut names: Vec<&str> = tools.iter().map(String::as_str).collect();
@@ -825,7 +833,10 @@ impl PrismState {
                     let expected_before_build31: Vec<String> = allowed
                         .iter()
                         .filter(|tool| {
-                            !BUILD31_HOST_TOOLS.contains(tool) && !BUILD32_HOST_TOOLS.contains(tool)
+                            !BUILD31_HOST_TOOLS.contains(tool)
+                                && !BUILD32_HOST_TOOLS.contains(tool)
+                                && !BUILD33_COUNCIL_TOOLS.contains(tool)
+                                && !BUILD34_HOST_TOOLS.contains(tool)
                         })
                         .map(|tool| (*tool).to_string())
                         .collect();
@@ -836,6 +847,8 @@ impl PrismState {
                         .filter(|tool| {
                             !BUILD31_HOST_TOOLS.contains(&tool.as_str())
                                 && !BUILD32_HOST_TOOLS.contains(&tool.as_str())
+                                && !BUILD33_COUNCIL_TOOLS.contains(&tool.as_str())
+                                && !BUILD34_HOST_TOOLS.contains(&tool.as_str())
                         })
                         .cloned()
                         .collect();
@@ -857,14 +870,22 @@ impl PrismState {
                 if starting_version < 32 {
                     let expected_before_build32: Vec<String> = allowed
                         .iter()
-                        .filter(|tool| !BUILD32_HOST_TOOLS.contains(tool))
+                        .filter(|tool| {
+                            !BUILD32_HOST_TOOLS.contains(tool)
+                                && !BUILD33_COUNCIL_TOOLS.contains(tool)
+                                && !BUILD34_HOST_TOOLS.contains(tool)
+                        })
                         .map(|tool| (*tool).to_string())
                         .collect();
                     let current_before_build32: Vec<String> = card
                         .tools
                         .allowed
                         .iter()
-                        .filter(|tool| !BUILD32_HOST_TOOLS.contains(&tool.as_str()))
+                        .filter(|tool| {
+                            !BUILD32_HOST_TOOLS.contains(&tool.as_str())
+                                && !BUILD33_COUNCIL_TOOLS.contains(&tool.as_str())
+                                && !BUILD34_HOST_TOOLS.contains(&tool.as_str())
+                        })
                         .cloned()
                         .collect();
                     if sorted_tool_names(&current_before_build32)
@@ -893,6 +914,34 @@ impl PrismState {
                         for tool in [crate::tools::COUNCIL_CONVENE, crate::tools::COUNCIL_DECIDE] {
                             if !card.tools.allows(tool) {
                                 card.tools.allowed.push(tool.into());
+                            }
+                        }
+                    }
+                }
+                // Usage awareness is read-only but did not exist before build
+                // 34, so the same exact role-shape comparison decides whether
+                // an uncustomized built-in card receives it.
+                if starting_version < 34 {
+                    let expected_before_build34: Vec<String> = allowed
+                        .iter()
+                        .filter(|tool| !BUILD34_HOST_TOOLS.contains(tool))
+                        .map(|tool| (*tool).to_string())
+                        .collect();
+                    let current_before_build34: Vec<String> = card
+                        .tools
+                        .allowed
+                        .iter()
+                        .filter(|tool| !BUILD34_HOST_TOOLS.contains(&tool.as_str()))
+                        .cloned()
+                        .collect();
+                    if sorted_tool_names(&current_before_build34)
+                        == sorted_tool_names(&expected_before_build34)
+                    {
+                        for tool in BUILD34_HOST_TOOLS {
+                            if allowed.contains(tool)
+                                && !card.tools.allowed.iter().any(|existing| existing == tool)
+                            {
+                                card.tools.allowed.push((*tool).into());
                             }
                         }
                     }
@@ -3732,6 +3781,16 @@ impl PrismPool {
                     ));
                 }
             }
+            // Per-day usage exhaustion is checked before the roster is
+            // claimed; usage is accounting after provider responses, not a
+            // reservation against concurrent turns.
+            for (marble, _) in &planned {
+                if let Some(message) =
+                    crate::usage::daily_limit_error(&state, &marble.id, now_millis())
+                {
+                    return Err(refuse(429, "usage_limit_exceeded", message));
+                }
+            }
             // Checked again under the same lock that marks the roster, so two
             // dispatches arriving together cannot both claim one marble.
             for (marble, _) in &planned {
@@ -4632,6 +4691,7 @@ impl PrismPool {
                 round_cancel,
                 on_accepted: Some(&mut on_accepted),
                 live: live_turn.as_mut(),
+                max_turn_tokens: marble.card.as_ref().map(|card| card.max_tokens_per_turn),
             },
         );
         let reply = match result {
@@ -5345,6 +5405,67 @@ mod tests {
         assert!(!researcher.tools.allows(crate::tools::CHANNEL_SEND));
         assert!(!researcher.tools.allows(crate::tools::MEDIA_GENERATE_IMAGE));
         assert!(!researcher.tools.allows(crate::tools::MEDIA_UPLOAD_DRIVE));
+    }
+
+    #[test]
+    fn build34_grants_usage_only_to_exact_builtin_role_shapes() {
+        let mut state = PrismState::default();
+        assert!(state.install_template());
+        for marble in &mut state.marbles {
+            if let Some(card) = marble.card.as_mut() {
+                card.tools
+                    .allowed
+                    .retain(|tool| tool != crate::tools::USAGE_GET);
+            }
+        }
+        if let Some(card) = state.default_card.as_mut() {
+            card.tools
+                .allowed
+                .retain(|tool| tool != crate::tools::USAGE_GET);
+        }
+        state
+            .marbles
+            .iter_mut()
+            .find(|marble| marble.id == "researcher")
+            .unwrap()
+            .card
+            .as_mut()
+            .unwrap()
+            .tools
+            .allowed
+            .retain(|tool| tool != crate::tools::MEMORY_REMEMBER);
+        state.tools_version = 33;
+
+        assert!(state.upgrade_tools());
+        assert!(
+            state
+                .default_card
+                .as_ref()
+                .unwrap()
+                .tools
+                .allows(crate::tools::USAGE_GET)
+        );
+        let engineer = state
+            .marbles
+            .iter()
+            .find(|marble| marble.id == "engineer")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap();
+        assert!(engineer.tools.allows(crate::tools::USAGE_GET));
+        let researcher = state
+            .marbles
+            .iter()
+            .find(|marble| marble.id == "researcher")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap();
+        assert!(
+            !researcher.tools.allows(crate::tools::USAGE_GET),
+            "an owner-customized role does not silently gain a new capability"
+        );
     }
 
     #[test]

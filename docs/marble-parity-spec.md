@@ -828,6 +828,16 @@ and active limits. Before starting expensive work the agent must check this
 tool and respect configured limits. When quota is exhausted the host queues or
 refuses new work with a visible status instead of looping.
 
+`inputTokens` includes uncached input plus cache-read and cache-write tokens;
+`cachedInputTokens` is cache-read only. Reasoning tokens are informational and
+are not added again when the provider already includes them in output. Cost is
+zero unless an authoritative rate card and complete usage buckets exist. Local
+token use is never presented as provider quota. `maxTokensPerTurn` and
+`maxTokensPerDay` are zero-means-unlimited contract-token budgets; daily
+budgets use UTC days, and turn budgets are enforced when per-response runtime
+usage events arrive rather than by exact preflight; enforcement cannot revoke
+usage inside one already in-flight provider response.
+
 
 ## Desktop WebRTC owner control
 

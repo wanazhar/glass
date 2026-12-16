@@ -591,6 +591,7 @@ mod tests {
                         cache_read: 0,
                         cache_write: 0,
                         output: 1,
+                        reasoning: 0,
                         input_known: true,
                         output_known: true,
                         cache_read_known: false,

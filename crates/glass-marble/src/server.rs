@@ -2105,6 +2105,14 @@ impl MarbleServer {
                 _ => {}
             }
         }
+        if head.method == "GET" && path == "/api/usage" {
+            return self.usage_response(None);
+        }
+        if head.method == "GET"
+            && let Some(id) = path.strip_prefix("/api/usage/marbles/")
+        {
+            return self.usage_response(Some(&decode_path_segment(id)));
+        }
         if head.method == "GET" && path == "/api/auth/status" {
             return self.auth_status_response();
         }
@@ -7010,6 +7018,24 @@ impl MarbleServer {
         )
     }
 
+    fn usage_response(&self, marble_id: Option<&str>) -> Response {
+        let (state, valid) = {
+            let state = self.lock_state();
+            let valid = marble_id.is_none_or(|id| {
+                crate::usage::canonical_marble_id(id) == "marble" || state.prism.get(id).is_some()
+            });
+            (state.clone(), valid)
+        };
+        if !valid {
+            return Response::error(404, "unknown_marble");
+        }
+        let auth = self.core_call("auth/status", json!({}));
+        Response::json(
+            200,
+            crate::usage::usage_envelope(&state, auth.as_ref(), marble_id, now_millis()),
+        )
+    }
+
     fn auth_status_response(&self) -> Response {
         if let Some(status) = self.core_call("auth/status", json!({})) {
             let ready = status["credentialReady"].as_bool().unwrap_or(false);
@@ -11155,6 +11181,17 @@ impl MarbleServer {
     /// the immediate answer when the worker is free; when it is not, the `202`
     /// says where the message stands, and it is already in the worker's channel.
     fn submit_request(&self, request: TurnRequest) -> Response {
+        let usage_marble = request.marble_id.as_deref().unwrap_or("marble").to_string();
+        let usage_refusal = {
+            let state = self.lock_state();
+            crate::usage::daily_limit_error(&state, &usage_marble, now_millis())
+        };
+        if let Some(message) = usage_refusal {
+            return Response::json(
+                429,
+                json!({"error":"usage_limit_exceeded","message":message}),
+            );
+        }
         if let Some(id) = &request.conversation_id {
             let mut state = self.lock_state();
             let retry = state
@@ -14638,6 +14675,105 @@ mod tests {
                 .any(|connector| connector.id == connector_id)
         );
         let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn usage_routes_expose_contract_totals_scoped_rows_and_honest_quota() {
+        let mut server = test_server(None);
+        server.policy = AccessPolicy::new(Some("owner-token".into()));
+        let owner = |method: &str, path: &str| {
+            RequestHead::new(method, path).with_header("authorization", "Bearer owner-token")
+        };
+        {
+            let mut state = server.lock_state();
+            state.prism.default_card = Some(crate::prism::AgentCard {
+                max_tokens_per_turn: 111,
+                max_tokens_per_day: 222,
+                ..crate::prism::AgentCard::default()
+            });
+            state.tasks.push(TaskRecord {
+                id: "default-usage-task".into(),
+                marble_id: String::new(),
+                ..TaskRecord::default()
+            });
+            let mut usage = crate::state::TaskUsage::default();
+            usage.add_usage(110, 20, 10, 90, 7, 500, true, 1_700_000_000_000);
+            state.task_usage.insert("default-usage-task".into(), usage);
+        }
+
+        assert_eq!(server.handle("GET", "/api/usage", "").0, 401);
+        let response = server.handle_request(&owner("GET", "/api/usage"), "");
+        assert_eq!(response.status, 200, "{}", response.body);
+        let body: Value = serde_json::from_str(&response.body).unwrap();
+        assert!(body["generatedAt"].as_u64().unwrap() > 0);
+        assert_eq!(body["host"]["inputTokens"], 110);
+        assert_eq!(body["host"]["cachedInputTokens"], 10);
+        assert_eq!(body["host"]["totalTokens"], 130);
+        assert_eq!(body["host"]["reasoningTokens"], 7);
+        assert_eq!(body["host"]["costMicros"], 500);
+        assert_eq!(body["quota"]["status"], "unknown");
+        assert_eq!(body["quota"]["limitTokens"], 0);
+        let marble = &body["marbles"][0];
+        assert_eq!(marble["id"], "marble");
+        assert_eq!(marble["limits"]["maxTokensPerTurn"], 111);
+        assert_eq!(marble["limits"]["maxTokensPerDay"], 222);
+        assert_eq!(body["tasks"].as_array().unwrap().len(), 1);
+
+        let scoped = server.handle_request(&owner("GET", "/api/usage/marbles/marble"), "");
+        assert_eq!(scoped.status, 200, "{}", scoped.body);
+        let scoped: Value = serde_json::from_str(&scoped.body).unwrap();
+        assert_eq!(scoped["marbles"].as_array().unwrap().len(), 1);
+        assert_eq!(scoped["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(scoped["tasks"][0]["taskId"], "default-usage-task");
+        let missing = server.handle_request(&owner("GET", "/api/usage/marbles/missing"), "");
+        assert_eq!(missing.status, 404);
+    }
+
+    #[test]
+    fn exhausted_daily_usage_refuses_new_work_before_queueing() {
+        let server = test_server(None);
+        {
+            let mut state = server.lock_state();
+            state.prism.default_card = Some(crate::prism::AgentCard {
+                max_tokens_per_day: 100,
+                ..crate::prism::AgentCard::default()
+            });
+            state.tasks.push(TaskRecord {
+                id: "spent".into(),
+                marble_id: String::new(),
+                ..TaskRecord::default()
+            });
+            let mut usage = crate::state::TaskUsage::default();
+            usage.add_usage(90, 10, 10, 80, 0, 0, false, now_millis());
+            state.task_usage.insert("spent".into(), usage);
+        }
+        let response = server.submit_request(TurnRequest {
+            device_time_zone: None,
+            client_message: None,
+            thread_id: None,
+            conversation_id: Some("chat-usage".into()),
+            text: "continue".into(),
+            request_id: "usage-refusal".into(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            marble_id: Some("marble".into()),
+            routine_id: None,
+            routine_counted: false,
+            routine_override: false,
+            routine_event: false,
+            attachments: Vec::new(),
+            client_render: None,
+        });
+        assert_eq!(response.status, 429, "{}", response.body);
+        let body: Value = serde_json::from_str(&response.body).unwrap();
+        assert_eq!(body["error"], "usage_limit_exceeded");
+        assert!(body["message"].as_str().unwrap().contains("next UTC day"));
+        assert!(
+            !server
+                .lock_state()
+                .tasks
+                .iter()
+                .any(|task| task.id == "task-usage-refusal")
+        );
     }
 
     #[test]

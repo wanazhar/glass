@@ -1121,6 +1121,15 @@ impl<R: Read> StreamEvents<R> {
                 .or_else(|| usage.get("input_tokens_details"))
                 .and_then(|d| d.get("cache_write_tokens"))
                 .and_then(Value::as_u64);
+            let reasoning = usage
+                .get("completion_tokens_details")
+                .and_then(|d| d.get("reasoning_tokens"))
+                .or_else(|| {
+                    usage
+                        .get("output_tokens_details")
+                        .and_then(|d| d.get("reasoning_tokens"))
+                })
+                .and_then(Value::as_u64);
 
             if let (Some(prompt), Some(output)) = (prompt, output) {
                 self.acc.usage = Some(Usage {
@@ -1130,6 +1139,7 @@ impl<R: Read> StreamEvents<R> {
                     cache_read: bounded_usage_tokens(cached),
                     cache_write: bounded_usage_tokens(written),
                     output: bounded_usage_tokens(Some(output)),
+                    reasoning: bounded_usage_tokens(reasoning),
                     input_known: true,
                     cache_read_known: cached.is_some(),
                     cache_write_known: written.is_some(),
@@ -1704,6 +1714,7 @@ mod protocol_regressions {
                     output: 5,
                     cache_read: 40,
                     cache_write: 0,
+                    reasoning: 0,
                     input_known: true,
                     cache_read_known: true,
                     cache_write_known: false,
@@ -1740,6 +1751,7 @@ mod protocol_regressions {
                     cache_read: u32::MAX,
                     cache_write: 0,
                     output: u32::MAX,
+                    reasoning: 0,
                     input_known: true,
                     cache_read_known: true,
                     cache_write_known: false,
@@ -1778,6 +1790,56 @@ mod protocol_regressions {
             );
             assert!(!output.iter().any(|event| matches!(event, Event::Usage(_))));
         }
+    }
+
+    #[test]
+    fn responses_usage_reads_reasoning_as_an_output_subset() {
+        let output = events(
+            &[json!({
+                "type":"response.completed",
+                "response":{"usage":{
+                    "input_tokens":100,
+                    "output_tokens":30,
+                    "input_tokens_details":{"cached_tokens":40},
+                    "output_tokens_details":{"reasoning_tokens":12}
+                }}
+            })],
+            false,
+        );
+        let Some(Event::Usage(usage)) =
+            output.iter().find(|event| matches!(event, Event::Usage(_)))
+        else {
+            panic!("complete usage is present");
+        };
+        assert_eq!(usage.input, 60);
+        assert_eq!(usage.output, 30);
+        assert_eq!(usage.reasoning, 12);
+    }
+
+    #[test]
+    fn chat_usage_reads_reasoning_as_an_output_subset() {
+        let output = events(
+            &[json!({
+                "id":"reasoning-usage",
+                "model":"gpt-5",
+                "choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}],
+                "usage":{
+                    "prompt_tokens":100,
+                    "completion_tokens":30,
+                    "prompt_tokens_details":{"cached_tokens":40},
+                    "completion_tokens_details":{"reasoning_tokens":12}
+                }
+            })],
+            true,
+        );
+        let Some(Event::Usage(usage)) =
+            output.iter().find(|event| matches!(event, Event::Usage(_)))
+        else {
+            panic!("complete usage is present");
+        };
+        assert_eq!(usage.input, 60);
+        assert_eq!(usage.output, 30);
+        assert_eq!(usage.reasoning, 12);
     }
 
     #[test]

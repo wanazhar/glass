@@ -186,6 +186,7 @@ impl Live {
                     sanitize_provider_detail(text)
                 ));
             }
+            Progress::Usage { .. } => {}
             Progress::Compacted { kept, dropped } => self.append_entry(
                 Role::Meta,
                 format!("Context compacted · dropped {dropped}, kept {kept}"),

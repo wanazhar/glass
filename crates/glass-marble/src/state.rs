@@ -314,6 +314,7 @@ const CHAT_TRASH_RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskUsage {
+    /// Total prompt tokens: uncached input plus cache reads and cache writes.
     #[serde(default)]
     pub input_tokens: u64,
     #[serde(default)]
@@ -321,7 +322,88 @@ pub struct TaskUsage {
     #[serde(default)]
     pub cache_read_tokens: u64,
     #[serde(default)]
+    pub cache_write_tokens: u64,
+    /// Provider-reported reasoning output tokens. These are informational and
+    /// normally already included in `output_tokens`.
+    #[serde(default)]
+    pub reasoning_tokens: u64,
+    /// Sum of authoritative provider costs in micro-USD. When any contributing
+    /// usage lacked an authoritative price, `cost_complete` keeps this from
+    /// being presented as a complete total.
+    #[serde(default)]
+    pub cost_micros: u64,
+    #[serde(default)]
+    pub cost_complete: bool,
+    /// Number of model/media usage records folded into this row.
+    #[serde(default)]
+    pub usage_records: u32,
+    /// Last time usage was recorded, used by UTC-day budgets.
+    #[serde(default)]
+    pub updated_at: u64,
+    #[serde(default)]
     pub tool_calls: u32,
+}
+
+impl TaskUsage {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_usage(
+        &mut self,
+        input_tokens: u64,
+        output_tokens: u64,
+        cache_read_tokens: u64,
+        cache_write_tokens: u64,
+        reasoning_tokens: u64,
+        cost_micros: u64,
+        cost_complete: bool,
+        at: u64,
+    ) {
+        self.input_tokens = self.input_tokens.saturating_add(input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(output_tokens);
+        self.cache_read_tokens = self.cache_read_tokens.saturating_add(cache_read_tokens);
+        self.cache_write_tokens = self.cache_write_tokens.saturating_add(cache_write_tokens);
+        self.reasoning_tokens = self.reasoning_tokens.saturating_add(reasoning_tokens);
+        if cost_complete {
+            self.cost_micros = self.cost_micros.saturating_add(cost_micros);
+        }
+        self.cost_complete = if self.usage_records == 0 {
+            cost_complete
+        } else {
+            self.cost_complete && cost_complete
+        };
+        self.usage_records = self.usage_records.saturating_add(1);
+        self.updated_at = at;
+    }
+
+    pub(crate) fn total_tokens(&self) -> u64 {
+        self.input_tokens.saturating_add(self.output_tokens)
+    }
+
+    /// Rows written before cost/reasoning accounting have no record count, but
+    /// their token totals are still real historical usage.
+    pub(crate) fn has_usage(&self) -> bool {
+        self.usage_records > 0
+            || self.input_tokens > 0
+            || self.output_tokens > 0
+            || self.cache_read_tokens > 0
+            || self.cache_write_tokens > 0
+            || self.tool_calls > 0
+    }
+
+    pub(crate) fn effective_usage_records(&self) -> u32 {
+        if self.usage_records == 0 && self.has_usage() {
+            1
+        } else {
+            self.usage_records
+        }
+    }
+
+    pub(crate) fn visible_cost_micros(&self) -> u64 {
+        if self.cost_complete {
+            self.cost_micros
+        } else {
+            0
+        }
+    }
 }
 
 /// One durable generation task admitted for a conversation.
@@ -1692,17 +1774,7 @@ impl ProductState {
             object.insert("error".into(), json!(""));
         }
         if let Some(usage) = self.task_usage.get(&task.id) {
-            object.insert(
-                "usage".into(),
-                json!({
-                    "inputTokens": usage.input_tokens,
-                    "outputTokens": usage.output_tokens,
-                    "cachedInputTokens": usage.cache_read_tokens,
-                    "reasoningTokens": 0,
-                    "totalTokens": usage.input_tokens + usage.output_tokens,
-                    "costMicros": 0,
-                }),
-            );
+            object.insert("usage".into(), crate::usage::usage_amount(usage));
         }
         document
     }

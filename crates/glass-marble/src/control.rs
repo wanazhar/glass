@@ -876,6 +876,303 @@ fn command_uploads_or_publishes(command_line: &str, lower: &str, tokens: &[&str]
     false
 }
 
+#[derive(Debug, Default)]
+struct CliCommandEvidence {
+    destructive: bool,
+    irreversible: bool,
+    payment: bool,
+    sign_in: bool,
+    external: bool,
+}
+
+/// Tokenize one direct command without evaluating shell syntax. Control
+/// operators, substitutions and wrappers make the executable position uncertain,
+/// so those inputs are outside this high-confidence scan.
+fn direct_cli_command_words(command_line: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut started = false;
+    let mut quote: Option<char> = None;
+    let mut chars = command_line.chars().peekable();
+    while let Some(character) = chars.next() {
+        if let Some(active) = quote {
+            if character == active {
+                quote = None;
+            } else {
+                word.push(character);
+                started = true;
+            }
+            continue;
+        }
+        match character {
+            '\n' | ';' | '&' | '|' | '<' | '>' | '(' | ')' | '`' | '$' | '#' => return None,
+            '\'' | '"' => {
+                quote = Some(character);
+                started = true;
+            }
+            '\\' => {
+                word.push(chars.next()?);
+                started = true;
+            }
+            character if character.is_whitespace() => {
+                if started {
+                    words.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            _ => {
+                word.push(character);
+                started = true;
+            }
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    if started {
+        words.push(word);
+    }
+    (!words.is_empty()).then_some(words)
+}
+
+fn cli_command_program(program: &str) -> String {
+    std::path::Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(program)
+        .to_ascii_lowercase()
+}
+
+fn git_push_evidence(args: &[&str], evidence: &mut CliCommandEvidence) {
+    let mut positional = Vec::new();
+    let mut dry_run = false;
+    let mut forced = false;
+    let mut delete = false;
+    let mut index = 0_usize;
+    while index < args.len() {
+        let text = args[index];
+        if matches!(
+            text,
+            "--receive-pack" | "--exec" | "--repo" | "-o" | "--push-option"
+        ) {
+            index += 2;
+            continue;
+        }
+        if text.starts_with('-') {
+            dry_run |= matches!(text, "-n" | "--dry-run");
+            forced |= matches!(text, "-f" | "--force") || text.starts_with("--force-with-lease");
+            delete |= text == "--delete";
+        } else {
+            positional.push(text);
+        }
+        index += 1;
+    }
+    if dry_run {
+        return;
+    }
+    evidence.external = true;
+    let refspecs = positional.iter().skip(1).copied().collect::<Vec<_>>();
+    forced |= refspecs.iter().any(|refspec| refspec.starts_with('+'));
+    delete |= refspecs.iter().any(|refspec| refspec.starts_with(':'));
+    let targets_main = refspecs.iter().any(|refspec| {
+        let refspec = refspec.trim_start_matches('+');
+        let destination = refspec
+            .rsplit_once(':')
+            .map(|(_, rhs)| rhs)
+            .unwrap_or(refspec);
+        matches!(
+            destination,
+            "main" | "master" | "refs/heads/main" | "refs/heads/master"
+        )
+    });
+    evidence.irreversible |= forced || targets_main;
+    evidence.destructive |= delete;
+}
+
+fn cli_command_evidence(command_line: &str) -> CliCommandEvidence {
+    let mut evidence = CliCommandEvidence::default();
+    let Some(words) = direct_cli_command_words(command_line) else {
+        return evidence;
+    };
+    let program = cli_command_program(&words[0]);
+    let args = words[1..].iter().map(String::as_str).collect::<Vec<_>>();
+    if args
+        .iter()
+        .any(|arg| matches!(*arg, "--help" | "--version"))
+    {
+        return evidence;
+    }
+    let first = args.first().copied().unwrap_or_default();
+    let second = args.get(1).copied().unwrap_or_default();
+
+    if matches!(
+        program.as_str(),
+        "rm" | "rmdir" | "unlink" | "shred" | "wipefs" | "mkfs" | "mke2fs" | "fdisk"
+    ) || program.starts_with("mkfs.")
+    {
+        evidence.destructive |= args.iter().any(|arg| !arg.starts_with('-'));
+    }
+    evidence.destructive |= (program == "dd" && args.iter().any(|arg| arg.starts_with("of=")))
+        || (program == "kubectl" && first == "delete")
+        || (matches!(program.as_str(), "docker" | "podman")
+            && first == "system"
+            && second == "prune");
+
+    match program.as_str() {
+        "git" => match first {
+            "push" => git_push_evidence(&args[1..], &mut evidence),
+            "merge" => evidence.irreversible = true,
+            "reset" if args.contains(&"--hard") => evidence.destructive = true,
+            "clean" => evidence.destructive = true,
+            _ => {}
+        },
+        "gh" => {
+            if first == "auth" && second == "login" {
+                evidence.sign_in = true;
+            } else if first == "pr" && second == "merge" {
+                evidence.external = true;
+                evidence.irreversible = true;
+            } else if first == "repo" && second == "delete" {
+                evidence.destructive = true;
+            } else if first == "api" {
+                let mut index = 2_usize;
+                while index < args.len() {
+                    let method = if matches!(args[index], "-X" | "--method") {
+                        index += 1;
+                        args.get(index).copied()
+                    } else {
+                        args[index]
+                            .strip_prefix("--method=")
+                            .or_else(|| args[index].strip_prefix("-X").filter(|v| !v.is_empty()))
+                    };
+                    if let Some(method) = method {
+                        let method = method.to_ascii_lowercase();
+                        evidence.destructive |= method == "delete";
+                        evidence.external |= matches!(method.as_str(), "post" | "put" | "patch");
+                    }
+                    index += 1;
+                }
+            } else if matches!(
+                (first, second),
+                ("pr", "create") | ("release", "create") | ("release", "upload")
+            ) {
+                evidence.external = true;
+            }
+        }
+        "ssh" | "scp" | "sftp" | "rsync" | "nc" | "netcat" => evidence.external = true,
+        "curl" => {
+            let mut write = false;
+            let mut index = 0_usize;
+            while index < args.len() {
+                let text = args[index];
+                write |= matches!(
+                    text,
+                    "-T" | "--upload-file"
+                        | "-F"
+                        | "--form"
+                        | "-d"
+                        | "--data"
+                        | "--data-binary"
+                        | "--data-raw"
+                        | "--data-urlencode"
+                        | "--json"
+                ) || text.starts_with("--data=")
+                    || text.starts_with("--data-binary=")
+                    || text.starts_with("--data-raw=")
+                    || text.starts_with("--data-urlencode=")
+                    || text.starts_with("--upload-file=")
+                    || text.starts_with("--form=")
+                    || text.starts_with("--json=");
+                if matches!(text, "-X" | "--request") {
+                    write |= args.get(index + 1).is_some_and(|method| {
+                        matches!(
+                            method.to_ascii_lowercase().as_str(),
+                            "post" | "put" | "patch" | "delete"
+                        )
+                    });
+                    index += 1;
+                }
+                index += 1;
+            }
+            evidence.external |= write;
+        }
+        "wget" => {
+            evidence.external |= args.iter().any(|arg| {
+                matches!(
+                    *arg,
+                    "--post-data" | "--post-file" | "--body-data" | "--body-file"
+                ) || arg.starts_with("--post-data=")
+                    || arg.starts_with("--post-file=")
+                    || arg.starts_with("--body-data=")
+                    || arg.starts_with("--body-file=")
+                    || matches!(
+                        *arg,
+                        "--method=post" | "--method=put" | "--method=patch" | "--method=delete"
+                    )
+            });
+        }
+        _ => {}
+    }
+
+    let publish_dry_run = args.iter().any(|arg| matches!(*arg, "-n" | "--dry-run"));
+    evidence.external |= !publish_dry_run
+        && matches!(
+            (program.as_str(), first),
+            ("npm", "publish") | ("docker", "push") | ("podman", "push")
+        );
+    evidence.payment |=
+        matches!(
+            program.as_str(),
+            "pay" | "payment" | "purchase" | "buy" | "checkout" | "spend"
+        ) || (program == "stripe" && first == "payment_intents" && second == "create");
+    evidence.sign_in |= matches!(program.as_str(), "login" | "signin")
+        || (program == "aws" && first == "sso" && second == "login")
+        || (program == "gcloud" && first == "auth" && second == "login");
+    evidence
+}
+
+/// Classify direct executable input to a shell-backed coding CLI. Inputs whose
+/// shell meaning is uncertain return no risk rather than a guessed classification.
+pub(crate) fn cli_command_risk(command_line: &str) -> Option<BrowserActionRisk> {
+    if command_line.trim().is_empty() {
+        return None;
+    }
+    let evidence = cli_command_evidence(command_line);
+    let (category, detail) = if evidence.destructive {
+        (
+            "delete",
+            "run a destructive command through a coding CLI".to_owned(),
+        )
+    } else if evidence.irreversible {
+        (
+            "irreversible",
+            "run an irreversible command through a coding CLI".to_owned(),
+        )
+    } else if evidence.payment {
+        (
+            "payment",
+            "run a payment or purchase command through a coding CLI".to_owned(),
+        )
+    } else if evidence.sign_in {
+        (
+            "sign_in",
+            "run a sign-in command through a coding CLI".to_owned(),
+        )
+    } else if evidence.external {
+        (
+            "send_as_user",
+            "run a command through a coding CLI that reaches outside this computer".to_owned(),
+        )
+    } else {
+        return None;
+    };
+    Some(BrowserActionRisk {
+        category: category.to_owned(),
+        detail,
+        sign_in_mode: None,
+    })
+}
+
 pub fn desktop_command_program(command_line: &str) -> String {
     let mut words = command_line.split_whitespace();
     let mut program = words.next().unwrap_or_default();
@@ -3801,6 +4098,66 @@ mod tests {
             None,
             "ask-before-everything still wins"
         );
+    }
+
+    #[test]
+    fn cli_command_risks_use_direct_command_structure() {
+        for (command, category) in [
+            ("rm -rf target", "delete"),
+            ("git reset --hard", "delete"),
+            ("git push --force", "irreversible"),
+            ("git push origin main", "irreversible"),
+            ("git merge feature", "irreversible"),
+            ("git push origin feature", "send_as_user"),
+            ("gh pr merge 123", "irreversible"),
+            ("gh repo delete owner/repo", "delete"),
+            ("gh api repos/owner/repo -X DELETE", "delete"),
+            ("gh api repos/owner/repo -X POST", "send_as_user"),
+            ("gh release upload v1.0 artifact.zip", "send_as_user"),
+            ("npm publish", "send_as_user"),
+            (
+                "curl -X POST -d @state.json https://example.com/upload",
+                "send_as_user",
+            ),
+            ("stripe payment_intents create", "payment"),
+            ("gh auth login", "sign_in"),
+        ] {
+            let risk = cli_command_risk(command)
+                .unwrap_or_else(|| panic!("{command} should have a control risk"));
+            assert_eq!(risk.category, category, "{command}");
+            assert!(
+                !risk.detail.contains(command),
+                "approval details must not echo executable input"
+            );
+        }
+    }
+
+    #[test]
+    fn cli_command_risks_ignore_ordinary_quoted_and_unknown_shell_text() {
+        for command in [
+            "git status",
+            "git diff main",
+            "git show HEAD",
+            "git --version",
+            "git push --dry-run origin feature",
+            "gh pr view 123",
+            "gh repo list",
+            "gh --version",
+            "gh api repos/owner/repo",
+            "npm test",
+            "npm publish --dry-run",
+            "curl -L https://example.com/install.sh -o install.sh",
+            "echo 'gh pr merge 123'",
+            "git commit -m \"delete payment purchase\"",
+            "rm --help",
+            "printf safe; gh pr merge 123",
+        ] {
+            assert_eq!(
+                cli_command_risk(command).map(|risk| risk.category),
+                None,
+                "{command}"
+            );
+        }
     }
 
     #[test]

@@ -817,9 +817,11 @@ mod tests {
             .unwrap()
             .put(credential_id, secret.as_bytes())
             .unwrap();
-        let mut transport = crate::connectors::ConnectorTransport::default();
-        transport.kind = "stdio".into();
-        transport.command = Some("true".into());
+        let transport = crate::connectors::ConnectorTransport {
+            kind: "stdio".into(),
+            command: Some("true".into()),
+            ..Default::default()
+        };
         let connector = crate::connectors::new_connector(
             "marble",
             "slack",

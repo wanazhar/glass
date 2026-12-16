@@ -12,6 +12,37 @@ use crate::worker::now_millis;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+// `skip_serializing_if` receives no output context, so the store scopes this
+// thread-local while writing the compact snapshot. Direct serializations —
+// exports, backups, API responses and tests — still contain every row.
+thread_local! {
+    static OMIT_APPEND_ONLY_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn omit_append_only_rows<T: ?Sized>(_: &T) -> bool {
+    OMIT_APPEND_ONLY_ROWS.with(std::cell::Cell::get)
+}
+
+pub(crate) fn omit_append_only_or_empty<T>(values: &[T]) -> bool {
+    values.is_empty() || omit_append_only_rows(values)
+}
+
+struct AppendOnlyRowsOmitted {
+    previous: bool,
+}
+
+impl Drop for AppendOnlyRowsOmitted {
+    fn drop(&mut self) {
+        OMIT_APPEND_ONLY_ROWS.with(|cell| cell.set(self.previous));
+    }
+}
+
+pub(crate) fn omitting_append_only_rows<R>(body: impl FnOnce() -> R) -> R {
+    let previous = OMIT_APPEND_ONLY_ROWS.with(|cell| cell.replace(true));
+    let _reset = AppendOnlyRowsOmitted { previous };
+    body()
+}
+
 /// Transcript entries one conversation keeps before its oldest are trimmed.
 pub const TRANSCRIPT_PER_CONVERSATION: usize = 400;
 /// Transcript entries the whole product keeps.
@@ -306,7 +337,8 @@ pub(crate) struct DeletedChat {
     conversations: Vec<ConversationRecord>,
     threads: Vec<crate::threads::Thread>,
     tasks: Vec<TaskRecord>,
-    transcript: Vec<TranscriptEntry>,
+    #[serde(default, skip_serializing_if = "crate::state::omit_append_only_rows")]
+    pub(crate) transcript: Vec<TranscriptEntry>,
     task_threads: std::collections::HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     held_turns: Vec<QueuedTurn>,
@@ -953,7 +985,10 @@ pub struct ProductState {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub team_boards: Vec<crate::team::TeamBoard>,
     /// Durable councils whose phases and artifacts survive restart.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::state::omit_append_only_or_empty"
+    )]
     pub councils: Vec<crate::council::Council>,
     /// External and derived worker metadata.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -962,6 +997,7 @@ pub struct ProductState {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cli_sessions: Vec<crate::cli::CliSessionRecord>,
     pub approvals: Vec<PendingApproval>,
+    #[serde(default, skip_serializing_if = "crate::state::omit_append_only_rows")]
     pub transcript: Vec<TranscriptEntry>,
     /// Marble's own control layer: posture, pause switch, rules, grants,
     /// decisions, and the admission queue.

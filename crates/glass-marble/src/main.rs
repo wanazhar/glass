@@ -498,12 +498,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     // action gate refuses bash/read/edit/write against them outright. The
     // exact-value redaction registry is the backstop behind the refusal.
     {
-        let mut protected = vec![
-            data_dir.join("vault"),
-            data_dir.join("connectors"),
-            data_dir.join("diagnostics"),
-            data_dir.join("product-state.json"),
-        ];
+        let mut protected = glass_marble::store::protected_data_paths(data_dir);
         if let Some(token_file) = token_file.as_deref() {
             protected.push(token_file.to_path_buf());
         }

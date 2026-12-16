@@ -58,6 +58,7 @@ pub mod service;
 pub mod skills;
 pub mod slack;
 pub mod state;
+pub(crate) mod state_sidecar;
 pub mod store;
 pub mod team;
 pub mod terminal;

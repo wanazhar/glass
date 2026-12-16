@@ -6,6 +6,7 @@
 
 use crate::MarbleError;
 use crate::state::ProductState;
+use crate::state_sidecar::StateSidecar;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
@@ -80,6 +81,22 @@ fn unix_millis() -> u64 {
         .unwrap_or_default()
 }
 
+/// Host-owned durable files that engines and coding CLIs must never read or
+/// edit directly. SQLite's WAL companions are separate paths, so they need
+/// their own entries rather than relying on the database file's prefix.
+pub fn protected_data_paths(data_dir: &Path) -> Vec<PathBuf> {
+    vec![
+        data_dir.join("vault"),
+        data_dir.join("connectors"),
+        data_dir.join("diagnostics"),
+        data_dir.join(BACKUP_DIR),
+        data_dir.join(STATE_FILE),
+        data_dir.join(crate::state_sidecar::STATE_SIDECAR_FILE),
+        data_dir.join(format!("{}-wal", crate::state_sidecar::STATE_SIDECAR_FILE)),
+        data_dir.join(format!("{}-shm", crate::state_sidecar::STATE_SIDECAR_FILE)),
+    ]
+}
+
 /// Durable runtime session storage under the product data directory.
 pub fn sessions_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("sessions")
@@ -131,6 +148,7 @@ pub fn write_durably(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 pub struct StateStore {
     path: PathBuf,
     connector_broker: std::sync::RwLock<Option<std::sync::Arc<crate::vault::VaultBroker>>>,
+    sidecar: std::sync::Arc<StateSidecar>,
 }
 
 impl std::fmt::Debug for StateStore {
@@ -138,6 +156,7 @@ impl std::fmt::Debug for StateStore {
         formatter
             .debug_struct("StateStore")
             .field("path", &self.path)
+            .field("sidecar", &self.sidecar.path())
             .field("connector_broker", &self.connector_broker().is_some())
             .finish()
     }
@@ -145,7 +164,8 @@ impl std::fmt::Debug for StateStore {
 
 impl Clone for StateStore {
     fn clone(&self) -> Self {
-        let store = Self::new(self.path.clone());
+        let mut store = Self::new(self.path.clone());
+        store.sidecar = std::sync::Arc::clone(&self.sidecar);
         if let Some(broker) = self.connector_broker() {
             store.install_connector_broker(broker);
         }
@@ -155,8 +175,10 @@ impl Clone for StateStore {
 
 impl StateStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
         Self {
-            path: path.into(),
+            sidecar: std::sync::Arc::new(StateSidecar::for_document(&path)),
+            path,
             connector_broker: std::sync::RwLock::new(None),
         }
     }
@@ -190,7 +212,10 @@ impl StateStore {
     /// Load the document, returning an empty state when it does not exist yet.
     ///
     /// A document that cannot be parsed is never treated as empty: empty is a
-    /// real state that the next write would make permanent. The newest daily
+    /// real state that the next write would make permanent. Once the SQLite
+    /// sidecar exists it is authoritative because its rows and small document
+    /// commit in one transaction; `product-state.json` is a compatibility
+    /// snapshot and a legacy import format. With no sidecar, the newest daily
     /// backup is restored instead, and the unreadable file is moved aside so it
     /// can still be inspected. With no backup to fall back on, this refuses to
     /// start rather than overwrite what the operator had.
@@ -203,50 +228,154 @@ impl StateStore {
     /// once at startup instead of carrying legacy inferred-active rules forever.
     #[doc(hidden)]
     pub fn load_with_migration_report(&self) -> Result<(ProductState, bool), MarbleError> {
-        fn migrate(state: &mut ProductState) -> bool {
-            state.ensure_entry_ids();
-            crate::turn::separate_stored_reasoning(state);
-            state.prune_threads();
-            state.ensure_team_boards();
-            let mut changed = state.migrate_tool_tips_to_learning();
-            changed |= state.learning.normalize_guardrails();
-            changed |= state.memory.normalize_owner_corrections();
-            changed |= state.migrate_task_outcomes() != 0;
-            changed
-        }
         match fs::read_to_string(&self.path) {
-            Ok(encoded) => match serde_json::from_str::<ProductState>(&encoded) {
-                Ok(mut state) => {
-                    let changed = migrate(&mut state);
-                    Ok((state, changed))
+            Ok(encoded) => match serde_json::from_str::<Value>(&encoded) {
+                Ok(document) => {
+                    if Self::document_embeds_append_only_rows(&document) {
+                        let document_revision = document["revision"].as_u64().unwrap_or_default();
+                        let prefer_sidecar = if self.sidecar.exists() {
+                            match self.sidecar.revision() {
+                                Ok(Some(revision)) => revision >= document_revision,
+                                Ok(None) => {
+                                    if !self.sidecar.database_file_exists() {
+                                        self.sidecar.move_aside(unix_millis())?;
+                                    }
+                                    false
+                                }
+                                Err(error) => {
+                                    tracing::warn!(
+                                        %error,
+                                        path = %self.sidecar.path().display(),
+                                        "append-only state is unreadable; using the embedded JSON document"
+                                    );
+                                    self.sidecar.move_aside(unix_millis())?;
+                                    false
+                                }
+                            }
+                        } else {
+                            false
+                        };
+                        if prefer_sidecar {
+                            return self.load_sidecar_document();
+                        }
+                        return match serde_json::from_value::<ProductState>(document) {
+                            Ok(state) => Ok(Self::complete_loaded_state(state)),
+                            Err(error) => self
+                                .recover_from_backup(&error)
+                                .map(Self::complete_loaded_state),
+                        };
+                    }
+                    if self.sidecar.exists() {
+                        return self.load_sidecar_document();
+                    }
+                    let error = MarbleError::Protocol(format!(
+                        "{} omits append-only rows but {} is missing",
+                        self.path.display(),
+                        self.sidecar.path().display()
+                    ));
+                    tracing::warn!(
+                        %error,
+                        path = %self.path.display(),
+                        "append-only state is missing; trying the newest daily backup"
+                    );
+                    self.recover_from_backup(&error)
+                        .map(Self::complete_loaded_state)
                 }
                 Err(error) => {
+                    if self.sidecar.exists() {
+                        return self.load_sidecar_document();
+                    }
                     tracing::warn!(
                         %error,
                         path = %self.path.display(),
                         "product state is unreadable; trying the newest daily backup"
                     );
-                    self.recover_from_backup(&error).map(|mut state| {
-                        let changed = migrate(&mut state);
-                        (state, changed)
-                    })
+                    self.recover_from_backup(&error)
+                        .map(Self::complete_loaded_state)
                 }
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Ok((ProductState::default(), false))
+                if self.sidecar.exists() {
+                    self.load_sidecar_document()
+                } else {
+                    Ok((ProductState::default(), false))
+                }
             }
             Err(error) => Err(MarbleError::Io(error)),
         }
     }
 
+    fn load_sidecar_document(&self) -> Result<(ProductState, bool), MarbleError> {
+        match self.sidecar.load_document() {
+            Ok(Some(state)) => Ok(Self::complete_loaded_state(state)),
+            Ok(None) => {
+                let error = MarbleError::Protocol(format!(
+                    "{} disappeared while loading",
+                    self.sidecar.path().display()
+                ));
+                tracing::warn!(
+                    %error,
+                    path = %self.sidecar.path().display(),
+                    "append-only state is incomplete; trying the newest daily backup"
+                );
+                self.sidecar.move_aside(unix_millis())?;
+                self.recover_from_backup(&error)
+                    .map(Self::complete_loaded_state)
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    path = %self.sidecar.path().display(),
+                    "append-only state is unreadable; trying the newest daily backup"
+                );
+                self.sidecar.move_aside(unix_millis())?;
+                self.recover_from_backup(&error)
+                    .map(Self::complete_loaded_state)
+            }
+        }
+    }
+
+    fn complete_loaded_state(mut state: ProductState) -> (ProductState, bool) {
+        state.ensure_entry_ids();
+        crate::turn::separate_stored_reasoning(&mut state);
+        state.prune_threads();
+        state.ensure_team_boards();
+        let mut changed = state.migrate_tool_tips_to_learning();
+        changed |= state.learning.normalize_guardrails();
+        changed |= state.memory.normalize_owner_corrections();
+        changed |= state.migrate_task_outcomes() != 0;
+        (state, changed)
+    }
+
+    fn document_embeds_append_only_rows(document: &Value) -> bool {
+        let Some(object) = document.as_object() else {
+            return false;
+        };
+        object.contains_key("transcript")
+            || object.contains_key("councils")
+            || object
+                .get("learning")
+                .and_then(Value::as_object)
+                .is_some_and(|learning| learning.contains_key("outcomes"))
+            || object
+                .get("deletedChats")
+                .and_then(Value::as_array)
+                .is_some_and(|chats| {
+                    chats.iter().any(|chat| {
+                        chat.as_object()
+                            .is_some_and(|chat| chat.contains_key("transcript"))
+                    })
+                })
+    }
+
     fn recover_from_backup(
         &self,
-        parse_error: &serde_json::Error,
+        parse_error: &dyn std::fmt::Display,
     ) -> Result<ProductState, MarbleError> {
         let Some(backup) = self.newest_backup() else {
             return Err(MarbleError::Protocol(format!(
-                "cannot read product state at {}: {parse_error}; no daily backup is available, so \
-                 nothing was replaced — run `glass-marble restore --from <file>` or move the file aside",
+                "cannot read durable product state at {}: {parse_error}; no daily backup is available, so \
+                 nothing was replaced — run `glass-marble restore --from <file>` or move the files aside",
                 self.path.display()
             )));
         };
@@ -254,8 +383,10 @@ impl StateStore {
         let quarantined = self
             .path
             .with_file_name(format!("product-state.corrupt-{}.json", unix_millis()));
-        fs::rename(&self.path, &quarantined).map_err(MarbleError::Io)?;
-        self.save(&state)?;
+        if self.path.exists() {
+            fs::rename(&self.path, &quarantined).map_err(MarbleError::Io)?;
+        }
+        self.save_replacing(&state)?;
         tracing::warn!(
             backup = %backup.display(),
             quarantined = %quarantined.display(),
@@ -293,6 +424,12 @@ impl StateStore {
             MarbleError::Protocol(format!("cannot read {}: {error}", path.display()))
         })?;
         let document = value.get("state").cloned().unwrap_or(value);
+        if !Self::document_embeds_append_only_rows(&document) {
+            return Err(MarbleError::Protocol(format!(
+                "{} is a compact live snapshot without its SQLite rows, not a portable backup or export",
+                path.display()
+            )));
+        }
         let mut state: ProductState = serde_json::from_value(document).map_err(|error| {
             MarbleError::Protocol(format!(
                 "{} is not a marble product document: {error}",
@@ -325,15 +462,27 @@ impl StateStore {
             })?,
         };
         let state = Self::read_document(&source)?;
-        if self.path.exists() {
+        let stamp = unix_millis();
+        if self.document_exists() {
             let replaced = self
                 .path
-                .with_file_name(format!("product-state.replaced-{}.json", unix_millis()));
-            if let Err(error) = fs::copy(&self.path, &replaced) {
+                .with_file_name(format!("product-state.replaced-{stamp}.json"));
+            let copied = self.load().ok().and_then(|current| {
+                serde_json::to_vec_pretty(&current)
+                    .ok()
+                    .and_then(|encoded| write_durably(&replaced, &encoded).ok())
+            });
+            if copied.is_none()
+                && self.path.exists()
+                && let Err(error) = fs::copy(&self.path, &replaced)
+            {
                 tracing::warn!(%error, "could not keep a copy of the replaced product state");
             }
         }
-        self.save(&state)?;
+        if self.sidecar.exists() {
+            self.sidecar.move_aside_replaced(stamp)?;
+        }
+        self.save_replacing(&state)?;
         Ok((state, source))
     }
 
@@ -353,7 +502,7 @@ impl StateStore {
         }
         fs::create_dir_all(&directory).ok()?;
         let encoded = serde_json::to_vec_pretty(state).ok()?;
-        fs::write(&path, encoded).ok()?;
+        write_durably(&path, &encoded).ok()?;
         let mut backups: Vec<std::path::PathBuf> = fs::read_dir(&directory)
             .ok()?
             .filter_map(Result::ok)
@@ -431,7 +580,7 @@ impl StateStore {
 
     /// Whether a durable document exists at all.
     pub fn document_exists(&self) -> bool {
-        self.path.exists()
+        self.path.exists() || self.sidecar.exists()
     }
 
     /// Daily backups on disk, how old the newest one is, and how many are kept.
@@ -470,24 +619,32 @@ impl StateStore {
         entries
             .filter_map(Result::ok)
             .filter(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("product-state.corrupt-")
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.starts_with("product-state.corrupt-")
+                    && (name.ends_with(".json") || name.ends_with(".sqlite3"))
             })
             .count()
     }
 
     /// Write the document atomically, replacing the previous revision.
     pub fn save(&self, state: &ProductState) -> Result<(), MarbleError> {
+        self.save_inner(state, false)
+    }
+
+    fn save_replacing(&self, state: &ProductState) -> Result<(), MarbleError> {
+        self.save_inner(state, true)
+    }
+
+    fn save_inner(&self, state: &ProductState, replace: bool) -> Result<(), MarbleError> {
         let parent = self
             .path
             .parent()
             .ok_or_else(|| MarbleError::Protocol("product state path has no parent".into()))?;
         fs::create_dir_all(parent).map_err(MarbleError::Io)?;
-        let encoded = serde_json::to_vec_pretty(state).map_err(|error| {
-            MarbleError::Protocol(format!("cannot encode product state: {error}"))
-        })?;
+        let encoded = crate::state::omitting_append_only_rows(|| serde_json::to_vec_pretty(state))
+            .map_err(|error| {
+                MarbleError::Protocol(format!("cannot encode product state: {error}"))
+            })?;
         // The temporary file is named after the document so a failed write
         // leaves nothing else behind; `write_durably` fsyncs before the rename.
         // The error names the file it could not write — "No such file or
@@ -499,12 +656,14 @@ impl StateStore {
             .get_or_init(|| Mutex::new(HashMap::new()))
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if saved
-            .get(&self.path)
-            .is_some_and(|revision| *revision > state.revision)
+        if !replace
+            && saved
+                .get(&self.path)
+                .is_some_and(|revision| *revision > state.revision)
         {
             return Ok(());
         }
+        self.sidecar.sync(state, &encoded)?;
         write_durably(&self.path, &encoded).map_err(|error| {
             MarbleError::Protocol(format!("cannot write {}: {error}", self.path.display()))
         })?;

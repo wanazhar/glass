@@ -12096,6 +12096,86 @@ mod tests {
         drop(receiver);
     }
 
+    #[test]
+    fn team_board_routes_create_update_and_persist_typed_items() {
+        let server = test_server(None);
+        {
+            let mut state = server.lock_state();
+            state.upsert_task(crate::state::TaskRecord {
+                id: "task-board".into(),
+                conversation_id: "chat-board".into(),
+                marble_id: "marble".into(),
+                status: "running".into(),
+                owner: "agent".into(),
+                ..Default::default()
+            });
+        }
+
+        let (status, body) = server.handle(
+            "POST",
+            "/api/tasks/task-board/board/items",
+            r#"{"ownerMarbleId":"marble","title":"implementation slice"}"#,
+        );
+        assert_eq!(status, 200, "{body}");
+        let created: Value = serde_json::from_str(&body).unwrap();
+        let item_id = created["board"]["items"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            created["board"]["items"][0]["title"],
+            "implementation slice"
+        );
+        assert_eq!(created["board"]["items"][0]["status"], "queued");
+
+        let (status, body) = server.handle(
+            "POST",
+            &format!("/api/tasks/task-board/board/items/{item_id}/update"),
+            r#"{"status":"blocked","blockedOn":"waiting on review","handoffNote":{"done":"slice split","next":"wire the client","files":["src/team.rs"]}}"#,
+        );
+        assert_eq!(status, 200, "{body}");
+        let updated: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(updated["board"]["items"][0]["status"], "blocked");
+        assert_eq!(
+            updated["board"]["items"][0]["handoffNote"]["files"][0],
+            "src/team.rs"
+        );
+
+        let (status, body) = server.handle(
+            "POST",
+            &format!("/api/tasks/task-board/board/items/{item_id}/update"),
+            r#"{"handoffNote":{}}"#,
+        );
+        assert_eq!(status, 200, "{body}");
+        let cleared: Value = serde_json::from_str(&body).unwrap();
+        assert!(cleared["board"]["items"][0].get("handoffNote").is_none());
+
+        let (status, body) = server.handle("GET", "/api/tasks/task-board/board", "");
+        assert_eq!(status, 200, "{body}");
+        let fetched: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(fetched["board"]["taskId"], updated["board"]["taskId"]);
+        assert_eq!(fetched["board"]["items"][0]["status"], "blocked");
+        assert!(fetched["board"]["items"][0].get("handoffNote").is_none());
+        let state = server.lock_state();
+        assert!(state.team_boards.iter().any(|board| {
+            board.task_id == "task-board"
+                && board
+                    .items
+                    .iter()
+                    .any(|item| item.id == item_id && item.status == "blocked")
+        }));
+        drop(state);
+
+        let (status, _) = server.handle("GET", "/api/tasks/missing/board", "");
+        assert_eq!(status, 404);
+        let (status, _) = server.handle(
+            "POST",
+            "/api/tasks/task-board/board/items",
+            r#"{"ownerMarbleId":"missing","title":"bad owner"}"#,
+        );
+        assert_eq!(status, 404);
+    }
+
     /// Item-2(iv): with the default posture, a chat command that prints the
     /// owner token, the vault key, a vault credential and credential-shaped
     /// environment values produces none of those values in the event stream,

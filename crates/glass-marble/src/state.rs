@@ -810,6 +810,9 @@ pub struct ProductState {
     /// Rich task metadata keyed by task id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub task_details: Vec<TaskDetails>,
+    /// Typed multi-Marble coordination board for each durable task.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub team_boards: Vec<crate::team::TeamBoard>,
     /// External and derived worker metadata.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workers: Vec<WorkerRecord>,
@@ -1518,6 +1521,46 @@ impl ProductState {
         } else {
             self.task_details.push(details);
         }
+        if !self
+            .team_boards
+            .iter()
+            .any(|board| board.task_id == task_id)
+        {
+            self.team_boards
+                .push(crate::team::TeamBoard::new(task_id, now));
+        }
+    }
+
+    /// Backfill the additive coordination boards introduced after some durable
+    /// tasks already existed. Loading is the migration point because the board
+    /// is part of the task's durable product object, not a server cache.
+    pub fn ensure_team_boards(&mut self) -> bool {
+        let now = crate::worker::now_millis();
+        let task_ids = self
+            .tasks
+            .iter()
+            .map(|task| task.id.clone())
+            .collect::<Vec<_>>();
+        let known = task_ids
+            .iter()
+            .map(String::as_str)
+            .collect::<std::collections::HashSet<_>>();
+        let before = self.team_boards.len();
+        self.team_boards
+            .retain(|board| known.contains(board.task_id.as_str()));
+        let mut changed = before != self.team_boards.len();
+        for task_id in task_ids {
+            if !self
+                .team_boards
+                .iter()
+                .any(|board| board.task_id == task_id)
+            {
+                self.team_boards
+                    .push(crate::team::TeamBoard::new(&task_id, now));
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Contract-shaped task document with the rich board metadata overlaid.
@@ -1867,6 +1910,10 @@ impl ProductState {
             task.status == "queued" || known.contains(task.conversation_id.as_str())
         });
         dropped -= self.tasks.len();
+        let surviving: std::collections::HashSet<&str> =
+            self.tasks.iter().map(|task| task.id.as_str()).collect();
+        self.team_boards
+            .retain(|board| surviving.contains(board.task_id.as_str()));
         // Transcript rows for a chat that is gone render nowhere; notes left
         // by an older recovery carried no conversation at all.
         let before = self.transcript.len();
@@ -2574,6 +2621,8 @@ impl ProductState {
         if summary.tasks > 0 {
             let known: std::collections::HashSet<&str> =
                 self.tasks.iter().map(|task| task.id.as_str()).collect();
+            self.team_boards
+                .retain(|board| known.contains(board.task_id.as_str()));
             for conversation in &mut self.conversations {
                 conversation
                     .task_ids

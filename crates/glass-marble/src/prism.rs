@@ -180,6 +180,7 @@ const BASE_HOST_TOOLS: &[&str] = &[
     crate::tools::TASK_CREATE,
     crate::tools::TASK_LIST,
     crate::tools::TASK_UPDATE,
+    crate::tools::BOARD_UPDATE,
     crate::tools::WORKER_LIST,
     crate::tools::WORKER_STEER,
     crate::tools::WORKER_STOP,
@@ -208,6 +209,7 @@ const AUTHORING_HOST_TOOLS: &[&str] = &[
     crate::tools::TASK_CREATE,
     crate::tools::TASK_LIST,
     crate::tools::TASK_UPDATE,
+    crate::tools::BOARD_UPDATE,
     crate::tools::WORKER_LIST,
     crate::tools::WORKER_STEER,
     crate::tools::WORKER_STOP,
@@ -238,6 +240,7 @@ const LEAD_ALLOWED: &[&str] = &[
     crate::tools::TASK_CREATE,
     crate::tools::TASK_LIST,
     crate::tools::TASK_UPDATE,
+    crate::tools::BOARD_UPDATE,
     crate::tools::WORKER_LIST,
     crate::tools::WORKER_STEER,
     crate::tools::WORKER_STOP,
@@ -292,9 +295,10 @@ pub(crate) fn role_tools(id: &str) -> Option<(Vec<String>, Vec<&'static str>)> {
 }
 
 /// Build 27 gives every built-in role the base shell/browser/workspace kit;
-/// older role-shaped saved cards receive only the capabilities they lacked
-/// because of the old role split, never capabilities an owner removed.
-const TOOLS_VERSION: u8 = 27;
+/// build 28 introduces team-board coordination. Older role-shaped saved cards
+/// receive only the capabilities they lacked because of the old role split or
+/// additive host features, never capabilities an owner removed.
+const TOOLS_VERSION: u8 = 28;
 const CUSTOM_TOOLS_VERSION: u8 = 20;
 
 const BUILD24_HOST_TOOLS: &[&str] = &[
@@ -322,11 +326,13 @@ const BUILD26_HOST_TOOLS: &[&str] = &[
     crate::tools::WORKER_STEER,
     crate::tools::WORKER_STOP,
 ];
+const BUILD28_HOST_TOOLS: &[&str] = &[crate::tools::BOARD_UPDATE];
 
 fn feature_host_tool(name: &str) -> bool {
     BUILD24_HOST_TOOLS.contains(&name)
         || BUILD25_HOST_TOOLS.contains(&name)
         || BUILD26_HOST_TOOLS.contains(&name)
+        || BUILD28_HOST_TOOLS.contains(&name)
 }
 
 fn sorted_tool_names(tools: &[String]) -> Vec<&str> {
@@ -667,6 +673,7 @@ impl PrismState {
                             (24, BUILD24_HOST_TOOLS),
                             (25, BUILD25_HOST_TOOLS),
                             (26, BUILD26_HOST_TOOLS),
+                            (28, BUILD28_HOST_TOOLS),
                         ] {
                             if starting_version >= introduced {
                                 continue;
@@ -4173,6 +4180,10 @@ mod tests {
                 allowed.contains(&crate::tools::WORKSPACE_WRITE),
                 "{role} workspace write"
             );
+            assert!(
+                allowed.contains(&crate::tools::BOARD_UPDATE),
+                "{role} team board"
+            );
         }
         let (lead, _) = role_tools("lead").unwrap();
         assert!(lead.contains(&crate::tools::DESKTOP_CONTROL.to_string()));
@@ -4306,6 +4317,7 @@ mod tests {
             );
             assert!(card.tools.browser(), "{role}");
             assert!(card.tools.allows(crate::tools::WORKSPACE_WRITE), "{role}");
+            assert!(card.tools.allows(crate::tools::BOARD_UPDATE), "{role}");
         }
     }
 

@@ -105,31 +105,46 @@ extension MarbleClient {
         return reply.credentials
     }
 
-    func createCredential(label: String, kind: String, secret: String, ownerMarbleId: String? = nil, connectorId: String? = nil) async throws -> MarbleCredentialMetadata {
+    func createCredential(
+        label: String,
+        kind: String,
+        secret: String,
+        ownerMarbleId: String? = nil,
+        connectorId: String? = nil,
+        origins: [String]? = nil
+    ) async throws -> MarbleCredentialMetadata {
         struct Body: Encodable {
             var label: String
             var kind: String
             var ownerMarbleId: String?
             var connectorId: String?
+            var origins: [String]?
             var secret: String
         }
         return try await postContractObject(
             "/api/credentials",
             wrappedKey: "credential",
-            body: Body(label: label, kind: kind, ownerMarbleId: ownerMarbleId, connectorId: connectorId, secret: secret)
+            body: Body(label: label, kind: kind, ownerMarbleId: ownerMarbleId, connectorId: connectorId, origins: origins, secret: secret)
         )
     }
 
-    func updateCredential(id: String, label: String? = nil, secret: String? = nil, expiresAt: UInt64? = nil) async throws -> MarbleCredentialMetadata {
+    func updateCredential(
+        id: String,
+        label: String? = nil,
+        secret: String? = nil,
+        expiresAt: UInt64? = nil,
+        origins: [String]? = nil
+    ) async throws -> MarbleCredentialMetadata {
         struct Body: Encodable {
             var label: String?
             var secret: String?
             var expiresAt: UInt64?
+            var origins: [String]?
         }
         return try await postContractObject(
             "/api/credentials/\(encoded(id))/update",
             wrappedKey: "credential",
-            body: Body(label: label, secret: secret, expiresAt: expiresAt)
+            body: Body(label: label, secret: secret, expiresAt: expiresAt, origins: origins)
         )
     }
 

@@ -13,10 +13,11 @@ struct MarbleCredentialMetadata: Decodable, Equatable, Identifiable {
     var updatedAt: UInt64
     var lastUsedAt: UInt64
     var expiresAt: UInt64
+    var origins: [String]
     var secretRef: String?
 
     private enum CodingKeys: String, CodingKey {
-        case id, label, kind, ownerMarbleId, connectorId, createdAt, updatedAt, lastUsedAt, expiresAt, secretRef
+        case id, label, kind, ownerMarbleId, connectorId, createdAt, updatedAt, lastUsedAt, expiresAt, origins, secretRef
     }
 
     init(from decoder: Decoder) throws {
@@ -30,6 +31,7 @@ struct MarbleCredentialMetadata: Decodable, Equatable, Identifiable {
         updatedAt = try c.decodeIfPresent(UInt64.self, forKey: .updatedAt) ?? 0
         lastUsedAt = try c.decodeIfPresent(UInt64.self, forKey: .lastUsedAt) ?? 0
         expiresAt = try c.decodeIfPresent(UInt64.self, forKey: .expiresAt) ?? 0
+        origins = try c.decodeIfPresent([String].self, forKey: .origins) ?? []
         secretRef = try c.decodeIfPresent(String.self, forKey: .secretRef)
     }
 }

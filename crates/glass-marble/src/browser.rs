@@ -41,6 +41,12 @@ struct BrowserOwnerKey {
     xauthority: Option<PathBuf>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum BrowserDownloadLockKey {
+    SharedOwner(BrowserOwnerKey),
+    IndependentSession(BrowserSessionKey),
+}
+
 struct SharedBrowserOwner {
     client: Arc<Mutex<Client>>,
     port: u16,
@@ -101,7 +107,7 @@ pub struct BrowserPool {
     owner_locks: Mutex<HashMap<BrowserOwnerKey, Arc<Mutex<()>>>>,
     shared_targets: Mutex<HashMap<BrowserSessionKey, SharedTargetRegistration>>,
     control_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    download_lock: Mutex<()>,
+    download_locks: Mutex<HashMap<BrowserDownloadLockKey, Arc<Mutex<()>>>>,
     chromium_available: bool,
     last_used: Mutex<HashMap<BrowserSessionKey, Instant>>,
     snapshots: Mutex<HashMap<BrowserSessionKey, String>>,
@@ -139,7 +145,7 @@ impl BrowserPool {
             owner_locks: Mutex::new(HashMap::new()),
             shared_targets: Mutex::new(HashMap::new()),
             control_locks: Mutex::new(HashMap::new()),
-            download_lock: Mutex::new(()),
+            download_locks: Mutex::new(HashMap::new()),
             chromium_available: detect_system_chrome().is_some(),
             last_used: Mutex::new(HashMap::new()),
             snapshots: Mutex::new(HashMap::new()),
@@ -394,13 +400,14 @@ impl BrowserPool {
             return crate::tools::ToolOutcome::error(error);
         }
         // Chromium download behavior is browser-wide for persistent-profile
-        // targets. Marble lanes are separate MCP children, so serialize the
-        // bounded capture here; one lane cannot retarget another lane's file.
-        let _download_guard = (raw_name == "browser_download").then(|| {
-            self.download_lock
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-        });
+        // targets. Serialize captures only within the browser instance that
+        // can observe that browser-wide setting; independent Marble browsers
+        // can download in parallel.
+        let download_lock = (raw_name == "browser_download")
+            .then(|| self.download_lock(workspace, allowed_hosts, options));
+        let _download_guard = download_lock
+            .as_ref()
+            .map(|lock| lock.lock().unwrap_or_else(|error| error.into_inner()));
         if crate::browser::is_act_tool(name) {
             self.mark_sensitive_snapshot_stale(workspace, allowed_hosts, options);
         }
@@ -1198,6 +1205,40 @@ impl BrowserPool {
             .unwrap_or_else(|error| error.into_inner())
             .remove(owner_key);
         drop(removed);
+    }
+
+    fn download_lock(
+        &self,
+        workspace: &Path,
+        allowed_hosts: &[String],
+        options: &BrowserSessionOptions,
+    ) -> Arc<Mutex<()>> {
+        let key = if let Some(owner_key) = self.shared_owner_key(options) {
+            BrowserDownloadLockKey::SharedOwner(owner_key)
+        } else {
+            let session_key =
+                Self::session_key(workspace, allowed_hosts, options).unwrap_or_else(|| {
+                    let mut allowed_hosts = allowed_hosts.to_vec();
+                    allowed_hosts.sort();
+                    allowed_hosts.dedup();
+                    BrowserSessionKey {
+                        workspace: workspace.to_path_buf(),
+                        allowed_hosts,
+                        profile: options.profile.clone(),
+                        headed: options.headed,
+                        display: options.display.clone(),
+                        xauthority: options.xauthority.clone(),
+                        context: options.context.clone(),
+                    }
+                });
+            BrowserDownloadLockKey::IndependentSession(session_key)
+        };
+        self.download_locks
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 
     fn control_lane_lock(&self, lane_id: &str) -> Arc<Mutex<()>> {
@@ -4303,7 +4344,7 @@ for line in sys.stdin:
             owner_locks: Mutex::new(HashMap::new()),
             shared_targets: Mutex::new(HashMap::new()),
             control_locks: Mutex::new(HashMap::new()),
-            download_lock: Mutex::new(()),
+            download_locks: Mutex::new(HashMap::new()),
             chromium_available: false,
             last_used: Mutex::new(HashMap::new()),
             snapshots: Mutex::new(HashMap::new()),
@@ -4326,6 +4367,47 @@ for line in sys.stdin:
                 .map(|risk| risk.category),
             Some("irreversible".into())
         );
+        let _ = std::fs::remove_dir_all(workspace);
+    }
+
+    #[test]
+    fn download_locks_are_shared_only_within_one_browser_owner() {
+        let workspace = std::env::temp_dir().join(format!(
+            "marble-browser-download-lock-{}",
+            crate::next_request_id()
+        ));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let pool = BrowserPool {
+            binary: PathBuf::new(),
+            tools: Vec::new(),
+            clients: Mutex::new(HashMap::new()),
+            client_locks: Mutex::new(HashMap::new()),
+            shared_owners: Mutex::new(HashMap::new()),
+            owner_locks: Mutex::new(HashMap::new()),
+            shared_targets: Mutex::new(HashMap::new()),
+            control_locks: Mutex::new(HashMap::new()),
+            download_locks: Mutex::new(HashMap::new()),
+            chromium_available: true,
+            last_used: Mutex::new(HashMap::new()),
+            snapshots: Mutex::new(HashMap::new()),
+            sensitive_snapshots: Mutex::new(HashSet::new()),
+            origins: Mutex::new(HashMap::new()),
+            page_urls: Mutex::new(HashMap::new()),
+        };
+        let options = |profile: Option<&str>, context: &str| BrowserSessionOptions {
+            profile: profile.map(str::to_owned),
+            context: Some(context.to_owned()),
+            ..BrowserSessionOptions::default()
+        };
+        let first_profile_lane = pool.download_lock(&workspace, &[], &options(Some("main"), "one"));
+        let second_profile_lane =
+            pool.download_lock(&workspace, &[], &options(Some("main"), "two"));
+        assert!(Arc::ptr_eq(&first_profile_lane, &second_profile_lane));
+        let other_profile = pool.download_lock(&workspace, &[], &options(Some("other"), "one"));
+        assert!(!Arc::ptr_eq(&first_profile_lane, &other_profile));
+        let first_incognito = pool.download_lock(&workspace, &[], &options(None, "one"));
+        let second_incognito = pool.download_lock(&workspace, &[], &options(None, "two"));
+        assert!(!Arc::ptr_eq(&first_incognito, &second_incognito));
         let _ = std::fs::remove_dir_all(workspace);
     }
 

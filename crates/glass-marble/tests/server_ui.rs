@@ -174,6 +174,23 @@ fn control_of(server: &MarbleServer) -> serde_json::Value {
 }
 
 #[test]
+fn task_list_filters_contract_succeeded_rows() {
+    let server = server_with(
+        test_state(),
+        ApprovalInbox::default(),
+        EventBus::default(),
+        AccessPolicy::new(None),
+    );
+    let (status, body) = server.handle("GET", "/api/tasks?status=succeeded", "");
+    assert_eq!(status, 200, "{body}");
+    let body: Value = serde_json::from_str(&body).unwrap();
+    let tasks = body["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 1, "{body}");
+    assert_eq!(tasks[0]["id"], "generation-fixture-1");
+    assert_eq!(tasks[0]["status"], "succeeded");
+}
+
+#[test]
 fn cancelling_a_paused_message_withdraws_it_before_resume() {
     let (turn_tx, inbox) = TurnInbox::channel();
     let server = server_with_turn_channel(ProductState::default(), turn_tx);

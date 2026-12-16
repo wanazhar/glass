@@ -2721,7 +2721,7 @@ for line in sys.stdin:
             json!({"target":"name=Password","text":"not-a-real-secret"}),
         );
         assert!(typed.is_error);
-        assert!(typed.text.contains("Sign-in must be completed"));
+        assert!(typed.text.contains("model-authored passwords"));
         let calls = std::fs::read_to_string(&calls).unwrap();
         assert_eq!(calls.matches("browser_snapshot").count(), 1);
         assert!(!calls.contains("browser_type"));

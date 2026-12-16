@@ -2513,6 +2513,14 @@ async fn handle_request_with_viewport_unredacted(
     } else {
         None
     };
+    // Capture the settled pre-batch interactive elements; the post-batch
+    // observation is diffed against exactly this state, independent of any
+    // observation-cache writes the batch's own steps perform.
+    let batch_before = if agent_tool == "browser_batch" {
+        inner_text!("observe", json!({}))
+    } else {
+        None
+    };
     let network_tracker = if before.is_some() && !native_runtime {
         if let Some(session) = session.as_ref() {
             tokio::time::timeout(
@@ -2648,6 +2656,15 @@ async fn handle_request_with_viewport_unredacted(
             if let (Some(before), Some(after)) = (before.as_ref(), after.as_ref())
                 && let Some(content) = result["content"].as_array_mut()
             {
+                if let Some(batch_before) = batch_before.as_deref()
+                    && let Some(batch_after) = inner_text!("observe", json!({}))
+                    && let Some(diff) = agent_tools::batch_diff_report(batch_before, &batch_after)
+                {
+                    content.push(json!({
+                        "type": "text",
+                        "text": diff
+                    }));
+                }
                 content.push(json!({
                     "type": "text",
                     "text": agent_tools::change_summary(&agent_tool, before, after)

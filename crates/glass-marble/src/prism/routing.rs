@@ -11,11 +11,12 @@ use crate::attachments::{AttachmentRecord, AttachmentStore};
 use crate::state::{HandoffEntry, TranscriptEntry};
 use crate::toolbook;
 use crate::tools::{
-    BROWSER_SIGN_IN_HANDOFF, CHART_CREATE, CONNECTOR_CALL, CONNECTOR_LIST, CONNECTOR_OAUTH_START,
-    MARBLE_ASK, MARBLE_DELEGATE, MARBLE_HANDOFF, MARBLE_LIST, MEMORY_RECALL, MEMORY_REMEMBER,
-    REPLY_ATTACH, ROUTINE_CREATE, ROUTINE_DELETE, ROUTINE_LIST, ROUTINE_UPDATE, SCREEN_CAPTURE,
-    SKILL_RUN, SKILL_SAVE, TASK_CREATE, TASK_LIST, TASK_UPDATE, TOOLS_DESCRIBE, TOOLS_LIST,
-    TOOLS_TIP, TRANSCRIPT_SEARCH, ToolOutcome, ToolScope, WORKER_LIST, WORKER_STEER, WORKER_STOP,
+    BROWSER_SIGN_IN_HANDOFF, CHANNEL_DRAFT, CHANNEL_LIST, CHANNEL_SEND, CHART_CREATE,
+    CONNECTOR_CALL, CONNECTOR_LIST, CONNECTOR_OAUTH_START, MARBLE_ASK, MARBLE_DELEGATE,
+    MARBLE_HANDOFF, MARBLE_LIST, MEMORY_RECALL, MEMORY_REMEMBER, REPLY_ATTACH, ROUTINE_CREATE,
+    ROUTINE_DELETE, ROUTINE_LIST, ROUTINE_UPDATE, SCREEN_CAPTURE, SKILL_RUN, SKILL_SAVE,
+    TASK_CREATE, TASK_LIST, TASK_UPDATE, TOOLS_DESCRIBE, TOOLS_LIST, TOOLS_TIP, TRANSCRIPT_SEARCH,
+    ToolOutcome, ToolScope, WORKER_LIST, WORKER_STEER, WORKER_STOP,
 };
 use crate::worker::now_millis;
 use serde_json::{Value, json};
@@ -500,6 +501,9 @@ impl PrismPool {
             SKILL_RUN => self.skill_run(&marble, root, arguments),
             CONNECTOR_LIST => self.connector_list(&marble),
             CONNECTOR_CALL => self.connector_call(&marble, arguments),
+            CHANNEL_LIST => self.channel_list(&marble),
+            CHANNEL_DRAFT => self.channel_draft(&marble, arguments),
+            CHANNEL_SEND => self.channel_send(&marble, scope, arguments),
             CONNECTOR_OAUTH_START => self.connector_oauth_start(&marble, scope, arguments),
             BROWSER_SIGN_IN_HANDOFF => {
                 self.browser_sign_in_handoff(&marble, root, scope, arguments)
@@ -2165,6 +2169,209 @@ Task:
                 _ => {}
             }
         }
+    }
+
+    fn channel_list(&self, marble: &PrismMarble) -> ToolOutcome {
+        let state = self.lock_state();
+        let channels: Vec<Value> = state
+            .channels
+            .iter()
+            .filter(|channel| channel.marble_id == marble.id)
+            .map(crate::channels::Channel::document)
+            .collect();
+        if channels.is_empty() {
+            return ToolOutcome::ok(
+                "No channels are configured for you yet. The person can add one from Marble's channel settings.",
+            );
+        }
+        ToolOutcome::ok(json!({"channels":channels}).to_string())
+    }
+
+    /// Create one agent-owned exact draft. The network send is deliberately
+    /// impossible here: only the owner approval route can move the draft into
+    /// the connector send path.
+    fn create_agent_channel_draft(
+        &self,
+        marble: &PrismMarble,
+        arguments: &Value,
+    ) -> Result<(crate::channels::ChannelDraft, crate::state::ProductState), String> {
+        let reference = arguments["channel"].as_str().unwrap_or_default().trim();
+        if reference.is_empty() {
+            return Err("channel is required".into());
+        }
+        let body = arguments["body"]
+            .as_str()
+            .ok_or_else(|| "body is required".to_string())?;
+        let mut state = self.lock_state();
+        let Some(channel) = crate::channels::channel_by_ref(&state, &marble.id, reference) else {
+            return Err("unknown channel for this Marble".into());
+        };
+        if !channel.enabled {
+            return Err("this channel is disabled".into());
+        }
+        let draft = crate::channels::build_draft(
+            &state,
+            &channel,
+            "agent",
+            arguments["target"].as_str(),
+            arguments["subject"].as_str(),
+            body,
+        )?;
+        state.channel_drafts.push(draft.clone());
+        crate::channels::prune_channel_drafts(&mut state);
+        state.bump();
+        Ok((draft, state.clone()))
+    }
+
+    fn channel_draft(&self, marble: &PrismMarble, arguments: &Value) -> ToolOutcome {
+        match self.create_agent_channel_draft(marble, arguments) {
+            Ok((draft, snapshot)) => {
+                self.persist(&snapshot);
+                self.events.publish(
+                    "",
+                    "",
+                    "channel.draft.created",
+                    json!({"draft":crate::channels::draft_document(&draft)}),
+                );
+                ToolOutcome::ok(
+                    json!({"ok":true,"sent":false,"draft":crate::channels::draft_document(&draft)})
+                        .to_string(),
+                )
+            }
+            Err(error) => ToolOutcome::error(error),
+        }
+    }
+
+    /// Surface the exact durable draft as an inline owner decision. This
+    /// function returns before the decision; approval is a host route, not a
+    /// tool approval unattended mode can answer.
+    fn channel_send(
+        &self,
+        marble: &PrismMarble,
+        scope: &ToolScope,
+        arguments: &Value,
+    ) -> ToolOutcome {
+        let mut created_draft = None;
+        let draft = if let Some(draft_id) = arguments["draftId"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            let state = self.lock_state();
+            let Some(draft) = state
+                .channel_drafts
+                .iter()
+                .find(|draft| draft.id == draft_id)
+                .cloned()
+            else {
+                return ToolOutcome::error("unknown channel draft");
+            };
+            if draft.marble_id != marble.id {
+                return ToolOutcome::error("this draft belongs to another Marble");
+            }
+            draft
+        } else {
+            match self.create_agent_channel_draft(marble, arguments) {
+                Ok((draft, snapshot)) => {
+                    self.persist(&snapshot);
+                    self.events.publish(
+                        "",
+                        "",
+                        "channel.draft.created",
+                        json!({"draft":crate::channels::draft_document(&draft)}),
+                    );
+                    created_draft = Some(draft.clone());
+                    draft
+                }
+                Err(error) => return ToolOutcome::error(error),
+            }
+        };
+        if !draft.approvable() {
+            return ToolOutcome::error(format!(
+                "draft `{}` is {}; edit it back to draft before asking for approval again",
+                draft.id, draft.status
+            ));
+        }
+        let (action, snapshot, channel, already_pending, draft) = {
+            let mut state = self.lock_state();
+            let Some(current) = state
+                .channel_drafts
+                .iter()
+                .find(|current| current.id == draft.id)
+                .cloned()
+            else {
+                return ToolOutcome::error("unknown channel draft");
+            };
+            if current != draft {
+                return ToolOutcome::error(
+                    "the draft changed before confirmation; ask for approval again",
+                );
+            }
+            let draft = current;
+            if !draft.approvable() {
+                return ToolOutcome::error(format!(
+                    "draft `{}` is {}; edit it back to draft before asking for approval again",
+                    draft.id, draft.status
+                ));
+            }
+            let Some(channel) = state
+                .channels
+                .iter()
+                .find(|channel| channel.id == draft.channel_id)
+                .cloned()
+            else {
+                return ToolOutcome::error("the draft's channel no longer exists");
+            };
+            if !channel.enabled {
+                return ToolOutcome::error("this channel is disabled");
+            }
+            if crate::channels::has_pending_confirmation(&state, &draft.id) {
+                (None, state.clone(), channel, true, draft)
+            } else {
+                let (title, body) = crate::channels::confirmation_copy(&draft, &channel);
+                let action_conversation = if scope.conversation_id.is_empty() {
+                    scope_conversation_fallback(&state, &marble.id)
+                } else {
+                    scope.conversation_id.clone()
+                };
+                let action = state.push_human_action(
+                    "sendConfirmation",
+                    &title,
+                    &body,
+                    &action_conversation,
+                    &scope.task_id,
+                    crate::channels::confirmation_payload(&draft),
+                );
+                state.bump();
+                (Some(action), state.clone(), channel, false, draft)
+            }
+        };
+        if created_draft.is_none() || !already_pending {
+            self.persist(&snapshot);
+        }
+        if let Some(action) = action {
+            self.events.publish(
+                &action.conversation_id,
+                &scope.task_id,
+                "channel.sendConfirmation.created",
+                json!({
+                    "draftId":draft.id,
+                    "channelId":channel.id,
+                    "action":action,
+                }),
+            );
+        }
+        ToolOutcome::ok(
+            json!({
+                "ok":true,
+                "sent":false,
+                "status":"pendingConfirmation",
+                "alreadyPending":already_pending,
+                "draftId":draft.id,
+                "message":"Nothing has been sent. The owner must approve this exact draft inline first."
+            })
+            .to_string(),
+        )
     }
 
     fn connector_list(&self, marble: &PrismMarble) -> ToolOutcome {
@@ -3922,6 +4129,129 @@ mod tests {
             "steps": ["run it"],
             "files": files,
         })
+    }
+
+    fn email_channel(id: &str) -> crate::channels::Channel {
+        crate::channels::Channel {
+            id: id.into(),
+            marble_id: "marble".into(),
+            kind: crate::channels::CHANNEL_KIND_EMAIL.into(),
+            name: "Owner mail".into(),
+            enabled: true,
+            connector_id: None,
+            inbound: crate::channels::ChannelInbound {
+                enabled: false,
+                address_or_channel: String::new(),
+                webhook_path: None,
+            },
+            outbound: crate::channels::ChannelOutbound {
+                default_target: "owner@example.com".into(),
+                send_as_user: true,
+            },
+            created_at: 1,
+            updated_at: 1,
+            last_error: String::new(),
+        }
+    }
+
+    #[test]
+    fn channel_send_only_creates_an_exact_pending_confirmation() {
+        let root =
+            std::env::temp_dir().join(format!("marble-channel-send-{}", crate::next_request_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let pool = test_pool(&root);
+        pool.lock_state().channels.push(email_channel("channel-1"));
+        let scope = ToolScope::new("chat", "task-channel");
+
+        let outcome = pool.marble_tool(
+            "marble",
+            &root,
+            &scope,
+            CHANNEL_SEND,
+            &json!({
+                "channel":"Owner mail",
+                "subject":"Exact subject",
+                "body":"Exact body with owner@example.com"
+            }),
+        );
+        assert!(!outcome.is_error, "channel.send failed: {outcome:?}");
+        let body: Value = serde_json::from_str(&outcome.text).unwrap();
+        assert_eq!(body["sent"], false);
+        assert_eq!(body["status"], "pendingConfirmation");
+        let draft_id = body["draftId"].as_str().unwrap().to_string();
+
+        let state = pool.lock_state();
+        assert_eq!(state.channel_drafts.len(), 1);
+        let draft = &state.channel_drafts[0];
+        assert_eq!(draft.id, draft_id);
+        assert_eq!(draft.status, "draft");
+        assert_eq!(draft.created_by, "agent");
+        assert_eq!(draft.target, "owner@example.com");
+        assert_eq!(draft.subject.as_deref(), Some("Exact subject"));
+        assert_eq!(draft.body, "Exact body with owner@example.com");
+        let rows: Vec<_> = state
+            .transcript
+            .iter()
+            .filter(|entry| entry.kind == "sendConfirmation")
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status.as_deref(), Some("pending"));
+        assert_eq!(rows[0].payload["draftId"].as_str(), Some(draft_id.as_str()));
+        assert_eq!(rows[0].payload["channelId"].as_str(), Some("channel-1"));
+        assert_eq!(
+            rows[0].payload["target"].as_str(),
+            Some("owner@example.com")
+        );
+        drop(state);
+
+        let again = pool.marble_tool(
+            "marble",
+            &root,
+            &scope,
+            CHANNEL_SEND,
+            &json!({"draftId":draft_id}),
+        );
+        assert!(!again.is_error, "channel.send draftId failed: {again:?}");
+        let again: Value = serde_json::from_str(&again.text).unwrap();
+        assert_eq!(again["sent"], false);
+        assert_eq!(again["alreadyPending"], true);
+        assert_eq!(
+            pool.lock_state()
+                .transcript
+                .iter()
+                .filter(|entry| entry.kind == "sendConfirmation")
+                .count(),
+            1
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn channel_draft_never_creates_a_send_confirmation() {
+        let root =
+            std::env::temp_dir().join(format!("marble-channel-draft-{}", crate::next_request_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let pool = test_pool(&root);
+        pool.lock_state().channels.push(email_channel("channel-1"));
+        let scope = ToolScope::new("chat", "task-channel-draft");
+        let outcome = pool.marble_tool(
+            "marble",
+            &root,
+            &scope,
+            CHANNEL_DRAFT,
+            &json!({"channel":"channel-1","body":"Draft only"}),
+        );
+        assert!(!outcome.is_error, "channel.draft failed: {outcome:?}");
+        let body: Value = serde_json::from_str(&outcome.text).unwrap();
+        assert_eq!(body["sent"], false);
+        assert_eq!(body["draft"]["status"], "draft");
+        assert!(
+            pool.lock_state()
+                .transcript
+                .iter()
+                .all(|entry| entry.kind != "sendConfirmation")
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -17,6 +17,7 @@ pub(crate) mod browser_handoff;
 pub mod browser_secrets;
 pub mod build_info;
 pub mod capture;
+pub mod channels;
 pub mod chart;
 pub mod connectors;
 pub mod control;

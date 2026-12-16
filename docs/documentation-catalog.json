@@ -5309,6 +5309,11 @@
         },
         {
           "level": "2",
+          "title": "Channels",
+          "anchor": "channels"
+        },
+        {
+          "level": "2",
           "title": "Reaching you",
           "anchor": "reaching-you"
         },

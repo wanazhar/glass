@@ -4406,7 +4406,7 @@ fn the_tool_inventory_reports_both_owners() {
     let governed = tools["governed"].as_array().unwrap();
     assert_eq!(
         governed.len(),
-        if cfg!(target_os = "linux") { 31 } else { 23 }
+        if cfg!(target_os = "linux") { 42 } else { 34 }
     );
     for owned in [
         "glass.routine.create",
@@ -10992,6 +10992,8 @@ fn attachments_upload_fetch_turn_and_full_deletion_cleanup() {
             id: "mem-1".into(),
             text: "secret thread fact".into(),
             kind: "fact".into(),
+            confidence: "medium".into(),
+            metadata: serde_json::Value::Null,
             owner: "marble".into(),
             conversation_id: conv_id.clone(),
             created_at: 100,
@@ -11497,6 +11499,8 @@ fn rewind_forgets_facts_learned_after_the_kept_task_only_in_that_chat() {
         id: id.into(),
         text: id.into(),
         kind: "fact".into(),
+        confidence: "medium".into(),
+        metadata: serde_json::Value::Null,
         created_at,
         updated_at: created_at,
         uses: 0,

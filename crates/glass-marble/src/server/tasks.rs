@@ -5,8 +5,8 @@
 //! exposing engine-private session ids.
 
 use super::{MarbleServer, decode_path_segment};
-use crate::state::{ProductState, TaskRecord, WorkerRecord};
-use crate::worker::now_millis;
+use crate::conversation::{PebbleControlRequest, SteerRequest};
+use crate::state::ProductState;
 use crate::{RequestHead, Response};
 use serde_json::{Value, json};
 
@@ -14,187 +14,9 @@ fn task_title(prompt: &str) -> String {
     prompt.chars().take(80).collect()
 }
 
-pub(crate) fn task_document(state: &ProductState, task: &TaskRecord) -> Value {
-    let mut document = serde_json::to_value(task).unwrap_or_else(|_| json!({}));
-    let Some(object) = document.as_object_mut() else {
-        return document;
-    };
-    let details = state
-        .task_details
-        .iter()
-        .find(|details| details.task_id == task.id);
-    object.insert(
-        "kind".into(),
-        json!(
-            details
-                .map(|d| d.kind.as_str())
-                .filter(|kind| !kind.is_empty())
-                .unwrap_or(if task.routine_id.is_empty() {
-                    if task.marble_id.is_empty() {
-                        "turn"
-                    } else {
-                        "marble"
-                    }
-                } else {
-                    "routine"
-                })
-        ),
-    );
-    object.insert(
-        "title".into(),
-        json!(
-            details
-                .map(|d| d.title.as_str())
-                .filter(|title| !title.is_empty())
-                .unwrap_or(task.prompt.as_str())
-                .chars()
-                .take(80)
-                .collect::<String>()
-        ),
-    );
-    object.insert(
-        "createdAt".into(),
-        json!(details.map_or(task.at, |d| d.created_at)),
-    );
-    object.insert(
-        "updatedAt".into(),
-        json!(details.map_or(task.at, |d| if d.updated_at == 0 {
-            task.at
-        } else {
-            d.updated_at
-        })),
-    );
-    object.insert(
-        "startedAt".into(),
-        json!(details.map_or(0, |d| d.started_at)),
-    );
-    object.insert(
-        "finishedAt".into(),
-        json!(details.map_or(0, |d| d.finished_at)),
-    );
-    if let Some(details) = details {
-        if !details.parent_id.is_empty() {
-            object.insert("parentId".into(), json!(details.parent_id));
-        }
-        if !details.owner_marble_id.is_empty() {
-            object.insert("ownerMarbleId".into(), json!(details.owner_marble_id));
-        }
-        if !details.worker_id.is_empty() {
-            object.insert("workerId".into(), json!(details.worker_id));
-        }
-        if !details.progress.is_null() {
-            object.insert("progress".into(), details.progress.clone());
-        }
-        if !details.items.is_empty() {
-            object.insert("items".into(), json!(details.items));
-        }
-        object.insert("error".into(), json!(details.error));
-    } else {
-        object.insert("error".into(), json!(""));
-    }
-    if let Some(usage) = state.task_usage.get(&task.id) {
-        object.insert(
-            "usage".into(),
-            json!({
-                "inputTokens": usage.input_tokens,
-                "outputTokens": usage.output_tokens,
-                "cachedInputTokens": usage.cache_read_tokens,
-                "reasoningTokens": 0,
-                "totalTokens": usage.input_tokens + usage.output_tokens,
-                "costMicros": 0,
-            }),
-        );
-    }
-    document
-}
-
-fn worker_document(
-    state: &ProductState,
-    marble_id: &str,
-    kind: &str,
-    created_at: u64,
-    external: Option<&WorkerRecord>,
-) -> Value {
-    let tasks = state
-        .tasks
-        .iter()
-        .filter(|task| {
-            (if marble_id == "marble" {
-                task.marble_id.is_empty() && task.owner == "agent"
-            } else {
-                task.marble_id == marble_id
-            }) && matches!(task.status.as_str(), "queued" | "running")
-        })
-        .map(|task| (task.id.clone(), task.status.clone(), task.at))
-        .collect::<Vec<_>>();
-    let running = tasks.iter().any(|(_, status, _)| status == "running");
-    let queued = tasks.iter().any(|(_, status, _)| status == "queued");
-    let marble_state = if marble_id == "marble" {
-        ""
-    } else {
-        state
-            .prism
-            .get(marble_id)
-            .map(|marble| marble.state.as_str())
-            .unwrap_or("")
-    };
-    let derived_status = if running {
-        "running"
-    } else if queued {
-        "waiting"
-    } else if marble_state == "blocked" {
-        "blocked"
-    } else {
-        external.map_or("idle", |worker| worker.status.as_str())
-    };
-    let updated = tasks
-        .iter()
-        .map(|(_, _, at)| *at)
-        .max()
-        .unwrap_or(created_at);
-    json!({
-        "id": external.map_or_else(|| format!("worker-{marble_id}"), |worker| worker.id.clone()),
-        "marbleId": marble_id,
-        "kind": external.map_or(kind, |worker| worker.kind.as_str()),
-        "status": external.map_or(derived_status, |worker| {
-            if running || queued { derived_status } else { worker.status.as_str() }
-        }),
-        "taskIds": tasks.iter().map(|(id, _, _)| id).collect::<Vec<_>>(),
-        "createdAt": external.map_or(created_at, |worker| worker.created_at),
-        "updatedAt": if updated == 0 { now_millis() } else { updated },
-        "lastError": external.map_or("", |worker| worker.last_error.as_str()),
-    })
-}
-
-fn worker_documents(state: &ProductState) -> Vec<Value> {
-    let mut workers = vec![worker_document(state, "marble", "marble", 0, None)];
-    for marble in &state.prism.marbles {
-        workers.push(worker_document(
-            state,
-            &marble.id,
-            "marble",
-            marble.last_at,
-            state
-                .workers
-                .iter()
-                .find(|worker| worker.marble_id == marble.id),
-        ));
-    }
-    for worker in &state.workers {
-        if worker.marble_id != "marble"
-            && state.prism.get(&worker.marble_id).is_none()
-            && workers
-                .iter()
-                .all(|existing| existing["id"].as_str() != Some(worker.id.as_str()))
-        {
-            workers.push(serde_json::to_value(worker).unwrap_or_else(|_| json!({})));
-        }
-    }
-    workers
-}
-
 fn find_worker_target(state: &ProductState, worker_id: &str) -> Option<(String, Vec<String>)> {
-    let worker = worker_documents(state)
+    let worker = state
+        .worker_documents()
         .into_iter()
         .find(|worker| worker["id"].as_str() == Some(worker_id))?;
     Some((
@@ -212,13 +34,19 @@ fn find_worker_target(state: &ProductState, worker_id: &str) -> Option<(String, 
     ))
 }
 
-fn latest_active_task(state: &ProductState, task_ids: &[String]) -> Option<String> {
+fn latest_active_task(
+    state: &ProductState,
+    task_ids: &[String],
+    include_waiting: bool,
+) -> Option<String> {
     state
         .tasks
         .iter()
         .rev()
         .find(|task| {
-            task_ids.contains(&task.id) && matches!(task.status.as_str(), "queued" | "running")
+            task_ids.contains(&task.id)
+                && (matches!(task.status.as_str(), "queued" | "running")
+                    || (include_waiting && matches!(task.status.as_str(), "waiting" | "blocked")))
         })
         .map(|task| task.id.clone())
 }
@@ -230,7 +58,7 @@ impl MarbleServer {
             ("POST", "/api/tasks") => self.create_board_task(body),
             ("GET", "/api/workers") => {
                 let state = self.lock_state();
-                Response::json(200, json!({"workers": worker_documents(&state)}))
+                Response::json(200, json!({"workers": state.worker_documents()}))
             }
             _ => {
                 let segments = path
@@ -296,7 +124,7 @@ impl MarbleServer {
                     })
             })
             .take(limit)
-            .map(|task| task_document(&state, task))
+            .map(|task| state.task_document(task))
             .collect::<Vec<_>>();
         Response::json(200, json!({"tasks": tasks}))
     }
@@ -306,7 +134,7 @@ impl MarbleServer {
         let Some(task) = state.tasks.iter().find(|task| task.id == task_id) else {
             return Response::error(404, "unknown_task");
         };
-        Response::json(200, json!({"task": task_document(&state, task)}))
+        Response::json(200, json!({"task": state.task_document(task)}))
     }
 
     fn create_board_task(&self, body: &str) -> Response {
@@ -347,10 +175,16 @@ impl MarbleServer {
         let kind = parsed
             .get("kind")
             .and_then(Value::as_str)
-            .unwrap_or("task")
+            .unwrap_or("turn")
             .chars()
             .take(40)
             .collect::<String>();
+        if !matches!(
+            kind.as_str(),
+            "turn" | "routine" | "job" | "subagent" | "delegation" | "trigger"
+        ) {
+            return Response::json(400, json!({"error":"invalid_task_kind","kind":kind}));
+        }
         let conversation_id = parsed
             .get("conversationId")
             .and_then(Value::as_str)
@@ -395,8 +229,8 @@ impl MarbleServer {
         }
         if task_id.is_empty() {
             return Response::json(
-                202,
-                json!({"ok":true,"accepted":true,"message":"task admitted; poll /api/tasks for its durable row"}),
+                502,
+                json!({"error":"task_admission_incomplete","message":"the turn was accepted but its durable task row did not appear"}),
             );
         }
         {
@@ -419,15 +253,143 @@ impl MarbleServer {
             state.bump();
         }
         self.save_state();
-        self.get_board_task(&task_id)
+        self.publish_task_event(&task_id, "task.updated");
+        self.publish_worker_event(&format!("worker-{marble_id}"));
+        let state = self.lock_state();
+        let Some(task) = state.tasks.iter().find(|task| task.id == task_id) else {
+            return Response::error(502, "task_admission_incomplete");
+        };
+        Response::json(202, json!({"ok":true,"task":state.task_document(task)}))
+    }
+
+    /// Queue cooperative control for one running pebble. `task_id` is the
+    /// product row (`pebble-{core task}`); the control itself targets the Core
+    /// child task inside its still-running parent lane.
+    fn control_pebble(&self, task_id: &str, action: &str, text: &str) -> Option<Response> {
+        let target = {
+            let state = self.lock_state();
+            let details = state
+                .task_details
+                .iter()
+                .find(|details| details.task_id == task_id)?;
+            let parent_id = details.parent_id.clone();
+            let child_id = details
+                .progress
+                .get("childTaskId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| task_id.strip_prefix("pebble-").map(str::to_owned))?;
+            let parent = state
+                .tasks
+                .iter()
+                .find(|task| task.id == parent_id && task.status == "running")?;
+            let lane = state
+                .conversations
+                .iter()
+                .find(|record| record.id == parent.conversation_id)
+                .map_or(0, |record| record.lane);
+            (
+                parent.conversation_id.clone(),
+                parent.id.clone(),
+                (parent.owner == "prism").then(|| parent.marble_id.clone()),
+                lane,
+                child_id,
+            )
+        };
+        let (conversation_id, parent_id, marble_id, lane, child_id) = target;
+        let request = SteerRequest {
+            conversation_id,
+            task_id: parent_id.clone(),
+            text: text.to_string(),
+            pebble: Some(PebbleControlRequest {
+                task_id: child_id,
+                action: action.into(),
+                text: text.into(),
+            }),
+        };
+        let queued = if let Some(marble_id) = marble_id {
+            self.prism
+                .as_ref()
+                .is_some_and(|pool| pool.steer(&marble_id, request))
+        } else {
+            self.steer.send(lane, request)
+        };
+        if !queued {
+            return Some(Response::error(503, "turn_worker_unavailable"));
+        }
+        {
+            let mut state = self.lock_state();
+            state.record_task_control(task_id, action, text);
+            state.bump();
+        }
+        self.save_state();
+        self.publish_task_event(task_id, "task.updated");
+        self.events.publish(
+            "",
+            &parent_id,
+            "pebble_control_queued",
+            json!({"taskId":task_id,"parentTaskId":parent_id,"action":action}),
+        );
+        self.task_after_control(task_id, 202).or_else(|| {
+            Some(Response::json(
+                202,
+                json!({"accepted":true,"taskId":task_id}),
+            ))
+        })
     }
 
     fn cancel_board_task(&self, task_id: &str) -> Response {
+        if task_id.starts_with("pebble-")
+            && let Some(response) = self.control_pebble(task_id, "stop", "")
+        {
+            return response;
+        }
+        let waiting_cancel = {
+            let mut state = self.lock_state();
+            let cancellable = state
+                .tasks
+                .iter()
+                .find(|task| task.id == task_id)
+                .is_some_and(|task| matches!(task.status.as_str(), "waiting" | "blocked"));
+            if !cancellable {
+                None
+            } else {
+                state.set_task_status(task_id, "cancelled");
+                state.record_task_control(task_id, "stop", "");
+                let worker_id = state
+                    .task_details
+                    .iter()
+                    .find(|details| details.task_id == task_id)
+                    .map(|details| details.worker_id.clone())
+                    .unwrap_or_default();
+                if let Some(worker) = state
+                    .workers
+                    .iter_mut()
+                    .find(|worker| worker.id == worker_id)
+                {
+                    worker.status = "stopped".into();
+                    worker.updated_at = crate::worker::now_millis();
+                }
+                state.bump();
+                drop(state);
+                self.save_state();
+                Some(worker_id)
+            }
+        };
+        if let Some(worker_id) = waiting_cancel {
+            self.publish_task_event(task_id, "task.settled");
+            if !worker_id.is_empty() {
+                self.publish_worker_event(&worker_id);
+            }
+            return self.task_after_control(task_id, 200).unwrap_or_else(|| {
+                Response::json(200, json!({"cancelled":true,"taskId":task_id}))
+            });
+        }
         let response = self.cancel_task(task_id);
         if !(200..300).contains(&response.status) {
             return response;
         }
-        match self.task_after_control(task_id) {
+        match self.task_after_control(task_id, response.status) {
             Some(task) => task,
             None => response,
         }
@@ -442,7 +404,8 @@ impl MarbleServer {
             .ok()
             .and_then(|value| value["taskId"].as_str().map(str::to_owned))
             .unwrap_or_else(|| task_id.to_string());
-        self.task_after_control(&new_id).unwrap_or(response)
+        self.task_after_control(&new_id, response.status)
+            .unwrap_or(response)
     }
 
     fn steer_board_task(&self, task_id: &str, body: &str) -> Response {
@@ -456,11 +419,17 @@ impl MarbleServer {
         if text.is_empty() {
             return Response::error(400, "empty_message");
         }
+        if task_id.starts_with("pebble-")
+            && let Some(response) = self.control_pebble(task_id, "steer", text)
+        {
+            return response;
+        }
         let response = self.steer_turn(&json!({"taskId":task_id,"text":text}).to_string());
         if !(200..300).contains(&response.status) {
             return response;
         }
-        self.task_after_control(task_id).unwrap_or(response)
+        self.task_after_control(task_id, response.status)
+            .unwrap_or(response)
     }
 
     fn steer_board_worker(&self, worker_id: &str, body: &str) -> Response {
@@ -477,7 +446,7 @@ impl MarbleServer {
         let target = {
             let state = self.lock_state();
             find_worker_target(&state, worker_id)
-                .and_then(|(_, tasks)| latest_active_task(&state, &tasks))
+                .and_then(|(_, tasks)| latest_active_task(&state, &tasks, false))
         };
         let Some(task_id) = target else {
             return Response::json(
@@ -485,18 +454,24 @@ impl MarbleServer {
                 json!({"error":"no_running_turn","message":"this worker has no active task to correct"}),
             );
         };
-        let response = self.steer_turn(&json!({"taskId":task_id,"text":text}).to_string());
+        let response = if task_id.starts_with("pebble-") {
+            self.control_pebble(&task_id, "steer", text)
+                .unwrap_or_else(|| Response::error(503, "turn_worker_unavailable"))
+        } else {
+            self.steer_turn(&json!({"taskId":task_id,"text":text}).to_string())
+        };
         if !(200..300).contains(&response.status) {
             return response;
         }
-        self.worker_after_control(worker_id).unwrap_or(response)
+        self.worker_after_control(worker_id, response.status)
+            .unwrap_or(response)
     }
 
     fn stop_board_worker(&self, worker_id: &str) -> Response {
         let target = {
             let state = self.lock_state();
             find_worker_target(&state, worker_id)
-                .and_then(|(_, tasks)| latest_active_task(&state, &tasks))
+                .and_then(|(_, tasks)| latest_active_task(&state, &tasks, true))
         };
         let Some(task_id) = target else {
             return Response::json(
@@ -504,27 +479,34 @@ impl MarbleServer {
                 json!({"error":"no_running_turn","message":"this worker has no active task to stop"}),
             );
         };
-        let response = self.cancel_task(&task_id);
+        let response = if task_id.starts_with("pebble-") {
+            self.control_pebble(&task_id, "stop", "")
+                .unwrap_or_else(|| Response::error(503, "turn_worker_unavailable"))
+        } else {
+            self.cancel_task(&task_id)
+        };
         if !(200..300).contains(&response.status) {
             return response;
         }
-        self.worker_after_control(worker_id).unwrap_or(response)
+        self.worker_after_control(worker_id, response.status)
+            .unwrap_or(response)
     }
 
-    fn task_after_control(&self, task_id: &str) -> Option<Response> {
+    fn task_after_control(&self, task_id: &str, status: u16) -> Option<Response> {
         let state = self.lock_state();
         state
             .tasks
             .iter()
             .find(|task| task.id == task_id)
-            .map(|task| Response::json(200, json!({"task": task_document(&state, task)})))
+            .map(|task| Response::json(status, json!({"task": state.task_document(task)})))
     }
 
-    fn worker_after_control(&self, worker_id: &str) -> Option<Response> {
+    fn worker_after_control(&self, worker_id: &str, status: u16) -> Option<Response> {
         let state = self.lock_state();
-        worker_documents(&state)
+        state
+            .worker_documents()
             .into_iter()
             .find(|worker| worker["id"].as_str() == Some(worker_id))
-            .map(|worker| Response::json(200, json!({"worker": worker})))
+            .map(|worker| Response::json(status, json!({"ok":true,"worker": worker})))
     }
 }

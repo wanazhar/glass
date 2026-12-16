@@ -547,6 +547,20 @@ pub struct SteerRequest {
     /// Empty accepts any task in the targeted conversation.
     pub task_id: String,
     pub text: String,
+    /// Set when this lane control targets one running child rather than the
+    /// parent turn itself.
+    pub pebble: Option<PebbleControlRequest>,
+}
+
+/// Cooperative control aimed at one Core child. `stop` cancels the child;
+/// `steer` queues a correction for its next provider request or tool boundary.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PebbleControlRequest {
+    pub task_id: String,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
 }
 
 /// Awaiting tool request plus the explicit host decision channel.
@@ -3256,6 +3270,241 @@ impl Conversation {
         state.bump();
     }
 
+    /// Mirror Core's per-child subagent events into product task rows. The
+    /// tool call that launched the batch is only the parent; each task keeps
+    /// its own row, worker, status, and progress item.
+    fn observe_pebble_event(&self, event: &RuntimeEvent) {
+        if event.kind != "subagent" {
+            return;
+        }
+        let data = &event.data;
+        let event_kind = data["kind"].as_str().unwrap_or_default();
+        if !matches!(
+            event_kind,
+            "started" | "finished" | "failed" | "interrupted"
+        ) {
+            return;
+        }
+        let child_task_id = data["taskId"].as_str().unwrap_or_default();
+        if child_task_id.is_empty() || self.active_task.is_empty() {
+            return;
+        }
+        let Some(product) = &self.product else {
+            return;
+        };
+        let now = crate::worker::now_millis();
+        let host_task_id = format!("pebble-{child_task_id}");
+        let worker_id = format!("worker-pebble-{child_task_id}");
+        let raw_title = data["taskText"].as_str().unwrap_or("Pebble task");
+        let title: String = glass_redaction::redact_text(raw_title)
+            .chars()
+            .take(120)
+            .collect();
+        let core_state = if event_kind == "started" {
+            "running"
+        } else {
+            data["state"].as_str().unwrap_or("completed")
+        };
+        let task_status = match core_state {
+            "cancelled" => "cancelled",
+            "failed" | "interrupted" => "failed",
+            "running" | "pending" | "queued" => "running",
+            _ => "completed",
+        };
+        let item_status = match task_status {
+            "completed" => "succeeded",
+            other => other,
+        };
+        let task_index = data["taskIndex"].as_u64().unwrap_or(0);
+        let task_count = data["taskCount"].as_u64().unwrap_or(1).max(1);
+        let child_session_id = data["childSessionId"].as_str().unwrap_or_default();
+        let parent_call_id = data["parentCallId"].as_str().unwrap_or_default();
+        let error = if matches!(task_status, "failed" | "cancelled") {
+            glass_redaction::redact_text(
+                data["error"]
+                    .as_str()
+                    .or_else(|| data["result"].as_str())
+                    .unwrap_or_default(),
+            )
+        } else {
+            String::new()
+        };
+
+        let mut publishes = Vec::new();
+        {
+            let mut state = product.lock().unwrap_or_else(|error| error.into_inner());
+            let task_existed = state.tasks.iter().any(|task| task.id == host_task_id);
+            let marble_id = if self.knowledge_owner.is_empty() {
+                state
+                    .tasks
+                    .iter()
+                    .find(|task| task.id == self.active_task)
+                    .map(|task| task.marble_id.clone())
+                    .unwrap_or_default()
+            } else {
+                self.knowledge_owner.clone()
+            };
+            state.upsert_task(crate::state::TaskRecord {
+                id: host_task_id.clone(),
+                conversation_id: self.active_conversation.clone(),
+                marble_id: marble_id.clone(),
+                status: task_status.into(),
+                owner: "pebble".into(),
+                prompt: title.clone(),
+                at: now,
+                routine_id: String::new(),
+            });
+            if let Some(details) = state
+                .task_details
+                .iter_mut()
+                .find(|details| details.task_id == host_task_id)
+            {
+                details.parent_id = self.active_task.clone();
+                details.owner_marble_id = marble_id.clone();
+                details.worker_id = worker_id.clone();
+                details.kind = "pebble".into();
+                details.title = title.clone();
+                details.error = error.clone();
+                details.progress = json!({
+                    "childTaskId": child_task_id,
+                    "childSessionId": child_session_id,
+                    "parentCallId": parent_call_id,
+                    "taskIndex": task_index,
+                    "taskCount": task_count,
+                });
+                if task_status == "running" && details.started_at == 0 {
+                    details.started_at = now;
+                }
+                if matches!(task_status, "completed" | "failed" | "cancelled")
+                    && details.finished_at == 0
+                {
+                    details.finished_at = now;
+                }
+            }
+
+            if let Some(parent) = state
+                .task_details
+                .iter_mut()
+                .find(|details| details.task_id == self.active_task)
+            {
+                let item = json!({
+                    "id": host_task_id,
+                    "title": title,
+                    "status": item_status,
+                    "taskIndex": task_index,
+                    "updatedAt": now,
+                    "error": error,
+                });
+                if let Some(existing) = parent
+                    .items
+                    .iter_mut()
+                    .find(|existing| existing["id"].as_str() == Some(host_task_id.as_str()))
+                {
+                    *existing = item;
+                } else {
+                    parent.items.push(item);
+                }
+                parent
+                    .items
+                    .sort_by_key(|item| item["taskIndex"].as_u64().unwrap_or(u64::MAX));
+                let finished = parent
+                    .items
+                    .iter()
+                    .filter(|item| {
+                        matches!(
+                            item["status"].as_str(),
+                            Some("succeeded" | "failed" | "cancelled")
+                        )
+                    })
+                    .count() as u64;
+                let running = parent
+                    .items
+                    .iter()
+                    .filter(|item| item["status"].as_str() == Some("running"))
+                    .count() as u64;
+                parent.progress = json!({
+                    "total": task_count,
+                    "finished": finished,
+                    "running": running,
+                });
+                parent.updated_at = now;
+            }
+
+            let worker_status = if task_status == "running" {
+                "running"
+            } else {
+                "stopped"
+            };
+            let worker_error = if task_status == "failed" {
+                error.clone()
+            } else {
+                String::new()
+            };
+            match state
+                .workers
+                .iter_mut()
+                .find(|worker| worker.id == worker_id)
+            {
+                Some(worker) => {
+                    worker.status = worker_status.into();
+                    worker.updated_at = now;
+                    worker.last_error = worker_error;
+                    if !worker.task_ids.contains(&host_task_id) {
+                        worker.task_ids.push(host_task_id.clone());
+                    }
+                }
+                None => state.workers.push(crate::state::WorkerRecord {
+                    id: worker_id.clone(),
+                    marble_id,
+                    kind: "pebble".into(),
+                    status: worker_status.into(),
+                    task_ids: vec![host_task_id.clone()],
+                    created_at: now,
+                    updated_at: now,
+                    last_error: worker_error,
+                }),
+            }
+            if let Some(task) = state
+                .tasks
+                .iter()
+                .find(|task| task.id == host_task_id)
+                .cloned()
+            {
+                publishes.push((
+                    if task_existed {
+                        "task.updated"
+                    } else {
+                        "task.created"
+                    },
+                    json!({"task": state.task_document(&task)}),
+                ));
+                if matches!(task.status.as_str(), "completed" | "failed" | "cancelled") {
+                    publishes.push(("task.settled", json!({"task": state.task_document(&task)})));
+                }
+            }
+            if let Some(worker) = state
+                .workers
+                .iter()
+                .find(|worker| worker.id == worker_id)
+                .cloned()
+            {
+                publishes.push((
+                    "worker.updated",
+                    json!({"worker": state.worker_document(
+                        &worker.marble_id,
+                        &worker.kind,
+                        worker.created_at,
+                        Some(&worker),
+                    )}),
+                ));
+            }
+            state.bump();
+        }
+        for (kind, data) in publishes {
+            self.publish(kind, data);
+        }
+    }
+
     /// Publish one product event for the active conversation and task.
     pub fn publish(&self, kind: &str, mut data: Value) {
         if kind == "error" {
@@ -3567,6 +3816,7 @@ impl Conversation {
                         continue;
                     }
                     tools.normalize(&mut event);
+                    self.observe_pebble_event(&event);
                     if event.kind == "tool_end"
                         && let Some(text) = event.data["text"].as_str()
                         && text.contains("[[KNOWLEDGE ")
@@ -3802,6 +4052,160 @@ impl Conversation {
         crate::store::persist_optional(self.store.as_ref(), &snapshot);
     }
 
+    fn persist_human_action(&self, entry: &crate::state::TranscriptEntry) {
+        if let Some(product) = self.product_state() {
+            let snapshot = {
+                let state = product.lock().unwrap_or_else(|error| error.into_inner());
+                state.clone()
+            };
+            crate::store::persist_optional(self.store.as_ref(), &snapshot);
+        }
+        self.publish(
+            "human_action",
+            serde_json::to_value(entry).unwrap_or_else(|_| json!({})),
+        );
+    }
+
+    fn record_human_action_open(&self, params: &Value, prompt: &Value) {
+        let Some(product) = self.product_state() else {
+            return;
+        };
+        let ticket = prompt["ticket"].as_str().unwrap_or_default();
+        if ticket.is_empty() {
+            return;
+        }
+        let kind = params["kind"].as_str().unwrap_or("question");
+        let (title, body) = match kind {
+            "secret" => (
+                "Secret requested",
+                params["purpose"]
+                    .as_str()
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or("A secret is needed to continue."),
+            ),
+            "approval" => (
+                "Approval requested",
+                params["review"]
+                    .as_str()
+                    .or_else(|| params["reason"].as_str())
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or("Review this action before it continues."),
+            ),
+            _ => (
+                "Question",
+                params["questions"]
+                    .as_array()
+                    .and_then(|questions| questions.first())
+                    .and_then(|question| question["question"].as_str())
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or("The assistant asked a question."),
+            ),
+        };
+        let payload = json!({
+            "ticket": ticket,
+            "requestKind": kind,
+            "expiresAtMs": prompt["expiresAtMs"],
+        });
+        let entry = {
+            let mut state = product.lock().unwrap_or_else(|error| error.into_inner());
+            let entry = state.push_human_action(
+                kind,
+                title,
+                body,
+                &self.active_conversation,
+                &self.active_task,
+                payload,
+            );
+            state.bump();
+            entry
+        };
+        self.persist_human_action(&entry);
+    }
+
+    fn record_approval_action_open(
+        &self,
+        request_id: &str,
+        call: &ToolRequest,
+        scope: &ToolScope,
+        detail: &str,
+        category: Option<&str>,
+        rememberable: bool,
+    ) {
+        let Some(product) = self.product_state() else {
+            return;
+        };
+        let body = if detail.trim().is_empty() {
+            "Review this action before it continues."
+        } else {
+            detail
+        };
+        let payload = json!({
+            "requestId": request_id,
+            "callId": call.call_id,
+            "tool": call.name,
+            "category": category.unwrap_or_default(),
+            "rememberable": rememberable,
+        });
+        let entry = {
+            let mut state = product.lock().unwrap_or_else(|error| error.into_inner());
+            let entry = state.push_human_action(
+                "approval",
+                "Approval requested",
+                body,
+                &scope.conversation_id,
+                &scope.task_id,
+                payload,
+            );
+            state.bump();
+            entry
+        };
+        self.persist_human_action(&entry);
+    }
+
+    fn resolve_approval_action_rows(&self, request_id: &str, status: &str) {
+        let Some(product) = self.product_state() else {
+            return;
+        };
+        let (changed, snapshot) = {
+            let mut state = product.lock().unwrap_or_else(|error| error.into_inner());
+            let changed = state.resolve_human_actions("approval", "requestId", request_id, status);
+            if !changed.is_empty() {
+                state.bump();
+            }
+            (changed, state.clone())
+        };
+        if changed.is_empty() {
+            return;
+        }
+        crate::store::persist_optional(self.store.as_ref(), &snapshot);
+        self.publish(
+            "human_action_resolved",
+            json!({"requestId":request_id,"status":status,"actions":changed}),
+        );
+    }
+
+    fn resolve_human_action_rows(&self, ticket: &str, status: &str) {
+        let Some(product) = self.product_state() else {
+            return;
+        };
+        let (changed, snapshot) = {
+            let mut state = product.lock().unwrap_or_else(|error| error.into_inner());
+            let changed = state.resolve_human_actions("", "ticket", ticket, status);
+            if !changed.is_empty() {
+                state.bump();
+            }
+            (changed, state.clone())
+        };
+        if changed.is_empty() {
+            return;
+        }
+        crate::store::persist_optional(self.store.as_ref(), &snapshot);
+        self.publish(
+            "human_action_resolved",
+            json!({"ticket":ticket,"status":status,"actions":changed}),
+        );
+    }
+
     /// Apply every queued correction to the turn that is running now. A request
     /// aimed at a different turn is rejected in a product event rather than
     /// silently steered into whatever happens to be active.
@@ -3853,7 +4257,8 @@ impl Conversation {
                     self.engine_id,
                     &surface,
                 );
-                self.publish_action("human_input", prompt, &surface);
+                self.publish_action("human_input", prompt.clone(), &surface);
+                self.record_human_action_open(params, &prompt);
             }
             Some("human/input/cancel") => {
                 let params = &frame["params"];
@@ -3868,6 +4273,7 @@ impl Conversation {
                         value!({"ticket": ticket, "status": "withdrawn"}),
                         &surface,
                     );
+                    self.resolve_human_action_rows(&ticket, "cancelled");
                 }
             }
             _ => {}
@@ -3886,6 +4292,7 @@ impl Conversation {
                 value!({"ticket": ticket, "status": "withdrawn"}),
                 &surface,
             );
+            self.resolve_human_action_rows(&ticket, "cancelled");
         }
     }
 
@@ -3901,11 +4308,13 @@ impl Conversation {
             let (frame, status) = crate::human::reply(request_id, answer);
             let delivered = self.client.send(frame).is_ok();
             let surface = self.action_surface(&self.active_conversation, &self.active_task);
+            let row_status = if delivered { status } else { "cancelled" };
             self.publish_action(
                 "human_input_closed",
-                value!({"ticket": ticket, "status": if delivered { status } else { "undelivered" }}),
+                value!({"ticket": ticket, "status": row_status}),
                 &surface,
             );
+            self.resolve_human_action_rows(&ticket, row_status);
         }
     }
 
@@ -3920,6 +4329,78 @@ impl Conversation {
             // steering drains. Re-check at the point of delivery so that
             // causally earlier answer can never be overtaken by the steer.
             self.answer_human_input();
+            if let Some(pebble) = request.pebble.clone() {
+                if let Err(reason) = steer_allowed(
+                    &request.conversation_id,
+                    &request.task_id,
+                    &self.active_conversation,
+                    &self.active_task,
+                ) {
+                    self.publish(
+                        "pebble_control_rejected",
+                        value!({
+                            "reason": reason,
+                            "taskId": pebble.task_id,
+                            "action": pebble.action,
+                        }),
+                    );
+                    continue;
+                }
+                let method = match pebble.action.as_str() {
+                    "steer" => "runtime/subagents/steer",
+                    "stop" | "cancel" => "runtime/subagents/cancel",
+                    _ => {
+                        self.publish(
+                            "pebble_control_rejected",
+                            value!({"reason":"unsupported action","taskId":pebble.task_id}),
+                        );
+                        continue;
+                    }
+                };
+                let engine_id = self
+                    .product
+                    .as_ref()
+                    .and_then(|product| {
+                        product
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .conversations
+                            .iter()
+                            .find(|record| record.id == self.active_conversation)
+                            .map(|record| record.engine_conversation_id.clone())
+                            .filter(|id| !id.is_empty())
+                    })
+                    .unwrap_or_else(|| self.active_conversation.clone());
+                let outcome = self.client.request(
+                    method,
+                    value!({
+                        "sessionId": engine_id,
+                        "taskId": pebble.task_id,
+                        "text": pebble.text,
+                    }),
+                );
+                match outcome {
+                    Ok(id) => {
+                        self.note_issued(id.clone());
+                        if auxiliary.len() < MAX_AUXILIARY_RESPONSES {
+                            auxiliary.push(id);
+                        }
+                        self.publish(
+                            "pebble_control_queued",
+                            value!({
+                                "taskId": pebble.task_id,
+                                "parentTaskId": self.active_task,
+                                "action": pebble.action,
+                            }),
+                        );
+                    }
+                    Err(error) => self.publish(
+                        "pebble_control_rejected",
+                        value!({"reason": error.to_string(), "taskId": pebble.task_id}),
+                    ),
+                }
+                continue;
+            }
             if let Err(reason) = steer_allowed(
                 &request.conversation_id,
                 &request.task_id,
@@ -4447,7 +4928,7 @@ impl Conversation {
                         conflict_note,
                         ApprovalContext {
                             risk: card_risk,
-                            notification_detail,
+                            notification_detail: notification_detail.clone(),
                             reason: approval_reason.to_owned(),
                             rememberable,
                             sign_in,
@@ -4456,6 +4937,17 @@ impl Conversation {
                         },
                     );
                     self.approvals.place_surface(key, &scope.task_id, &surface);
+                    self.record_approval_action_open(
+                        key,
+                        call,
+                        scope,
+                        card_detail
+                            .as_deref()
+                            .or(notification_detail.as_deref())
+                            .unwrap_or_default(),
+                        risk.as_ref().map(|risk| risk.category.as_str()),
+                        rememberable,
+                    );
                     self.publish_action("approval_pending", pending_event, &surface);
                     let wait = wait_for_approval(&receiver, self.approval_timeout, cancel);
                     if matches!(wait, ApprovalWait::Cancelled) {
@@ -4469,6 +4961,7 @@ impl Conversation {
                             value!({"requestId": key, "approved": false}),
                             &surface,
                         );
+                        self.resolve_approval_action_rows(key, "cancelled");
                         crate::diagnostics::log(
                             "approval_decision",
                             value!({
@@ -4492,6 +4985,7 @@ impl Conversation {
                             value!({"requestId": key, "approved": false}),
                             &surface,
                         );
+                        self.resolve_approval_action_rows(key, "expired");
                         crate::diagnostics::log(
                             "approval_decision",
                             value!({
@@ -4540,6 +5034,14 @@ impl Conversation {
                         "approval_resolved",
                         value!({"requestId": key, "approved": decision.is_approved()}),
                         &surface,
+                    );
+                    self.resolve_approval_action_rows(
+                        key,
+                        if decision.is_approved() {
+                            "approved"
+                        } else {
+                            "denied"
+                        },
                     );
                     let (decision_label, reason) = match decision {
                         Approval::Approve => ("approved", "approved on this surface"),
@@ -6981,6 +7483,7 @@ mod tests {
                 conversation_id: "chat-1".into(),
                 task_id: "task-1".into(),
                 text: "finish with that answer".into(),
+                pebble: None,
             })
             .unwrap();
         conversation.steering = Some(steer_rx);

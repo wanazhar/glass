@@ -7,6 +7,7 @@ use crate::accounts::{
 };
 use crate::state::ProductState;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 impl MarbleServer {
     pub(super) fn accounts_route(
@@ -83,6 +84,120 @@ impl MarbleServer {
             .filter(|session| !session.is_empty())
             .map(str::to_owned);
         (session, available)
+    }
+
+    /// Open one URL in the persistent headed browser belonging to a Marble.
+    /// The URL is never written to diagnostics or product state here; OAuth
+    /// state and sign-in destinations are routing secrets while the person is
+    /// using the page, even when they are not bearer tokens themselves.
+    fn open_host_browser(&self, marble_id: &str, url: &str, oauth_connector: Option<&str>) {
+        let Some(browser) = self.browser.clone() else {
+            return;
+        };
+        let (profile, profiles_changed) = {
+            let mut guard = self.lock_state();
+            let changed = ensure_browser_profiles(&mut guard);
+            if changed {
+                guard.bump();
+            }
+            let profile = guard
+                .browser_profiles
+                .iter()
+                .filter(|profile| profile.marble_id == marble_id)
+                .max_by_key(|profile| {
+                    (profile.last_used_at, profile.created_at, profile.id.clone())
+                })
+                .map(|profile| profile.path_safe_name.clone())
+                .unwrap_or_else(|| crate::accounts::default_profile_name(marble_id));
+            (profile, changed)
+        };
+        if profiles_changed {
+            self.save_state();
+        }
+        let mut options = crate::browser::BrowserSessionOptions {
+            profile: Some(profile),
+            headed: true,
+            ..Default::default()
+        };
+        if let Some(desktop) = &self.desktop {
+            desktop.ensure_background();
+            let status = desktop.api_status();
+            options.display = status
+                .get("displayId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| std::env::var("DISPLAY").ok());
+            options.xauthority = status
+                .get("xauthorityPath")
+                .and_then(Value::as_str)
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("XAUTHORITY").map(PathBuf::from));
+        }
+        let workspace = self
+            .store
+            .as_deref()
+            .and_then(|store| store.data_dir().map(PathBuf::from))
+            .unwrap_or_else(|| std::env::temp_dir().join("glass-marble-browser"))
+            .join("host-browser");
+        if std::fs::create_dir_all(&workspace).is_err() {
+            return;
+        }
+        let state = std::sync::Arc::clone(&self.state);
+        let store = self.store.clone();
+        let events = self.events.clone();
+        let connector_id = oauth_connector.map(str::to_owned);
+        let url = url.to_owned();
+        std::thread::spawn(move || {
+            let result = browser.call_with_options(
+                &workspace,
+                "browser_navigate",
+                json!({"url":url}),
+                &[],
+                &options,
+            );
+            let failed = match &result {
+                Err(error) => Some(glass_redaction::redact_text(error)),
+                Ok(value) if value["isError"] == true => Some(
+                    value["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|item| item["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ),
+                _ => None,
+            };
+            let Some(error) = failed.filter(|error| !error.trim().is_empty()) else {
+                return;
+            };
+            let snapshot = {
+                let mut guard = state.lock().unwrap_or_else(|error| error.into_inner());
+                if let Some(connector_id) = &connector_id
+                    && let Some(connector) = guard
+                        .connectors
+                        .iter_mut()
+                        .find(|connector| connector.id == *connector_id)
+                {
+                    connector.auth.message =
+                        "The host browser could not open the sign-in page.".into();
+                    connector.last_error = glass_redaction::redact_text(&error)
+                        .chars()
+                        .take(300)
+                        .collect();
+                    connector.updated_at = crate::worker::now_millis();
+                }
+                guard.bump();
+                guard.clone()
+            };
+            crate::store::persist_optional(store.as_deref(), &snapshot);
+            events.publish(
+                "",
+                "",
+                "browser.launch_failed",
+                json!({"message":"the host browser could not open the requested page"}),
+            );
+        });
     }
 
     fn browser_profiles_response(&self) -> Response {
@@ -324,6 +439,7 @@ impl MarbleServer {
             "signInHandoff.created",
             json!({"handoff":handoff}),
         );
+        self.open_host_browser(&handoff.marble_id, &handoff.origin, None);
         Response::json(202, json!({"ok":true,"handoff":handoff}))
     }
 
@@ -457,6 +573,11 @@ impl MarbleServer {
         if let Some(display) = response.get_mut("display").and_then(Value::as_object_mut) {
             display.insert("desktopSessionId".into(), json!(desktop_session));
         }
+        self.open_host_browser(
+            &connector.marble_id,
+            &flow.authorization_url,
+            Some(&connector.id),
+        );
         Response::json(202, response)
     }
 

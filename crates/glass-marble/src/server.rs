@@ -879,6 +879,35 @@ impl MarbleServer {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
+    /// Publish one contract task row after a durable mutation.
+    pub(crate) fn publish_task_event(&self, task_id: &str, kind: &str) {
+        let payload = {
+            let state = self.lock_state();
+            state
+                .tasks
+                .iter()
+                .find(|task| task.id == task_id)
+                .map(|task| (task.conversation_id.clone(), state.task_document(task)))
+        };
+        if let Some((conversation_id, task)) = payload {
+            self.events
+                .publish(&conversation_id, task_id, kind, json!({"task": task}));
+        }
+    }
+
+    /// Publish one contract worker row after a durable mutation.
+    pub(crate) fn publish_worker_event(&self, worker_id: &str) {
+        let worker = self
+            .lock_state()
+            .worker_documents()
+            .into_iter()
+            .find(|worker| worker["id"].as_str() == Some(worker_id));
+        if let Some(worker) = worker {
+            self.events
+                .publish("", "", "worker.updated", json!({"worker": worker}));
+        }
+    }
+
     fn cached_state(&self) -> Arc<ProductState> {
         // Read APIs owe the caller a document that is both non-blocking and
         // truthful. The revision counter cannot witness every mutation —
@@ -3591,6 +3620,7 @@ impl MarbleServer {
                     conversation_id: conversation.clone(),
                     task_id,
                     text: text.to_string(),
+                    pebble: None,
                 };
                 let steered = if id == crate::everyone::DEFAULT_SPEAKER {
                     self.steer.send(lane, request)
@@ -3739,6 +3769,8 @@ impl MarbleServer {
         state.bump();
         drop(state);
         self.save_state();
+        self.publish_task_event(source, "task.created");
+        self.publish_task_event(source, "task.settled");
     }
 
     /// `POST /api/prism/dispatch` — hand one prompt to several marbles at once.
@@ -6344,6 +6376,7 @@ impl MarbleServer {
         // The worker records the run once the durable task exists, so a manual
         // run and a scheduled one are counted exactly once.
         self.save_state();
+        self.publish_task_event(&queued_id, "task.created");
         self.events.publish(
             "",
             "",
@@ -7110,6 +7143,9 @@ impl MarbleServer {
             guard.bump();
             drop(guard);
             self.save_state();
+            for request in &requests {
+                self.publish_task_event(&request.host_task_id(), "task.created");
+            }
         }
         for request in requests {
             let queued_id = request.host_task_id();
@@ -8105,6 +8141,7 @@ impl MarbleServer {
                 return Response::error(503, "turn_worker_unavailable");
             }
         };
+        self.publish_task_event(&queued_id, "task.created");
         self.events.publish(
             &conversation_id,
             &queued_id,
@@ -8472,6 +8509,7 @@ This turn retries stopped work. Use every captured teammate result below instead
             conversation_id: conversation_id.clone(),
             task_id: task_id.clone(),
             text: text.clone(),
+            pebble: None,
         };
         let queued = if let Some(marble_id) = marble_id {
             self.prism
@@ -8483,6 +8521,13 @@ This turn retries stopped work. Use every captured teammate result below instead
         if !queued {
             return Response::error(503, "turn_worker_unavailable");
         }
+        {
+            let mut guard = self.lock_state();
+            guard.record_task_control(&task_id, "steer", &text);
+            guard.bump();
+        }
+        self.save_state();
+        self.publish_task_event(&task_id, "task.updated");
         self.events.publish(
             &conversation_id,
             &task_id,
@@ -8558,6 +8603,7 @@ This turn retries stopped work. Use every captured teammate result below instead
                     at: now_millis(),
                     ..Default::default()
                 });
+                guard.record_task_control(task_id, "stop", "");
                 guard.routines.note_settled(task_id, "cancelled");
                 crate::everyone::claim(&mut guard, task_id, task_id);
                 crate::everyone::mirror_settlement(&mut guard, task_id, "", "cancelled", &[]);
@@ -8576,12 +8622,19 @@ This turn retries stopped work. Use every captured teammate result below instead
                 "state",
                 json!({"status": "cancelled", "message": "Cancelled before it started"}),
             );
+            self.publish_task_event(task_id, "task.settled");
             return Response::json(200, json!({"cancelled": true, "taskId": task_id}));
         }
         if self.cancels.request(task_id) {
+            {
+                let mut guard = self.lock_state();
+                guard.record_task_control(task_id, "stop", "");
+                guard.bump();
+            }
             self.events
                 .publish("", task_id, "cancel_requested", json!({"taskId": task_id}));
             self.save_state();
+            self.publish_task_event(task_id, "task.updated");
             return Response::json(202, json!({"cancelRequested": true, "taskId": task_id}));
         }
         let known = {

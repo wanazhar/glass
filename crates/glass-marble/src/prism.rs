@@ -178,6 +178,12 @@ const READ_TOOLS: &[&str] = &[
     crate::tools::MEMORY_RECALL,
     crate::tools::MEMORY_REMEMBER,
     crate::tools::TRANSCRIPT_SEARCH,
+    crate::tools::TASK_CREATE,
+    crate::tools::TASK_LIST,
+    crate::tools::TASK_UPDATE,
+    crate::tools::WORKER_LIST,
+    crate::tools::WORKER_STEER,
+    crate::tools::WORKER_STOP,
     crate::tools::CHART_CREATE,
     crate::tools::SCREEN_CAPTURE,
 ];
@@ -200,6 +206,12 @@ const WRITE_TOOLS: &[&str] = &[
     crate::tools::MEMORY_RECALL,
     crate::tools::MEMORY_REMEMBER,
     crate::tools::TRANSCRIPT_SEARCH,
+    crate::tools::TASK_CREATE,
+    crate::tools::TASK_LIST,
+    crate::tools::TASK_UPDATE,
+    crate::tools::WORKER_LIST,
+    crate::tools::WORKER_STEER,
+    crate::tools::WORKER_STOP,
     crate::tools::CHART_CREATE,
     crate::tools::SCREEN_CAPTURE,
 ];
@@ -223,6 +235,12 @@ const LEAD_ALLOWED: &[&str] = &[
     crate::tools::MEMORY_RECALL,
     crate::tools::MEMORY_REMEMBER,
     crate::tools::TRANSCRIPT_SEARCH,
+    crate::tools::TASK_CREATE,
+    crate::tools::TASK_LIST,
+    crate::tools::TASK_UPDATE,
+    crate::tools::WORKER_LIST,
+    crate::tools::WORKER_STEER,
+    crate::tools::WORKER_STOP,
     crate::tools::CHART_CREATE,
     crate::tools::SCREEN_CAPTURE,
 ];
@@ -269,7 +287,7 @@ pub(crate) fn role_tools(id: &str) -> Option<(Vec<String>, Vec<&'static str>)> {
 
 /// Build 24 adds routines, file-carrying skills and connector access to the
 /// role catalogs; older saved cards receive those additions once.
-const TOOLS_VERSION: u8 = 25;
+const TOOLS_VERSION: u8 = 26;
 const CUSTOM_TOOLS_VERSION: u8 = 20;
 
 const WAVE1_HOST_TOOLS: &[&str] = &[
@@ -286,6 +304,12 @@ const WAVE1_HOST_TOOLS: &[&str] = &[
     crate::tools::MEMORY_RECALL,
     crate::tools::MEMORY_REMEMBER,
     crate::tools::TRANSCRIPT_SEARCH,
+    crate::tools::TASK_CREATE,
+    crate::tools::TASK_LIST,
+    crate::tools::TASK_UPDATE,
+    crate::tools::WORKER_LIST,
+    crate::tools::WORKER_STEER,
+    crate::tools::WORKER_STOP,
 ];
 
 fn sorted_tool_names(tools: &[String]) -> Vec<&str> {
@@ -2611,6 +2635,40 @@ impl PrismPool {
         store::persist_optional(self.store.as_deref(), snapshot);
     }
 
+    /// Publish one contract task row after the durable ledger changed.
+    fn publish_task_event(&self, task_id: &str, kind: &str) {
+        let payload = {
+            let state = self.lock_state();
+            state
+                .tasks
+                .iter()
+                .find(|task| task.id == task_id)
+                .map(|task| (task.conversation_id.clone(), state.task_document(task)))
+        };
+        if let Some((conversation_id, task)) = payload {
+            self.events
+                .publish(&conversation_id, task_id, kind, json!({"task": task}));
+        }
+    }
+
+    /// Publish the current contract row for one worker id.
+    fn publish_worker_event(&self, worker_id: &str) {
+        let worker = self
+            .lock_state()
+            .worker_documents()
+            .into_iter()
+            .find(|worker| worker["id"].as_str() == Some(worker_id));
+        if let Some(worker) = worker {
+            self.events
+                .publish("", "", "worker.updated", json!({"worker": worker}));
+        }
+    }
+
+    /// Publish the current derived row for one marble lane.
+    fn publish_marble_worker(&self, marble_id: &str) {
+        self.publish_worker_event(&format!("worker-{marble_id}"));
+    }
+
     /// Reserve the engine slot a chat's turn runs on and remember it on the
     /// chat, so its later turns return to the store holding its session.
     fn reserve_slot(self: &Arc<Self>, marble_id: &str, conversation_id: &str) -> SlotHold {
@@ -2951,11 +3009,11 @@ impl PrismPool {
             }
             state.prism.claim_turn(&marble.id, &conversation_id);
         }
-        let turn_claim = TurnClaim {
+        let mut turn_claim = Some(TurnClaim {
             pool: Arc::clone(self),
             marble: marble.id.clone(),
             chat: Mutex::new(conversation_id.clone()),
-        };
+        });
         let hold = self.reserve_slot(&marble.id, &conversation_id);
         let engine = match self.engine(marble, &root, hold.slot) {
             Ok(engine) => engine,
@@ -3177,6 +3235,8 @@ impl PrismPool {
                 // it, and keep the chat on the engine slot holding its session.
                 {
                     let mut chat = turn_claim
+                        .as_ref()
+                        .expect("turn claim lives while the turn runs")
                         .chat
                         .lock()
                         .unwrap_or_else(|error| error.into_inner());
@@ -3218,6 +3278,14 @@ impl PrismPool {
                         .map(|fire| fire.routine_id.clone())
                         .unwrap_or_default(),
                 });
+                if let Some(ticket) = &ticket {
+                    routing::board_task_worker_started(
+                        &mut state,
+                        &ticket.board_task_id,
+                        task_id,
+                        &marble.id,
+                    );
+                }
                 state.bind_thread(task_id, thread_id.as_deref());
                 if group.is_none() && ticket.is_none() {
                     state.push_transcript(TranscriptEntry {
@@ -3267,6 +3335,11 @@ impl PrismPool {
                 state.clone()
             };
             self.persist(&snapshot);
+            self.publish_task_event(task_id, "task.created");
+            self.publish_marble_worker(&marble.id);
+            if let Some(ticket) = &ticket {
+                self.publish_board_task(&ticket.board_task_id, "task.updated");
+            }
             if let Some(client) = &client
                 && let Some(entry) = snapshot
                     .transcript
@@ -3341,6 +3414,19 @@ impl PrismPool {
                         "completed"
                     };
                     state.set_task_status(&reply.task_id, status);
+                    if let Some(ticket) = &routed {
+                        routing::board_task_worker_settled(
+                            &mut state,
+                            &ticket.board_task_id,
+                            &reply.task_id,
+                            if status == "completed" {
+                                "succeeded"
+                            } else {
+                                status
+                            },
+                            "",
+                        );
+                    }
                     state.conversation_mut(&reply.conversation_id).updated_at = now;
                     if (group.is_none() || !reply.cancelled)
                         && !suppress_routine_result
@@ -3418,7 +3504,17 @@ impl PrismPool {
                     state.bump();
                     (state.clone(), removed)
                 };
+                // The ledger is settled before the lane claim leaves. Publishing
+                // or routed delivery below can wake clients immediately, so a
+                // follow-up must never see a completed task behind a stale
+                // `marble_busy` claim.
+                drop(turn_claim.take());
                 self.persist(&snapshot);
+                if let Some(ticket) = &routed {
+                    self.publish_board_task(&ticket.board_task_id, "task.settled");
+                }
+                self.publish_task_event(&reply.task_id, "task.settled");
+                self.publish_marble_worker(&marble.id);
                 for (id, thread) in removed {
                     self.events.publish(
                         crate::everyone::EVERYONE_CONVERSATION,
@@ -3526,6 +3622,19 @@ impl PrismPool {
                             state.set_task_status(task_id, "failed");
                             state.record_failure(conversation_id, task_id, &error.to_string());
                         }
+                        if let Some(ticket) = routed.as_ref() {
+                            routing::board_task_worker_settled(
+                                &mut state,
+                                &ticket.board_task_id,
+                                task_id,
+                                if group.is_some() && cancel_requested() {
+                                    "cancelled"
+                                } else {
+                                    "failed"
+                                },
+                                &error.to_string(),
+                            );
+                        }
                         crate::everyone::mirror_settlement(&mut state, task_id, "", "failed", &[]);
                         state.conversation_mut(conversation_id).updated_at = now;
                     }
@@ -3535,7 +3644,15 @@ impl PrismPool {
                     state.bump();
                     state.clone()
                 };
+                drop(turn_claim.take());
                 self.persist(&snapshot);
+                if let Some(ticket) = routed.as_ref() {
+                    self.publish_board_task(&ticket.board_task_id, "task.settled");
+                }
+                if let Some((_, task_id)) = &accepted {
+                    self.publish_task_event(task_id, "task.settled");
+                }
+                self.publish_marble_worker(&marble.id);
                 self.events.publish(
                     "",
                     "",
@@ -3642,6 +3759,9 @@ impl PrismPool {
             state.clone()
         };
         self.persist(&snapshot);
+        self.publish_task_event(&task_id, "task.created");
+        self.publish_task_event(&task_id, "task.settled");
+        self.publish_marble_worker(&marble.id);
         self.events.publish(
             "",
             &task_id,

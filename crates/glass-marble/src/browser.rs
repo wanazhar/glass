@@ -26,6 +26,13 @@ type BrowserClientKey = (
     Option<PathBuf>,
 );
 type BrowserClients = HashMap<BrowserClientKey, Arc<Mutex<Client>>>;
+type BrowserContextKey = (
+    PathBuf,
+    Option<String>,
+    bool,
+    Option<String>,
+    Option<PathBuf>,
+);
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_RESULT_BYTES: usize = 60_000;
@@ -44,9 +51,9 @@ pub struct BrowserPool {
     clients: Mutex<BrowserClients>,
     session_options: Mutex<HashMap<PathBuf, BrowserSessionOptions>>,
     last_used: Mutex<HashMap<BrowserClientKey, Instant>>,
-    snapshots: Mutex<HashMap<PathBuf, String>>,
-    origins: Mutex<HashMap<PathBuf, String>>,
-    page_urls: Mutex<HashMap<PathBuf, String>>,
+    snapshots: Mutex<HashMap<BrowserContextKey, String>>,
+    origins: Mutex<HashMap<BrowserContextKey, String>>,
+    page_urls: Mutex<HashMap<BrowserContextKey, String>>,
 }
 
 impl BrowserPool {
@@ -83,6 +90,24 @@ impl BrowserPool {
 
     pub fn tools(&self) -> &[BrowserTool] {
         &self.tools
+    }
+
+    fn context_key(&self, workspace: &Path) -> Option<BrowserContextKey> {
+        let workspace = workspace.canonicalize().ok()?;
+        let options = self
+            .session_options
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&workspace)
+            .cloned()
+            .unwrap_or_default();
+        Some((
+            workspace,
+            options.profile,
+            options.headed,
+            options.display,
+            options.xauthority,
+        ))
     }
 
     /// Create or delete one persistent browser profile through the same
@@ -186,12 +211,6 @@ impl BrowserPool {
                 "No browser origins have been granted in restricted browsing mode.",
             );
         }
-        if let Ok(canonical) = workspace.canonicalize() {
-            self.session_options
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .insert(canonical, options.clone());
-        }
         let raw_name = name
             .strip_prefix("glass.browser.")
             .map(|suffix| format!("browser_{suffix}"));
@@ -287,15 +306,15 @@ impl BrowserPool {
                         .filter_map(|item| item["text"].as_str())
                         .collect::<Vec<_>>()
                         .join("\n");
-                    if let Ok(workspace) = workspace.canonicalize() {
+                    if let Some(key) = self.context_key(workspace) {
                         let mut snapshots = self
                             .snapshots
                             .lock()
                             .unwrap_or_else(|error| error.into_inner());
                         if result["isError"] != true && !snapshot.trim().is_empty() {
-                            snapshots.insert(workspace, snapshot);
+                            snapshots.insert(key.clone(), snapshot);
                         } else {
-                            snapshots.remove(&workspace);
+                            snapshots.remove(&key);
                         }
                     }
                 }
@@ -356,11 +375,11 @@ impl BrowserPool {
     }
 
     fn invalidate_snapshot(&self, workspace: &Path) {
-        if let Ok(workspace) = workspace.canonicalize() {
+        if let Some(key) = self.context_key(workspace) {
             self.snapshots
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .remove(&workspace);
+                .remove(&key);
         }
     }
 
@@ -390,10 +409,11 @@ impl BrowserPool {
         }
         let workspace = workspace.canonicalize().ok()?;
         self.update_page_context(&workspace, &result, allowed_hosts);
+        let key = self.context_key(&workspace)?;
         self.snapshots
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .insert(workspace, snapshot.clone());
+            .insert(key, snapshot.clone());
         Some(snapshot)
     }
 
@@ -725,6 +745,10 @@ impl BrowserPool {
         let workspace = workspace
             .canonicalize()
             .map_err(|error| format!("browser workspace is unavailable: {error}"))?;
+        self.session_options
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(workspace.clone(), options.clone());
         self.evict_idle(Instant::now());
         let key = (
             workspace.clone(),
@@ -813,32 +837,32 @@ impl BrowserPool {
         self.snapshots
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .remove(workspace);
+            .retain(|(root, ..), _| root != workspace);
         self.origins
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .remove(workspace);
+            .retain(|(root, ..), _| root != workspace);
         self.page_urls
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .remove(workspace);
+            .retain(|(root, ..), _| root != workspace);
     }
 
     pub fn last_snapshot(&self, workspace: &Path) -> Option<String> {
-        let workspace = workspace.canonicalize().ok()?;
+        let key = self.context_key(workspace)?;
         self.snapshots
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .get(&workspace)
+            .get(&key)
             .cloned()
     }
 
     pub fn last_origin(&self, workspace: &Path) -> Option<String> {
-        let workspace = workspace.canonicalize().ok()?;
+        let key = self.context_key(workspace)?;
         self.origins
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .get(&workspace)
+            .get(&key)
             .cloned()
     }
 
@@ -925,15 +949,15 @@ impl BrowserPool {
             self.snapshots
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .retain(|workspace, _| !inactive_workspaces.contains(workspace));
+                .retain(|(workspace, ..), _| !inactive_workspaces.contains(workspace));
             self.origins
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .retain(|workspace, _| !inactive_workspaces.contains(workspace));
+                .retain(|(workspace, ..), _| !inactive_workspaces.contains(workspace));
             self.page_urls
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .retain(|workspace, _| !inactive_workspaces.contains(workspace));
+                .retain(|(workspace, ..), _| !inactive_workspaces.contains(workspace));
         }
     }
 
@@ -960,11 +984,14 @@ impl BrowserPool {
         let Some(current) = current else {
             return;
         };
+        let Some(key) = self.context_key(workspace) else {
+            return;
+        };
         let previous = self
             .page_urls
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .insert(workspace.to_path_buf(), current.clone());
+            .insert(key.clone(), current.clone());
         if previous
             .as_deref()
             .is_some_and(|previous| previous != current)
@@ -972,16 +999,16 @@ impl BrowserPool {
             self.snapshots
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .remove(workspace);
+                .remove(&key);
         }
         let mut origins = self
             .origins
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         if let Some(origin) = browser_origin(&current) {
-            origins.insert(workspace.to_path_buf(), origin);
+            origins.insert(key.clone(), origin);
         } else {
-            origins.remove(workspace);
+            origins.remove(&key);
         }
     }
 }

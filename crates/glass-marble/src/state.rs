@@ -376,6 +376,11 @@ pub struct TaskDetails {
     pub progress: Value,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<Value>,
+    /// Control operations already queued against this task. Message content is
+    /// deliberately not copied into durable state; the byte count preserves
+    /// audit shape without turning instructions into another transcript.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<Value>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
 }
@@ -983,7 +988,7 @@ impl ProductState {
         let now = now_millis();
         let mut changed = Vec::new();
         for entry in &mut self.transcript {
-            if entry.kind != kind && entry.kind != "human_action" {
+            if !kind.is_empty() && entry.kind != kind && entry.kind != "human_action" {
                 continue;
             }
             let matches = entry.id == id
@@ -1400,6 +1405,25 @@ impl ProductState {
         false
     }
 
+    /// Record one steer/stop operation durably without persisting its text.
+    pub fn record_task_control(&mut self, task_id: &str, action: &str, text: &str) {
+        self.sync_task_details(task_id);
+        let now = now_millis();
+        if let Some(details) = self
+            .task_details
+            .iter_mut()
+            .find(|details| details.task_id == task_id)
+        {
+            details.controls.push(json!({
+                "id": format!("control-{now:x}-{}", details.controls.len()),
+                "action": action,
+                "at": now,
+                "messageBytes": text.len(),
+            }));
+            details.updated_at = now;
+        }
+    }
+
     /// Keep rich object timestamps and defaults aligned with the live ledger.
     pub fn sync_task_details(&mut self, task_id: &str) {
         let Some(task) = self.tasks.iter().find(|task| task.id == task_id).cloned() else {
@@ -1462,6 +1486,242 @@ impl ProductState {
         } else {
             self.task_details.push(details);
         }
+    }
+
+    /// Contract-shaped task document with the rich board metadata overlaid.
+    pub fn task_document(&self, task: &TaskRecord) -> Value {
+        let mut document = serde_json::to_value(task).unwrap_or_else(|_| json!({}));
+        let Some(object) = document.as_object_mut() else {
+            return document;
+        };
+        match object.get("status").and_then(Value::as_str) {
+            Some("completed") => {
+                object.insert("status".into(), json!("succeeded"));
+            }
+            // `interrupted` is the host-crash ledger state; the API contract
+            // exposes it as the failed outcome it is.
+            Some("interrupted") => {
+                object.insert("status".into(), json!("failed"));
+            }
+            _ => {}
+        }
+        let details = self
+            .task_details
+            .iter()
+            .find(|details| details.task_id == task.id);
+        let internal_kind = details
+            .map(|d| d.kind.as_str())
+            .filter(|kind| !kind.is_empty())
+            .unwrap_or(if task.routine_id.is_empty() {
+                if task.marble_id.is_empty() {
+                    "turn"
+                } else {
+                    "marble"
+                }
+            } else {
+                "routine"
+            });
+        let contract_kind = match internal_kind {
+            "pebble" => "subagent",
+            "board" if task.owner == "delegate" => "delegation",
+            "board" => "turn",
+            "marble" => "turn",
+            other => other,
+        };
+        object.insert("kind".into(), json!(contract_kind));
+        object.insert(
+            "title".into(),
+            json!(
+                details
+                    .map(|d| d.title.as_str())
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or(task.prompt.as_str())
+                    .chars()
+                    .take(80)
+                    .collect::<String>()
+            ),
+        );
+        object.insert(
+            "createdAt".into(),
+            json!(details.map_or(task.at, |d| d.created_at)),
+        );
+        object.insert(
+            "updatedAt".into(),
+            json!(details.map_or(task.at, |d| if d.updated_at == 0 {
+                task.at
+            } else {
+                d.updated_at
+            })),
+        );
+        object.insert(
+            "startedAt".into(),
+            json!(details.map_or(0, |d| d.started_at)),
+        );
+        object.insert(
+            "finishedAt".into(),
+            json!(details.map_or(0, |d| d.finished_at)),
+        );
+        let owner_marble_id = details
+            .map(|details| details.owner_marble_id.as_str())
+            .filter(|owner| !owner.is_empty())
+            .or(if task.marble_id.is_empty() {
+                None
+            } else {
+                Some(task.marble_id.as_str())
+            })
+            .unwrap_or("marble");
+        object.insert("ownerMarbleId".into(), json!(owner_marble_id));
+        let worker_id = details
+            .map(|details| details.worker_id.as_str())
+            .filter(|worker| !worker.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("worker-{owner_marble_id}"));
+        object.insert("workerId".into(), json!(worker_id));
+        object.insert(
+            "parentId".into(),
+            details
+                .filter(|details| !details.parent_id.is_empty())
+                .map(|details| json!(details.parent_id))
+                .unwrap_or(Value::Null),
+        );
+        if let Some(details) = details {
+            if !details.progress.is_null() {
+                object.insert("progress".into(), details.progress.clone());
+            } else {
+                object.insert(
+                    "progress".into(),
+                    json!({"completed":0,"total":1,"message":""}),
+                );
+            }
+            object.insert("items".into(), json!(details.items));
+            if !details.controls.is_empty() {
+                object.insert("controls".into(), json!(details.controls));
+            }
+            object.insert("error".into(), json!(details.error));
+        } else {
+            object.insert(
+                "progress".into(),
+                json!({"completed":0,"total":1,"message":""}),
+            );
+            object.insert("items".into(), json!(Vec::<Value>::new()));
+            object.insert("error".into(), json!(""));
+        }
+        if let Some(usage) = self.task_usage.get(&task.id) {
+            object.insert(
+                "usage".into(),
+                json!({
+                    "inputTokens": usage.input_tokens,
+                    "outputTokens": usage.output_tokens,
+                    "cachedInputTokens": usage.cache_read_tokens,
+                    "reasoningTokens": 0,
+                    "totalTokens": usage.input_tokens + usage.output_tokens,
+                    "costMicros": 0,
+                }),
+            );
+        }
+        document
+    }
+
+    /// Contract-shaped worker document. Durable pebble workers keep their
+    /// assigned tasks after they finish; derived marble workers expose only
+    /// work currently assigned to the lane.
+    pub fn worker_document(
+        &self,
+        marble_id: &str,
+        kind: &str,
+        created_at: u64,
+        external: Option<&WorkerRecord>,
+    ) -> Value {
+        let active_tasks = self
+            .tasks
+            .iter()
+            .filter(|task| {
+                let owned = if let Some(worker) = external {
+                    worker.task_ids.contains(&task.id)
+                } else if marble_id == "marble" {
+                    task.marble_id.is_empty() && task.owner == "agent"
+                } else {
+                    task.marble_id == marble_id
+                };
+                owned && matches!(task.status.as_str(), "queued" | "running")
+            })
+            .map(|task| (task.id.clone(), task.status.clone(), task.at))
+            .collect::<Vec<_>>();
+        let running = active_tasks
+            .iter()
+            .any(|(_, status, _)| status == "running");
+        let queued = active_tasks.iter().any(|(_, status, _)| status == "queued");
+        let marble_state = if marble_id == "marble" {
+            ""
+        } else {
+            self.prism
+                .get(marble_id)
+                .map(|marble| marble.state.as_str())
+                .unwrap_or("")
+        };
+        let derived_status = if running {
+            "running"
+        } else if queued || marble_state == "blocked" {
+            "waiting"
+        } else {
+            external.map_or("idle", |worker| worker.status.as_str())
+        };
+        let updated = active_tasks
+            .iter()
+            .map(|(_, _, at)| *at)
+            .max()
+            .unwrap_or(created_at);
+        let task_ids = external.map_or_else(
+            || {
+                active_tasks
+                    .iter()
+                    .map(|(id, _, _)| id.clone())
+                    .collect::<Vec<_>>()
+            },
+            |worker| worker.task_ids.clone(),
+        );
+        json!({
+            "id": external.map_or_else(|| format!("worker-{marble_id}"), |worker| worker.id.clone()),
+            "marbleId": marble_id,
+            "kind": match external.map_or(kind, |worker| worker.kind.as_str()) {
+                "marble" if marble_id == "lead" || marble_id == "marble" => "lead",
+                "marble" => "delegate",
+                other => other,
+            },
+            "status": external.map_or(derived_status, |worker| {
+                if running || queued { derived_status } else { worker.status.as_str() }
+            }),
+            "taskIds": task_ids,
+            "createdAt": external.map_or(created_at, |worker| worker.created_at),
+            "updatedAt": if updated == 0 { now_millis() } else { updated },
+            "lastError": external.map_or("", |worker| worker.last_error.as_str()),
+        })
+    }
+
+    /// All lane workers plus every durable child worker Core has reported.
+    pub fn worker_documents(&self) -> Vec<Value> {
+        let mut workers = vec![self.worker_document("marble", "marble", 0, None)];
+        for marble in &self.prism.marbles {
+            let external = self.workers.iter().find(|worker| {
+                worker.marble_id == marble.id
+                    && (worker.id == format!("worker-{}", marble.id) || worker.kind == "marble")
+            });
+            workers.push(self.worker_document(&marble.id, "marble", marble.last_at, external));
+        }
+        for worker in &self.workers {
+            if workers
+                .iter()
+                .all(|existing| existing["id"].as_str() != Some(worker.id.as_str()))
+            {
+                workers.push(self.worker_document(
+                    &worker.marble_id,
+                    &worker.kind,
+                    worker.created_at,
+                    Some(worker),
+                ));
+            }
+        }
+        workers
     }
 
     /// Rename one conversation; returns whether it existed.

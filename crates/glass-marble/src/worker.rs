@@ -779,6 +779,36 @@ fn hand_over(
     }
 }
 
+/// Publish the derived contract row for one built-in lane.
+fn publish_worker(state: &Arc<Mutex<ProductState>>, events: &EventBus, marble_id: &str) {
+    let worker_id = format!("worker-{marble_id}");
+    let worker = {
+        let guard = lock(state);
+        guard
+            .worker_documents()
+            .into_iter()
+            .find(|worker| worker["id"].as_str() == Some(worker_id.as_str()))
+    };
+    if let Some(worker) = worker {
+        events.publish("", "", "worker.updated", json!({"worker": worker}));
+    }
+}
+
+/// Publish one contract task row after the durable ledger changed.
+fn publish_task(state: &Arc<Mutex<ProductState>>, events: &EventBus, task_id: &str, kind: &str) {
+    let payload = {
+        let guard = lock(state);
+        guard
+            .tasks
+            .iter()
+            .find(|task| task.id == task_id)
+            .map(|task| (task.conversation_id.clone(), guard.task_document(task)))
+    };
+    if let Some((conversation_id, task)) = payload {
+        events.publish(&conversation_id, task_id, kind, json!({"task": task}));
+    }
+}
+
 /// Answer work that will never run.
 ///
 /// The surface may already have answered `202 queued` and stopped listening —
@@ -830,6 +860,8 @@ fn undelivered(
         guard.clone()
     };
     store::persist_optional(store, &snapshot);
+    publish_task(state, events, &queued_id, "task.created");
+    publish_task(state, events, &queued_id, "task.settled");
     // Whoever is still waiting for admission hears the failure; a surface that
     // already answered `202` learns it from the row and the stream.
     let _ = accepted.send(Err(error));
@@ -987,6 +1019,7 @@ fn run_command(
         }
         guard.set_task_status(&queued_id, "running");
     }
+    publish_task(state, events, &queued_id, "task.updated");
     // A firing waits in the routine lane, and the routine can be removed or
     // disabled while it waits. Running it then would be work nobody asked for
     // any more, so drop the placeholder and say why instead of starting a turn.
@@ -1262,6 +1295,8 @@ fn run_command(
             guard.clone()
         };
         store::persist_optional(store, &snapshot);
+        publish_task(state, events, task_id, "task.updated");
+        publish_worker(state, events, &agent.id);
         // The conversation is durable with its lane before the caller is told
         // it exists, so the very next turn or correction is routed to the
         // engine that owns the session instead of guessing lane zero.
@@ -1388,6 +1423,8 @@ fn run_command(
                     "status": if reply.cancelled { "cancelled" } else { "completed" },
                 }),
             );
+            publish_task(state, events, &reply.task_id, "task.settled");
+            publish_worker(state, events, &agent.id);
             if let Some(routine_id) = routine_id.as_deref() {
                 events.publish(
                     &reply.conversation_id,
@@ -1498,6 +1535,8 @@ fn run_command(
                     guard.clone()
                 };
                 store::persist_optional(store, &snapshot);
+                publish_task(state, events, &queued_id, "task.created");
+                publish_task(state, events, &queued_id, "task.settled");
                 if let Some(routine_id) = request.routine_id.as_deref() {
                     let event_conversation = request
                         .conversation_id
@@ -1541,6 +1580,8 @@ fn run_command(
                     guard.clone()
                 };
                 store::persist_optional(store, &snapshot);
+                publish_task(state, events, &identity.task_id, "task.settled");
+                publish_worker(state, events, &agent.id);
                 let error_event = events.publish(
                     &identity.conversation_id,
                     &identity.task_id,

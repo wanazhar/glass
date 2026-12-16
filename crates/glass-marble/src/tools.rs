@@ -72,6 +72,8 @@ pub const PAGE_CREATE: &str = "glass.page.create";
 pub const PAGE_UPDATE: &str = "glass.page.update";
 /// List this Marble's Pages.
 pub const PAGE_LIST: &str = "glass.page.list";
+/// Generate one provider-backed image and attach it to the reply.
+pub const MEDIA_GENERATE_IMAGE: &str = "glass.media.generate_image";
 /// Recall durable memories relevant to one query.
 pub const MEMORY_RECALL: &str = "glass.memory.recall";
 /// Save one durable memory explicitly.
@@ -112,6 +114,8 @@ pub const CLI_LIST: &str = "glass.cli.list";
 /// Tools the Marble host answers itself. Most only shape Marble-owned state or
 /// reply artifacts; coding CLI control is deliberately here because the CLI
 /// contract starts and steers host sessions without an owner approval card.
+/// Entries that write or spend external resources are posture-visible through
+/// [`is_write_tool`].
 pub const MARBLE_TOOLS: &[&str] = &[
     TOOLS_LIST,
     TOOLS_DESCRIBE,
@@ -137,6 +141,7 @@ pub const MARBLE_TOOLS: &[&str] = &[
     PAGE_CREATE,
     PAGE_UPDATE,
     PAGE_LIST,
+    MEDIA_GENERATE_IMAGE,
     CONNECTOR_OAUTH_START,
     BROWSER_SIGN_IN_HANDOFF,
     MEMORY_RECALL,
@@ -352,6 +357,7 @@ pub fn is_write_tool(name: &str) -> bool {
                 | CHANNEL_SEND
                 | PAGE_CREATE
                 | PAGE_UPDATE
+                | MEDIA_GENERATE_IMAGE
                 | MEMORY_REMEMBER
                 | TASK_CREATE
                 | TASK_UPDATE
@@ -1338,6 +1344,21 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
             input_schema: json!({
                 "type":"object",
                 "properties":{},
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: MEDIA_GENERATE_IMAGE.into(),
+            description: "Generate one real PNG, JPEG, or WebP image through Core's configured image-capable provider, store it as a reply attachment, and return its durable attachment URL plus honest provider usage metadata. Generation can spend provider quota or money; preflight with glass.usage.get once usage tools are available and use this only when image generation is actually needed. The provider key never enters Marble or the model context."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "prompt":{"type":"string","maxLength":4000,"description":"Exact image prompt."},
+                    "size":{"type":"string","maxLength":32,"description":"auto or WIDTHxHEIGHT, for example 1024x1024."},
+                    "purpose":{"type":"string","maxLength":500,"description":"Short host-use purpose such as page illustration."}
+                },
+                "required":["prompt"],
                 "additionalProperties":false
             }),
         },

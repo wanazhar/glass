@@ -705,8 +705,10 @@ Routes:
 Returns:
 
 ```json
-{"ok":true,"image":{"id":"media-…","url":"/api/attachments/…","width":1024,"height":1024,"mediaType":"image/png","usage":{"inputTokens":0,"outputTokens":0,"cachedInputTokens":0,"reasoningTokens":0,"totalTokens":0,"costMicros":0}}}
+{"ok":true,"image":{"id":"media-…","url":"/api/attachments/…","width":1024,"height":1024,"mediaType":"image/png","usage":{"inputTokens":0,"outputTokens":0,"cachedInputTokens":0,"reasoningTokens":0,"totalTokens":0,"costMicros":0,"costUnknown":true}}}
 ```
+
+Generation uses Core's configured provider credentials through a host-internal bounded method. Anthropic is unsupported truthfully; OpenAI-compatible endpoints use an explicit image model, with `gpt-image-1` as the default only for the real OpenAI API endpoint. Provider responses must carry base64 image bytes: URL-only image responses are unsupported rather than fetched, keys and image bytes never cross the runtime frame, and missing authoritative cost is represented by zero cost plus `costUnknown:true`.
 
 `glass.media.upload_drive` accepts `{attachmentId?,path?,name?,folder?,connector:"google-drive-connector"}` and returns:
 

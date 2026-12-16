@@ -75,6 +75,9 @@ pub struct Config {
     pub provider: String,
     pub base_url: String,
     pub model: String,
+    /// Optional image-generation model for providers whose chat model cannot
+    /// generate images. Never inferred for arbitrary OpenAI-compatible routers.
+    pub image_model: Option<String>,
     /// Env var holding the key. Read at startup, never stored in the file.
     pub api_key_env: Option<String>,
     /// Selected glass-core account; never inferred from another application.
@@ -166,6 +169,7 @@ impl Default for Config {
             provider: "anthropic".into(),
             base_url: "https://api.anthropic.com".into(),
             model: "claude-opus-4-5".into(),
+            image_model: None,
             api_key_env: Some("ANTHROPIC_API_KEY".into()),
             connection: None,
             workspace: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
@@ -314,6 +318,7 @@ struct Raw {
     provider: Option<String>,
     base_url: Option<String>,
     model: Option<String>,
+    image_model: Option<String>,
     api_key_env: Option<String>,
     workspace: Option<String>,
     max_tokens: Option<u32>,
@@ -389,6 +394,13 @@ pub fn load(path: &Path) -> Result<Config, LoadError> {
     }
     if let Some(v) = raw.model {
         cfg.model = v;
+    }
+    if let Some(v) = raw.image_model {
+        let trimmed = v.trim();
+        if trimmed.chars().count() > 200 || trimmed.chars().any(|c| c.is_control()) {
+            return Err(LoadError::Invalid("image_model is invalid".into()));
+        }
+        cfg.image_model = (!trimmed.is_empty()).then(|| trimmed.to_string());
     }
     // An explicit empty string means "no key needed", which is how local
     // runtimes like ollama are configured.
@@ -701,6 +713,19 @@ mod tests {
         assert_eq!(cfg.provider, "openai");
         // Untouched fields keep their defaults.
         assert_eq!(cfg.max_tokens, Config::default().max_tokens);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn reads_and_validates_image_model() {
+        let d = scratch("image-model");
+        let p = write(&d, "c.toml", "image_model = \"gpt-image-1\"\n");
+        assert_eq!(
+            load(&p).unwrap().image_model.as_deref(),
+            Some("gpt-image-1")
+        );
+        let bad = write(&d, "bad.toml", "image_model = \"bad\\nmodel\"\n");
+        assert!(matches!(load(&bad), Err(LoadError::Invalid(_))));
         std::fs::remove_dir_all(&d).ok();
     }
 

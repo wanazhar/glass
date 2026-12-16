@@ -5324,6 +5324,11 @@
         },
         {
           "level": "2",
+          "title": "Media generation",
+          "anchor": "media-generation"
+        },
+        {
+          "level": "2",
           "title": "Reaching you",
           "anchor": "reaching-you"
         },

@@ -7,8 +7,8 @@
 use crate::tools::{
     AgentTools, CHART_CREATE, CLI_LIST, CLI_READ, CLI_SEND, CLI_START, CLI_STATUS, CLI_STOP,
     CORE_TOOLS, LEAD_TOOLS, MARBLE_ASK, MARBLE_DELEGATE, MARBLE_HANDOFF, MARBLE_LIST, MARBLE_TOOLS,
-    PAGE_CREATE, PAGE_LIST, PAGE_UPDATE, REPLY_ATTACH, SCREEN_CAPTURE, TOOLS_DESCRIBE, TOOLS_LIST,
-    TOOLS_TIP, ToolRouter,
+    MEDIA_GENERATE_IMAGE, PAGE_CREATE, PAGE_LIST, PAGE_UPDATE, REPLY_ATTACH, SCREEN_CAPTURE,
+    TOOLS_DESCRIBE, TOOLS_LIST, TOOLS_TIP, ToolRouter,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -515,6 +515,14 @@ pub fn describe(name: &str) -> Option<ToolInfo> {
             "Before updating a Page or answering whether one already exists.",
             json!({}),
             IN_REPLY,
+        ),
+        MEDIA_GENERATE_IMAGE => info(
+            name,
+            "Generate image",
+            "Generate one real image through the configured image-capable provider.",
+            "When the person asks you to create an image, diagram, illustration or visual asset. If the configured provider cannot generate images, say so truthfully.",
+            json!({"prompt":"clean architecture diagram, blue lines on white","size":"1024x1024","purpose":"page illustration"}),
+            "The image is attached to your reply automatically and the result includes its durable attachment URL plus provider-reported usage. Do not paste a local path.",
         ),
         TOOLS_LIST => info(
             name,

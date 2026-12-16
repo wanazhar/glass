@@ -13,11 +13,11 @@ use crate::toolbook;
 use crate::tools::{
     BOARD_UPDATE, BROWSER_SIGN_IN_HANDOFF, CHANNEL_DRAFT, CHANNEL_LIST, CHANNEL_SEND, CHART_CREATE,
     CLI_LIST, CLI_READ, CLI_SEND, CLI_START, CLI_STATUS, CLI_STOP, CONNECTOR_CALL, CONNECTOR_LIST,
-    CONNECTOR_OAUTH_START, MARBLE_ASK, MARBLE_DELEGATE, MARBLE_HANDOFF, MARBLE_LIST, MEMORY_RECALL,
-    MEMORY_REMEMBER, PAGE_CREATE, PAGE_LIST, PAGE_UPDATE, REPLY_ATTACH, ROUTINE_CREATE,
-    ROUTINE_DELETE, ROUTINE_LIST, ROUTINE_UPDATE, SCREEN_CAPTURE, SKILL_RUN, SKILL_SAVE,
-    TASK_CREATE, TASK_LIST, TASK_UPDATE, TOOLS_DESCRIBE, TOOLS_LIST, TOOLS_TIP, TRANSCRIPT_SEARCH,
-    ToolOutcome, ToolScope, WORKER_LIST, WORKER_STEER, WORKER_STOP,
+    CONNECTOR_OAUTH_START, MARBLE_ASK, MARBLE_DELEGATE, MARBLE_HANDOFF, MARBLE_LIST,
+    MEDIA_GENERATE_IMAGE, MEMORY_RECALL, MEMORY_REMEMBER, PAGE_CREATE, PAGE_LIST, PAGE_UPDATE,
+    REPLY_ATTACH, ROUTINE_CREATE, ROUTINE_DELETE, ROUTINE_LIST, ROUTINE_UPDATE, SCREEN_CAPTURE,
+    SKILL_RUN, SKILL_SAVE, TASK_CREATE, TASK_LIST, TASK_UPDATE, TOOLS_DESCRIBE, TOOLS_LIST,
+    TOOLS_TIP, TRANSCRIPT_SEARCH, ToolOutcome, ToolScope, WORKER_LIST, WORKER_STEER, WORKER_STOP,
 };
 use crate::worker::now_millis;
 use serde_json::{Value, json};
@@ -320,6 +320,85 @@ pub(crate) fn board_task_worker_settled(
     }
 }
 
+fn cleanup_generated_image(workspace: &Path, output: &str) {
+    let path = workspace.join(output);
+    let parent = path.parent().map(Path::to_path_buf);
+    let _ = std::fs::remove_file(path);
+    if let Some(parent) = parent
+        && parent
+            .file_name()
+            .is_some_and(|name| name == ".marble-media")
+    {
+        let _ = std::fs::remove_dir(parent);
+    }
+}
+
+/// Independently validate Core's generated file before Marble treats it as an
+/// attachment. Core is the credential boundary, not a trust boundary for file
+/// shape: the workspace is writable by agent tools, so type, size, dimensions,
+/// and symlink behavior are checked again here.
+fn validated_generated_image(
+    path: &Path,
+    expected_media: &str,
+    expected_width: u64,
+    expected_height: u64,
+) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+
+    let directory = path
+        .parent()
+        .ok_or("the generated image path is invalid".to_string())?;
+    let directory_metadata = std::fs::symlink_metadata(directory)
+        .map_err(|_| "the generated image directory is unavailable".to_string())?;
+    if directory_metadata.file_type().is_symlink() || !directory_metadata.is_dir() {
+        return Err("the generated image directory is unsafe".into());
+    }
+    let link_metadata = std::fs::symlink_metadata(path)
+        .map_err(|_| "the generated image could not be read".to_string())?;
+    if link_metadata.file_type().is_symlink() || !link_metadata.is_file() {
+        return Err("the generated image is not a regular file".into());
+    }
+
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|_| "the generated image could not be read".to_string())?;
+    let mut bytes = Vec::new();
+    file.by_ref()
+        .take((crate::attachments::MAX_IMAGE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "the generated image could not be read".to_string())?;
+    if bytes.is_empty() || bytes.len() > crate::attachments::MAX_IMAGE_BYTES {
+        return Err("the generated image exceeds the 8 MiB image limit".into());
+    }
+    let actual_media = crate::attachments::detect_image_media_type(&bytes)
+        .ok_or("the generated image is not a supported image format".to_string())?;
+    if actual_media != expected_media {
+        return Err("the generated image type did not match Core's metadata".into());
+    }
+    let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .map_err(|_| "the generated image is invalid".to_string())?;
+    let (width, height) = reader
+        .into_dimensions()
+        .map_err(|_| "the generated image dimensions are invalid".to_string())?;
+    if width == 0
+        || height == 0
+        || u64::from(width) * u64::from(height) > 32_000_000
+        || u64::from(width) != expected_width
+        || u64::from(height) != expected_height
+    {
+        return Err("the generated image dimensions did not match Core's metadata".into());
+    }
+    Ok(bytes)
+}
+
 impl PrismPool {
     fn desktop_workspace(&self, scope: &ToolScope, fallback: &Path) -> PathBuf {
         let state = self.lock_state();
@@ -521,6 +600,7 @@ impl PrismPool {
             PAGE_CREATE => self.page_create(&marble, scope, arguments),
             PAGE_UPDATE => self.page_update(&marble, arguments),
             PAGE_LIST => self.page_list(&marble),
+            MEDIA_GENERATE_IMAGE => self.media_generate_image(root, scope, arguments),
             CONNECTOR_OAUTH_START => self.connector_oauth_start(&marble, scope, arguments),
             BROWSER_SIGN_IN_HANDOFF => {
                 self.browser_sign_in_handoff(&marble, root, scope, arguments)
@@ -2843,6 +2923,119 @@ Task:
         ToolOutcome::ok(json!({"pages":pages}).to_string())
     }
 
+    /// Generate an image inside Core, where the provider credential lives, and
+    /// move only the resulting bytes into Marble's attachment store. The
+    /// temporary workspace file exists solely because runtime frames are bounded.
+    fn media_generate_image(
+        &self,
+        root: &Path,
+        scope: &ToolScope,
+        arguments: &Value,
+    ) -> ToolOutcome {
+        let Some(binary) = self.core_binary.clone() else {
+            return ToolOutcome::error(
+                "image generation is unavailable because the host has no Core binary configured",
+            );
+        };
+        let Some(data) = self.data_dir() else {
+            return ToolOutcome::error("this host keeps no attachments");
+        };
+        let workspace_root = {
+            let state = self.lock_state();
+            desktop_workspace(&state, self.store.as_deref(), scope, root)
+        };
+        let workspace = match workspace_root.canonicalize() {
+            Ok(workspace) => workspace,
+            Err(_) => return ToolOutcome::error("the Marble workspace is unavailable"),
+        };
+        let output = format!(".marble-media/generated-{}.img", crate::next_request_id());
+        let storage = data.join("core-ops").join("media");
+        let result = crate::core_ops::call_with_timeout(
+            &binary,
+            &workspace,
+            &storage,
+            "media/generate_image",
+            json!({
+                "prompt": arguments["prompt"].as_str().unwrap_or_default(),
+                "size": arguments["size"].as_str().unwrap_or_default(),
+                "purpose": arguments["purpose"].as_str().unwrap_or_default(),
+                "outputPath": output.as_str(),
+                "workspace": workspace.to_string_lossy(),
+            }),
+            std::time::Duration::from_secs(130),
+        );
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                cleanup_generated_image(&workspace, &output);
+                return ToolOutcome::error(error);
+            }
+        };
+        let width = result["width"].as_u64().unwrap_or_default();
+        let height = result["height"].as_u64().unwrap_or_default();
+        let media_type = result["mediaType"].as_str().unwrap_or_default();
+        if result["ok"].as_bool() != Some(true)
+            || result["path"].as_str() != Some(output.as_str())
+            || width == 0
+            || height == 0
+            || !matches!(media_type, "image/png" | "image/jpeg" | "image/webp")
+        {
+            cleanup_generated_image(&workspace, &output);
+            return ToolOutcome::error("Core returned an invalid generated-image result");
+        }
+        let generated = workspace.join(&output);
+        let bytes = match validated_generated_image(&generated, media_type, width, height) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                cleanup_generated_image(&workspace, &output);
+                return ToolOutcome::error(error);
+            }
+        };
+        cleanup_generated_image(&workspace, &output);
+        if bytes.len() as u64 != result["bytes"].as_u64().unwrap_or_default() {
+            return ToolOutcome::error("the generated image bytes did not match Core's metadata");
+        }
+        let extension = match media_type {
+            "image/png" => "png",
+            "image/jpeg" => "jpg",
+            _ => "webp",
+        };
+        let record = match self.keep_attachment(
+            scope,
+            &format!("generated-image.{extension}"),
+            Some(media_type),
+            &bytes,
+        ) {
+            Ok(record) => record,
+            Err(error) => return ToolOutcome::error(error),
+        };
+        let usage = &result["usage"];
+        let number = |key: &str| usage[key].as_u64().unwrap_or_default();
+        let usage = json!({
+            "inputTokens": number("inputTokens"),
+            "outputTokens": number("outputTokens"),
+            "cachedInputTokens": number("cachedInputTokens"),
+            "reasoningTokens": number("reasoningTokens"),
+            "totalTokens": number("totalTokens"),
+            "costMicros": number("costMicros"),
+            "costUnknown": usage["costUnknown"].as_bool().unwrap_or(true),
+        });
+        ToolOutcome::ok(
+            json!({
+                "ok": true,
+                "image": {
+                    "id": record.id,
+                    "url": record.url(),
+                    "width": width,
+                    "height": height,
+                    "mediaType": media_type,
+                    "usage": usage,
+                }
+            })
+            .to_string(),
+        )
+    }
+
     fn connector_list(&self, marble: &PrismMarble) -> ToolOutcome {
         let state = self.lock_state();
         let connectors: Vec<&crate::connectors::Connector> = state
@@ -4607,7 +4800,138 @@ fn desktop_workspace(
 mod tests {
     use super::*;
 
-    fn test_pool(root: &std::path::Path) -> Arc<PrismPool> {
+    fn generated_test_png() -> Vec<u8> {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+            .unwrap()
+    }
+
+    #[test]
+    fn generated_image_validation_checks_type_dimensions_and_symlinks() {
+        let root =
+            std::env::temp_dir().join(format!("marble-media-valid-{}", crate::next_request_id()));
+        let directory = root.join(".marble-media");
+        std::fs::create_dir_all(&directory).unwrap();
+        let file = directory.join("generated.png");
+        std::fs::write(&file, generated_test_png()).unwrap();
+        let bytes = validated_generated_image(&file, "image/png", 1, 1).unwrap();
+        assert_eq!(bytes.len() as u64, 70);
+        assert!(
+            validated_generated_image(&file, "image/jpeg", 1, 1)
+                .unwrap_err()
+                .contains("type")
+        );
+        assert!(
+            validated_generated_image(&file, "image/png", 2, 1)
+                .unwrap_err()
+                .contains("dimensions")
+        );
+        #[cfg(unix)]
+        {
+            let linked = directory.join("linked.png");
+            std::os::unix::fs::symlink(&file, &linked).unwrap();
+            assert!(
+                validated_generated_image(&linked, "image/png", 1, 1)
+                    .unwrap_err()
+                    .contains("regular file")
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn media_generation_validates_core_output_and_attaches_it() {
+        if std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let root =
+            std::env::temp_dir().join(format!("marble-media-tool-{}", crate::next_request_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let fake_core = root.join("fake-core.py");
+        std::fs::write(
+            &fake_core,
+            r#"#!/usr/bin/env python3
+import base64
+import json
+import os
+import sys
+
+png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+for line in sys.stdin:
+    request = json.loads(line)
+    if request.get("method") == "initialize":
+        result = {}
+    elif request.get("method") == "media/generate_image":
+        params = request["params"]
+        output = os.path.join(params["workspace"], params["outputPath"])
+        os.makedirs(os.path.dirname(output), exist_ok=True)
+        fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as target:
+            target.write(png)
+        with open(os.path.join(params["workspace"], ".workspace-used"), "w") as marker:
+            marker.write("yes")
+        result = {
+            "ok": True,
+            "path": params["outputPath"],
+            "width": 1,
+            "height": 1,
+            "mediaType": "image/png",
+            "bytes": len(png),
+            "usage": {"inputTokens": 3, "outputTokens": 2, "totalTokens": 5, "costMicros": 0, "costUnknown": True},
+        }
+    else:
+        result = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}) + "\n")
+    sys.stdout.flush()
+"#,
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&fake_core, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let pool = test_pool_with_core(&root, Some(fake_core));
+        let chat_workspace = root
+            .join("conversation-sessions")
+            .join("chat-media")
+            .join("workspace");
+        std::fs::create_dir_all(&chat_workspace).unwrap();
+        pool.lock_state()
+            .conversation_mut("chat-media")
+            .private_storage = true;
+        let scope = ToolScope::new("chat-media", "task-media");
+        let outcome = pool.media_generate_image(
+            &root,
+            &scope,
+            &json!({"prompt":"draw a small diagram","size":"1024x1024","purpose":"test"}),
+        );
+        assert!(!outcome.is_error, "{}", outcome.text);
+        let value: Value = serde_json::from_str(&outcome.text).unwrap();
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["image"]["width"], 1);
+        assert_eq!(value["image"]["mediaType"], "image/png");
+        assert_eq!(value["image"]["usage"]["costUnknown"], true);
+        assert!(
+            value["image"]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("/api/attachments/")
+        );
+        assert!(!root.join(".marble-media").exists());
+        assert!(!chat_workspace.join(".marble-media").exists());
+        assert!(chat_workspace.join(".workspace-used").is_file());
+        assert!(!root.join(".workspace-used").exists());
+        let attachments = pool.lock_state().reply_attachments["task-media"].clone();
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].size_bytes, 70);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn test_pool_with_core(root: &std::path::Path, core_binary: Option<PathBuf>) -> Arc<PrismPool> {
         let store = Arc::new(crate::store::StateStore::in_data_dir(root));
         let state = Arc::new(std::sync::Mutex::new(crate::state::ProductState::default()));
         let events = crate::events::EventBus::default();
@@ -4621,6 +4945,7 @@ mod tests {
         Arc::new(
             PrismPool::new(crate::prism::PrismPoolParts {
                 factory: Arc::new(|| panic!("skill saves never start an engine")),
+                core_binary,
                 cwd: root.to_path_buf(),
                 sessions: root.join("sessions"),
                 state,
@@ -4633,6 +4958,10 @@ mod tests {
             })
             .with_cli_manager(cli),
         )
+    }
+
+    fn test_pool(root: &std::path::Path) -> Arc<PrismPool> {
+        test_pool_with_core(root, None)
     }
 
     fn save_args(files: Value) -> Value {
@@ -5377,6 +5706,7 @@ mod tests {
             factory: Arc::new(|| -> std::process::Command {
                 panic!("tool routing must not start an engine")
             }),
+            core_binary: None,
             cwd: workspace.clone(),
             sessions: root.join("sessions"),
             state: Arc::new(Mutex::new(state)),

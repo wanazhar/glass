@@ -16,16 +16,51 @@ pub fn call(
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
+    call_impl(binary, cwd, storage, method, params, CALL_TIMEOUT, false)
+}
+
+/// Run `method` against a fresh Core runtime with an explicit total bound.
+/// Media generation is the user of this form because providers can take much
+/// longer than a status/list request while still needing a hard outer limit.
+pub fn call_with_timeout(
+    binary: &Path,
+    cwd: &Path,
+    storage: &Path,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Value, String> {
+    call_impl(binary, cwd, storage, method, params, timeout, true)
+}
+
+fn call_impl(
+    binary: &Path,
+    cwd: &Path,
+    storage: &Path,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+    total: bool,
+) -> Result<Value, String> {
     std::fs::create_dir_all(storage).map_err(|error| error.to_string())?;
     let mut client = RuntimeClient::spawn(binary, cwd).map_err(|error| error.to_string())?;
+    let deadline = Instant::now() + timeout.max(Duration::from_secs(1));
     let init = client
         .initialize_mixed(storage)
         .map_err(|error| error.to_string())?;
-    wait(&client, &init)?;
+    if total {
+        wait_until(&client, &init, deadline)?;
+    } else {
+        wait(&client, &init, timeout)?;
+    }
     let id = client
         .request(method, params)
         .map_err(|error| error.to_string())?;
-    wait(&client, &id)
+    if total {
+        wait_until(&client, &id, deadline)
+    } else {
+        wait(&client, &id, timeout)
+    }
 }
 
 /// Run `method` inside a fresh Core session in `cwd`, for requests such as
@@ -42,23 +77,26 @@ pub fn call_in_session(
     let init = client
         .initialize_mixed(storage)
         .map_err(|error| error.to_string())?;
-    wait(&client, &init)?;
+    wait(&client, &init, CALL_TIMEOUT)?;
     let open = client
         .request(
             "session/new",
             serde_json::json!({"cwd": cwd, "toolMode": "local"}),
         )
         .map_err(|error| error.to_string())?;
-    let session = wait(&client, &open)?;
+    let session = wait(&client, &open, CALL_TIMEOUT)?;
     params["sessionId"] = session["sessionId"].clone();
     let id = client
         .request(method, params)
         .map_err(|error| error.to_string())?;
-    wait(&client, &id)
+    wait(&client, &id, CALL_TIMEOUT)
 }
 
-fn wait(client: &RuntimeClient, id: &str) -> Result<Value, String> {
-    let deadline = Instant::now() + CALL_TIMEOUT;
+fn wait(client: &RuntimeClient, id: &str, timeout: Duration) -> Result<Value, String> {
+    wait_until(client, id, Instant::now() + timeout)
+}
+
+fn wait_until(client: &RuntimeClient, id: &str, deadline: Instant) -> Result<Value, String> {
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
         let Some(frame) = client
             .recv_timeout(left)

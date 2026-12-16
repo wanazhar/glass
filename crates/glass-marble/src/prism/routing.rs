@@ -2056,6 +2056,13 @@ Task:
             &options,
         );
         if navigation.is_error {
+            crate::browser_handoff::resolve_browser_launch_failure(
+                &self.state,
+                self.store.as_deref(),
+                &self.events,
+                None,
+                Some(&handoff.id),
+            );
             return ToolOutcome::error(format!(
                 "the sign-in page could not be opened: {}",
                 navigation.text

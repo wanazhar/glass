@@ -631,6 +631,7 @@ impl Desktop {
             "lifecycle": session.lifecycle.as_str(),
             "profileId": session.profile_id,
             "displayId": session.display,
+            "xauthorityPath": session.directory.join("Xauthority"),
             "workspaceRoot": session.workspace,
             "lease": session.lease.as_str(),
             "width": WIDTH,
@@ -688,6 +689,10 @@ impl Desktop {
             object.insert("lifecycle".into(), json!(session.lifecycle.as_str()));
             object.insert("profileId".into(), json!(session.profile_id));
             object.insert("displayId".into(), json!(session.display));
+            object.insert(
+                "xauthorityPath".into(),
+                json!(session.directory.join("Xauthority")),
+            );
             object.insert("workspaceRoot".into(), json!(session.workspace));
             object.insert("lease".into(), json!(session.lease.as_str()));
             object.insert("width".into(), json!(WIDTH));

@@ -11,9 +11,10 @@ use crate::attachments::{AttachmentRecord, AttachmentStore};
 use crate::state::{HandoffEntry, TranscriptEntry};
 use crate::toolbook;
 use crate::tools::{
-    CHART_CREATE, CONNECTOR_CALL, CONNECTOR_LIST, MARBLE_ASK, MARBLE_DELEGATE, MARBLE_HANDOFF,
-    MARBLE_LIST, REPLY_ATTACH, ROUTINE_CREATE, ROUTINE_DELETE, ROUTINE_LIST, ROUTINE_UPDATE,
-    SCREEN_CAPTURE, SKILL_RUN, SKILL_SAVE, TOOLS_DESCRIBE, TOOLS_LIST, TOOLS_TIP, ToolOutcome,
+    BROWSER_SIGN_IN_HANDOFF, CHART_CREATE, CONNECTOR_CALL, CONNECTOR_LIST, CONNECTOR_OAUTH_START,
+    MARBLE_ASK, MARBLE_DELEGATE, MARBLE_HANDOFF, MARBLE_LIST, MEMORY_RECALL, MEMORY_REMEMBER,
+    REPLY_ATTACH, ROUTINE_CREATE, ROUTINE_DELETE, ROUTINE_LIST, ROUTINE_UPDATE, SCREEN_CAPTURE,
+    SKILL_RUN, SKILL_SAVE, TOOLS_DESCRIBE, TOOLS_LIST, TOOLS_TIP, TRANSCRIPT_SEARCH, ToolOutcome,
     ToolScope,
 };
 use crate::worker::now_millis;
@@ -62,6 +63,29 @@ pub(crate) fn ticket_session(
     } else {
         None
     }
+}
+
+fn scope_conversation_fallback(state: &crate::state::ProductState, marble_id: &str) -> String {
+    state
+        .prism
+        .get(marble_id)
+        .map(|marble| marble.conversation_id.clone())
+        .filter(|conversation| !conversation.is_empty())
+        .or_else(|| {
+            state
+                .conversations
+                .iter()
+                .find(|conversation| !conversation.archived)
+                .map(|conversation| conversation.id.clone())
+        })
+        .unwrap_or_default()
+}
+
+fn sign_in_host(origin: &str) -> String {
+    url::Url::parse(origin)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| origin.to_string())
 }
 
 /// One routed turn: who asked, where the answer goes, and the ask chain.
@@ -349,6 +373,13 @@ impl PrismPool {
             SKILL_RUN => self.skill_run(&marble, root, arguments),
             CONNECTOR_LIST => self.connector_list(&marble),
             CONNECTOR_CALL => self.connector_call(&marble, arguments),
+            CONNECTOR_OAUTH_START => self.connector_oauth_start(&marble, arguments),
+            BROWSER_SIGN_IN_HANDOFF => {
+                self.browser_sign_in_handoff(&marble, root, scope, arguments)
+            }
+            MEMORY_RECALL => self.memory_recall(&marble, scope, arguments),
+            MEMORY_REMEMBER => self.memory_remember(&marble, scope, arguments),
+            TRANSCRIPT_SEARCH => self.transcript_search(arguments),
             name if crate::desktop::DESKTOP_TOOLS.contains(&name) => self
                 .desktop
                 .as_ref()
@@ -564,6 +595,415 @@ impl PrismPool {
         ToolOutcome::ok(json!({"ok":true,"deleted":true}).to_string())
     }
 
+    fn memory_recall(
+        &self,
+        marble: &PrismMarble,
+        scope: &ToolScope,
+        arguments: &Value,
+    ) -> ToolOutcome {
+        let query = arguments["query"].as_str().unwrap_or_default().trim();
+        if query.is_empty() {
+            return ToolOutcome::error("query is required");
+        }
+        let kinds = arguments
+            .get("kinds")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let limit = arguments
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(8)
+            .clamp(1, 50) as usize;
+        let state = self.lock_state();
+        let thread = state.task_threads.get(&scope.task_id).map(String::as_str);
+        let hits = state
+            .memory
+            .search(query, &kinds, Some(&marble.id), limit, thread);
+        ToolOutcome::ok(json!({"hits":hits}).to_string())
+    }
+
+    fn memory_remember(
+        &self,
+        marble: &PrismMarble,
+        scope: &ToolScope,
+        arguments: &Value,
+    ) -> ToolOutcome {
+        let text = arguments["text"].as_str().unwrap_or_default();
+        let kind = arguments
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("fact");
+        let metadata = arguments.get("metadata").cloned();
+        let (outcome, snapshot) = {
+            let mut state = self.lock_state();
+            let outcome = state.memory.remember_with_metadata(
+                text,
+                kind,
+                &scope.conversation_id,
+                true,
+                &marble.id,
+                metadata,
+            );
+            if outcome.is_ok() {
+                state.bump();
+            }
+            (outcome, state.clone())
+        };
+        match outcome {
+            Ok(fact) => {
+                self.persist(&snapshot);
+                self.events.publish(
+                    &scope.conversation_id,
+                    &scope.task_id,
+                    "memory",
+                    json!({"remembered":fact.id,"kind":fact.kind}),
+                );
+                ToolOutcome::ok(json!({"ok":true,"memory":fact}).to_string())
+            }
+            Err(error) => ToolOutcome::error(error),
+        }
+    }
+
+    fn transcript_search(&self, arguments: &Value) -> ToolOutcome {
+        let query = arguments["query"].as_str().unwrap_or_default().trim();
+        if query.is_empty() {
+            return ToolOutcome::error("query is required");
+        }
+        let limit = arguments
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(10)
+            .clamp(1, 30) as usize;
+        let conversation = arguments
+            .get("conversationId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let before = arguments.get("before").and_then(Value::as_u64).unwrap_or(0);
+        let state = self.lock_state();
+        let hits = state
+            .search_transcript(query, 100)
+            .into_iter()
+            .filter(|entry| conversation.is_empty() || entry.conversation_id == conversation)
+            .filter(|entry| before == 0 || entry.at < before)
+            .take(limit)
+            .map(|entry| {
+                let snippet: String = entry.text.chars().take(500).collect();
+                json!({
+                    "conversationId":entry.conversation_id,
+                    "entryId":entry.id,
+                    "turnId":entry.task_id,
+                    "createdAt":entry.at,
+                    "speaker":if entry.speaker.is_empty(){entry.kind.clone()}else{entry.speaker.clone()},
+                    "snippet":snippet,
+                })
+            })
+            .collect::<Vec<_>>();
+        ToolOutcome::ok(json!({"hits":hits}).to_string())
+    }
+
+    fn connector_oauth_start(&self, marble: &PrismMarble, arguments: &Value) -> ToolOutcome {
+        let wanted = arguments["connector"].as_str().unwrap_or_default().trim();
+        if wanted.is_empty() {
+            return ToolOutcome::error("connector is required");
+        }
+        let connector = {
+            let state = self.lock_state();
+            state
+                .connectors
+                .iter()
+                .find(|connector| {
+                    connector.marble_id == marble.id
+                        && (connector.id == wanted || connector.name.eq_ignore_ascii_case(wanted))
+                })
+                .cloned()
+        };
+        let Some(connector) = connector else {
+            return ToolOutcome::error("unknown connector for this Marble");
+        };
+        if crate::oauth::OAuthProvider::for_connector_kind(&connector.kind).is_none() {
+            return ToolOutcome::error("this connector does not use host-run OAuth");
+        }
+        let Some(store) = self.store.as_deref() else {
+            return ToolOutcome::error("connector storage is unavailable");
+        };
+        let port = self.oauth_redirect_port();
+        if port == 0 {
+            return ToolOutcome::error("the Marble HTTP listener is not ready for OAuth");
+        }
+        let redirect_uri = format!("http://127.0.0.1:{port}/api/oauth/callback");
+        let (state_value, authorization_url, expires_at) =
+            match crate::oauth::start_flow(store, &connector, &redirect_uri) {
+                Ok(flow) => flow,
+                Err(error) => return ToolOutcome::error(glass_redaction::redact_text(&error)),
+            };
+        let flow_id = format!("oauth-{}", crate::next_request_id());
+        let (flow, snapshot) = {
+            let mut state = self.lock_state();
+            let now = now_millis();
+            let superseded = state
+                .oauth_flows
+                .iter_mut()
+                .filter(|flow| flow.connector_id == connector.id && flow.status == "pending")
+                .map(|flow| {
+                    flow.status = "cancelled".into();
+                    flow.resolved_at = now;
+                    (flow.id.clone(), flow.state.clone())
+                })
+                .collect::<Vec<_>>();
+            for (old_id, old_state) in superseded {
+                crate::oauth::clear_pending_secret(store, &old_state);
+                state.resolve_human_actions("connectorOAuth", "oauthId", &old_id, "cancelled");
+            }
+            let flow = crate::accounts::OAuthFlowRecord {
+                id: flow_id,
+                connector_id: connector.id.clone(),
+                marble_id: connector.marble_id.clone(),
+                provider: connector.kind.clone(),
+                authorization_url,
+                state: state_value,
+                redirect_uri,
+                status: "pending".into(),
+                account: None,
+                error: String::new(),
+                created_at: now,
+                expires_at,
+                resolved_at: 0,
+            };
+            state.oauth_flows.push(flow.clone());
+            if let Some(stored) = state
+                .connectors
+                .iter_mut()
+                .find(|stored| stored.id == connector.id)
+            {
+                stored.auth.status = "pending".into();
+                stored.auth.message = "Finish sign-in in the inline browser frame.".into();
+                stored.updated_at = now;
+            }
+            let action_conversation = scope_conversation_fallback(&state, &marble.id);
+            state.push_human_action(
+                "connectorOAuth",
+                &format!("Connect {}", connector.name),
+                "Open the authorization page inline and approve access. The host stores tokens only in its encrypted vault.",
+                &action_conversation,
+                "",
+                json!({
+                    "oauthId":flow.id,
+                    "connectorId":connector.id,
+                    "provider":connector.kind,
+                }),
+            );
+            state.bump();
+            (flow, state.clone())
+        };
+        self.persist(&snapshot);
+        self.events.publish(
+            "",
+            "",
+            "connector.oauth.started",
+            json!({"oauthId":flow.id,"connectorId":connector.id}),
+        );
+        let mut response = flow.response();
+        if let Some(display) = response.get_mut("display").and_then(Value::as_object_mut) {
+            let session = self.desktop.as_ref().and_then(|desktop| {
+                desktop.api_status()["sessionId"]
+                    .as_str()
+                    .filter(|session| !session.is_empty())
+                    .map(str::to_owned)
+            });
+            display.insert("desktopSessionId".into(), json!(session));
+        }
+        ToolOutcome::ok(response.to_string())
+    }
+
+    fn browser_sign_in_handoff(
+        &self,
+        marble: &PrismMarble,
+        root: &Path,
+        scope: &ToolScope,
+        arguments: &Value,
+    ) -> ToolOutcome {
+        let origin = match crate::accounts::normalize_origin(
+            arguments["origin"].as_str().unwrap_or_default(),
+        ) {
+            Ok(origin) => origin,
+            Err(error) => return ToolOutcome::error(error),
+        };
+        let prompt = arguments["prompt"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(1000)
+            .collect::<String>();
+        let Some(browser) = self.browser.as_ref() else {
+            return ToolOutcome::error("browser session is unavailable");
+        };
+        let (profile, handoff, snapshot) = {
+            let mut state = self.lock_state();
+            if state
+                .browser_profiles
+                .iter()
+                .all(|profile| profile.marble_id != marble.id)
+            {
+                let name = crate::accounts::default_profile_name(&marble.id);
+                if let Ok(profile) = crate::accounts::new_browser_profile(&marble.id, &name) {
+                    state.browser_profiles.push(profile);
+                }
+            }
+            let Some(index) = state
+                .browser_profiles
+                .iter()
+                .position(|profile| profile.marble_id == marble.id)
+            else {
+                return ToolOutcome::error("browser profile storage is unavailable");
+            };
+            state.browser_profiles[index].last_used_at = now_millis();
+            let profile = state.browser_profiles[index].clone();
+            let mut handoff = crate::accounts::new_sign_in_handoff(
+                &marble.id,
+                &profile.id,
+                &origin,
+                Some(&scope.conversation_id),
+                Some(&scope.task_id),
+            );
+            if let Some(desktop) = &self.desktop {
+                let status = desktop.api_status();
+                handoff.desktop_session_id = status["sessionId"]
+                    .as_str()
+                    .filter(|session| !session.is_empty())
+                    .map(str::to_owned);
+                if status["available"].as_bool().unwrap_or(false) {
+                    handoff.status = "active".into();
+                }
+            }
+            state.sign_in_handoffs.push(handoff.clone());
+            let body = if prompt.is_empty() {
+                format!(
+                    "Marble needs the signed-in browser session for {}. Use the inline browser frame; passwords and codes stay with you.",
+                    handoff.origin
+                )
+            } else {
+                prompt.clone()
+            };
+            state.push_human_action(
+                "signInHandoff",
+                &format!("Sign in to {}", sign_in_host(&handoff.origin)),
+                &body,
+                &scope.conversation_id,
+                &scope.task_id,
+                json!({
+                    "signInHandoffId":handoff.id,
+                    "profileId":handoff.profile_id,
+                    "origin":handoff.origin,
+                }),
+            );
+            state.bump();
+            (profile, handoff, state.clone())
+        };
+        let status = self.desktop.as_ref().map(|desktop| desktop.api_status());
+        let display = status
+            .as_ref()
+            .and_then(|status| status["displayId"].as_str())
+            .map(str::to_owned)
+            .or_else(|| std::env::var("DISPLAY").ok());
+        let xauthority = status
+            .as_ref()
+            .and_then(|status| status["xauthorityPath"].as_str())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("XAUTHORITY").map(PathBuf::from));
+        let options = crate::browser::BrowserSessionOptions {
+            profile: Some(profile.path_safe_name.clone()),
+            headed: display.is_some(),
+            display,
+            xauthority,
+        };
+        let (restricted, hosts) = snapshot.control.browser_policy();
+        let navigation = browser.execute_configured_with_options(
+            root,
+            "glass.browser.navigate",
+            json!({"url":origin}),
+            restricted,
+            &hosts,
+            &options,
+        );
+        if navigation.is_error {
+            return ToolOutcome::error(format!(
+                "the sign-in page could not be opened: {}",
+                navigation.text
+            ));
+        }
+        self.persist(&snapshot);
+        self.events.publish(
+            &scope.conversation_id,
+            &scope.task_id,
+            "signInHandoff.created",
+            json!({"handoff":handoff}),
+        );
+        let deadline = handoff.expires_at;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let now = now_millis();
+            let (status, snapshot) = {
+                let mut state = self.lock_state();
+                let mut expired = false;
+                if let Some(stored) = state
+                    .sign_in_handoffs
+                    .iter_mut()
+                    .find(|stored| stored.id == handoff.id)
+                    && crate::accounts::handoff_open(&stored.status)
+                    && stored.expires_at <= now
+                {
+                    stored.status = "expired".into();
+                    stored.resolved_at = now;
+                    expired = true;
+                }
+                if expired {
+                    state.resolve_human_actions(
+                        "signInHandoff",
+                        "signInHandoffId",
+                        &handoff.id,
+                        "expired",
+                    );
+                    state.bump();
+                }
+                let status = state
+                    .sign_in_handoffs
+                    .iter()
+                    .find(|stored| stored.id == handoff.id)
+                    .map(|stored| stored.status.clone())
+                    .unwrap_or_else(|| "cancelled".into());
+                (status, expired.then(|| state.clone()))
+            };
+            if let Some(snapshot) = snapshot {
+                self.persist(&snapshot);
+            }
+            match status.as_str() {
+                "completed" => {
+                    return ToolOutcome::ok(
+                        json!({"ok":true,"status":"completed","handoffId":handoff.id,"origin":handoff.origin})
+                            .to_string(),
+                    );
+                }
+                "cancelled" => {
+                    return ToolOutcome::error("the person cancelled the browser sign-in handoff");
+                }
+                "expired" => {
+                    return ToolOutcome::error("the browser sign-in handoff expired");
+                }
+                _ if now > deadline => {
+                    return ToolOutcome::error("the browser sign-in handoff expired");
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn connector_list(&self, marble: &PrismMarble) -> ToolOutcome {
         let state = self.lock_state();
         let connectors: Vec<&crate::connectors::Connector> = state
@@ -651,13 +1091,18 @@ impl PrismPool {
             state.clone()
         };
         self.persist(&snapshot);
-        let result = crate::connectors::call_bridge_tool(
-            store,
-            &marble.id,
-            &connector,
-            tool,
-            &arguments_value,
-        );
+        let result =
+            match crate::oauth::call_connector_tool(store, &connector, tool, &arguments_value) {
+                Ok(Some(result)) => Ok(result),
+                Ok(None) => crate::connectors::call_bridge_tool(
+                    store,
+                    &marble.id,
+                    &connector,
+                    tool,
+                    &arguments_value,
+                ),
+                Err(error) => Err(error),
+            };
         let snapshot = {
             let mut state = self.lock_state();
             if let Some(stored) = state

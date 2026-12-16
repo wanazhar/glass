@@ -719,6 +719,9 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     // behaviour is a question about the manifest, not about a file path.
     let crate_map = glass_marble::CrateMap::load(cwd);
     let listener = TcpListener::bind((host, port)).map_err(MarbleError::Io)?;
+    if let Ok(address) = listener.local_addr() {
+        prism.set_oauth_redirect_port(address.port());
+    }
     let server = MarbleServer::new(MarbleServerParts {
         listener,
         state: Arc::clone(&state),
@@ -732,6 +735,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     })
     .with_steer_sink(pool.steer)
     .with_prism(Arc::clone(&prism))
+    .with_browser_pool(browser.clone())
     .with_desktop(desktop.clone())
     .with_crates(crate_map)
     .with_core_binary(core_binary(cli));

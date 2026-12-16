@@ -71,6 +71,9 @@ fn credential_request_patterns() -> &'static [regex::Regex] {
             format!(
                 r"(?i)\b(?:i|we)\s+(?:need|require)\s+(?:(?:your|the)\s+)?\b{term}\b"
             ),
+            format!(
+                r"(?i)\b(?:what|which)\b[^?.!\n]{{0,100}}(?:\b{term}\b[^?.!\n]{{0,100}}\b(?:use|enter|type|provide|paste|input|supply|share|send|give|submit)\b|\b(?:use|enter|type|provide|paste|input|supply|share|send|give|submit)\b[^?.!\n]{{0,100}}\b{term}\b)"
+            ),
             r"(?i)\b(?:choose|set|create)\s+(?:(?:a|your|the|new)\s+){0,2}(?:password|passphrase|pin)\b".to_owned(),
             format!(r"(?i)\b{term}\s+(?:is\s+)?(?:required|needed)\b"),
             format!(r"(?i)^\s*(?:please\s+)?\b{term}\b[\s?.!,]*(?:please[\s?.!,]*)?$"),
@@ -86,9 +89,27 @@ fn credential_request_patterns() -> &'static [regex::Regex] {
 /// the password?"); those answers are ordinary choices and must not be hidden
 /// from the agent, so detection looks for request wording rather than the
 /// noun alone.
+fn credential_decision_requests_value(clause: &str) -> bool {
+    if !decision_question_opening(clause) {
+        return false;
+    }
+    let term = CREDENTIAL_TERM;
+    let choose_value = format!(
+        r"(?i)^\s*(?:what|which)\b[^?.!\n]{{0,100}}\b{term}\b[^?.!\n]{{0,100}}\b(?:use|enter|type|provide|paste|input|supply|share|send|give|submit)\b|^\s*(?:what|which)\b[^?.!\n]{{0,100}}\b(?:use|enter|type|provide|paste|input|supply|share|send|give|submit)\b[^?.!\n]{{0,100}}\b{term}\b"
+    );
+    let owner_entry = format!(
+        r"(?i)^\s*(?:do\s+you\s+(?:want|prefer)|would\s+you\s+(?:like|prefer))\b[^?.!\n]{{0,100}}\b(?:enter|type|provide|paste|input|supply)\b[^?.!\n]{{0,100}}\b{term}\b"
+    );
+    [choose_value, owner_entry].iter().any(|pattern| {
+        regex::Regex::new(pattern)
+            .expect("credential decision-value pattern compiles")
+            .is_match(clause)
+    })
+}
+
 pub fn asks_for_credential(text: &str) -> bool {
     credential_clause_pattern().split(text).any(|clause| {
-        !decision_question_opening(clause)
+        (!decision_question_opening(clause) || credential_decision_requests_value(clause))
             && credential_request_patterns()
                 .iter()
                 .any(|pattern| pattern.is_match(clause))
@@ -103,6 +124,7 @@ pub fn credential_prompt_present(question: &str, header: &str) -> bool {
     asks_for_credential(question)
         || (asks_for_credential(header)
             && !(decision_question_opening(question)
+                && !credential_decision_requests_value(question)
                 && credential_label_pattern().is_match(header)))
 }
 
@@ -879,6 +901,9 @@ mod tests {
             "API key, please",
             "Should I continue? Enter the password.",
             "Should I continue, and if so enter the new password?",
+            "What password should I use?",
+            "Do you want to enter your password?",
+            "Which API key should I use?",
         ] {
             assert!(asks_for_credential(text), "{text}");
         }
@@ -887,9 +912,6 @@ mod tests {
             "Do you want keyboard shortcuts?",
             "Should I reset the password?",
             "Should I provide the password?",
-            "What password should I use?",
-            "Do you want to enter your password?",
-            "Which API key should I use?",
             "What should I do about the expired token?",
         ] {
             assert!(!asks_for_credential(text), "{text}");

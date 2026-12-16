@@ -60,6 +60,16 @@ pub const SKILL_RUN: &str = "glass.skill.run";
 pub const CONNECTOR_LIST: &str = "glass.connector.list";
 /// Call one tool on a connector this Marble is explicitly granted to use.
 pub const CONNECTOR_CALL: &str = "glass.connector.call";
+/// Recall durable memories relevant to one query.
+pub const MEMORY_RECALL: &str = "glass.memory.recall";
+/// Save one durable memory explicitly.
+pub const MEMORY_REMEMBER: &str = "glass.memory.remember";
+/// Search the local transcript history.
+pub const TRANSCRIPT_SEARCH: &str = "glass.transcript.search";
+/// Start host-run OAuth for one connector and surface the inline handoff.
+pub const CONNECTOR_OAUTH_START: &str = "glass.connector.oauth.start";
+/// Ask the owner to complete browser sign-in inside the live desktop frame.
+pub const BROWSER_SIGN_IN_HANDOFF: &str = "glass.browser.sign_in_handoff";
 
 /// Tools the Marble host answers itself; none of them touches the workspace
 /// beyond its own reply artifacts, so they need no approval card.
@@ -82,6 +92,11 @@ pub const MARBLE_TOOLS: &[&str] = &[
     SKILL_RUN,
     CONNECTOR_LIST,
     CONNECTOR_CALL,
+    CONNECTOR_OAUTH_START,
+    BROWSER_SIGN_IN_HANDOFF,
+    MEMORY_RECALL,
+    MEMORY_REMEMBER,
+    TRANSCRIPT_SEARCH,
     crate::desktop::DESKTOP_STATUS,
     crate::desktop::DESKTOP_SCREENSHOT,
     crate::desktop::DESKTOP_OBSERVE,
@@ -272,6 +287,8 @@ pub fn is_write_tool(name: &str) -> bool {
                 | SKILL_SAVE
                 | SKILL_RUN
                 | CONNECTOR_CALL
+                | CONNECTOR_OAUTH_START
+                | MEMORY_REMEMBER
         )
 }
 
@@ -702,6 +719,52 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
+            name: MEMORY_RECALL.into(),
+            description: "Search durable memory for facts, behavior rules, workstreams, or people relevant to the current work. Use this before saying you do not remember something."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "query":{"type":"string","maxLength":500},
+                    "kinds":{"type":"array","maxItems":6,"items":{"type":"string","enum":["fact","preference","role","behaviorRule","workstream","person"]}},
+                    "limit":{"type":"integer","minimum":1,"maximum":50}
+                },
+                "required":["query"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: MEMORY_REMEMBER.into(),
+            description: "Save one durable memory explicitly: a fact, preference, role, behaviorRule, workstream, or person. Never save passwords, tokens, keys, or other credentials."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "text":{"type":"string","maxLength":2000},
+                    "kind":{"type":"string","enum":["fact","preference","role","behaviorRule","workstream","person"]},
+                    "metadata":{"type":"object","description":"Safe structured provenance such as confidence, repositories, state, names, or roles; never credentials."}
+                },
+                "required":["text"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: TRANSCRIPT_SEARCH.into(),
+            description: "Search prior chat transcripts for one exact or approximate text query. Use it to recover decisions and context that predate the current turn."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "query":{"type":"string","maxLength":500},
+                    "conversationId":{"type":"string"},
+                    "before":{"type":"integer"},
+                    "limit":{"type":"integer","minimum":1,"maximum":30}
+                },
+                "required":["query"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
             name: MARBLE_LIST.into(),
             description: "List the other Marbles: name, role, whether each is free, what tools \
                  each has, and your routed tickets with their finished results."
@@ -926,6 +989,33 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
+            name: CONNECTOR_OAUTH_START.into(),
+            description: "Start host-run OAuth for one configured connector. This creates an inline sign-in action for the person and returns the authorization display metadata; tokens are never exposed to the model."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "connector":{"type":"string","maxLength":200,"description":"Connector id or exact name."}
+                },
+                "required":["connector"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: BROWSER_SIGN_IN_HANDOFF.into(),
+            description: "Pause this lane and ask the person to complete a browser sign-in in the live desktop frame. Use for interactive login or 2FA; never type passwords or one-time codes yourself."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "origin":{"type":"string","maxLength":2048,"description":"HTTPS origin that needs sign-in."},
+                    "prompt":{"type":"string","maxLength":1000,"description":"Short safe instruction shown to the person."}
+                },
+                "required":["origin"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
             name: REPLY_ATTACH.into(),
             description: "Attach a workspace image or file (PNG, JPEG, PDF, CSV, ...) to your \
                  reply. It shows in the chat as an inline image or a file card."
@@ -1004,6 +1094,8 @@ pub struct ToolRouter {
     /// Runs the Marble-owned tools when the host wires a roster behind it.
     ask: Option<MarbleHandler>,
     browser: Option<Arc<BrowserPool>>,
+    browser_profile: Option<String>,
+    browser_headed: bool,
     browser_restricted: bool,
     browser_hosts: Vec<String>,
     desktop: Option<Arc<crate::desktop::DesktopProxy>>,
@@ -1029,6 +1121,8 @@ impl ToolRouter {
             leases: PathLeases::shared(),
             ask: None,
             browser: None,
+            browser_profile: None,
+            browser_headed: false,
             browser_restricted: false,
             browser_hosts: Vec::new(),
             desktop: None,
@@ -1043,6 +1137,39 @@ impl ToolRouter {
     pub(crate) fn with_browser_opt(mut self, browser: Option<Arc<BrowserPool>>) -> Self {
         self.browser = browser;
         self
+    }
+
+    pub(crate) fn with_browser_session(mut self, profile: Option<String>, headed: bool) -> Self {
+        self.browser_profile = profile;
+        self.browser_headed = headed;
+        self
+    }
+
+    fn browser_options(&self) -> crate::browser::BrowserSessionOptions {
+        let mut options = crate::browser::BrowserSessionOptions {
+            profile: self.browser_profile.clone(),
+            headed: self.browser_headed,
+            ..Default::default()
+        };
+        if options.headed
+            && let Some(desktop) = &self.desktop
+        {
+            let status = desktop.api_status();
+            options.display = status
+                .get("displayId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| std::env::var("DISPLAY").ok());
+            options.xauthority = status
+                .get("xauthorityPath")
+                .and_then(Value::as_str)
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("XAUTHORITY").map(PathBuf::from));
+            if options.display.is_none() {
+                options.headed = false;
+            }
+        }
+        options
     }
 
     pub(crate) fn browser_tools(&self) -> Vec<crate::browser::BrowserTool> {
@@ -1182,6 +1309,8 @@ impl ToolRouter {
         let mut router = Self::new(root)?;
         router.ask = self.ask.clone();
         router.browser = self.browser.clone();
+        router.browser_profile = self.browser_profile.clone();
+        router.browser_headed = self.browser_headed;
         router.browser_restricted = self.browser_restricted;
         router.browser_hosts = self.browser_hosts.clone();
         router.desktop = self.desktop.clone();
@@ -1327,12 +1456,13 @@ impl ToolRouter {
                 .browser
                 .as_ref()
                 .map(|browser| {
-                    browser.execute_configured(
+                    browser.execute_configured_with_options(
                         &self.root,
                         name,
                         arguments.clone(),
                         self.browser_restricted,
                         &self.browser_hosts,
+                        &self.browser_options(),
                     )
                 })
                 .unwrap_or_else(|| {

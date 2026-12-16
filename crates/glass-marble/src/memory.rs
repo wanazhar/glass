@@ -630,7 +630,8 @@ impl MemoryState {
             let (granted, from_thread): (Vec<_>, Vec<_>) = self
                 .facts
                 .iter()
-                .filter_map(|fact| {
+                .enumerate()
+                .filter_map(|(index, fact)| {
                     let thread = group_thread?;
                     let granted = fact
                         .permitted_threads
@@ -641,14 +642,32 @@ impl MemoryState {
                         || (fact.owner == owner
                             && (granted
                                 || (!fact.explicit && fact.thread_id.as_deref() == Some(thread)))))
-                    .then_some((fact, granted || team_correction))
+                    .then_some((index, fact, granted))
                 })
-                .partition(|(_, granted)| *granted);
-            let permitted: Vec<_> = granted
+                .partition(|(_, _, granted)| *granted);
+            let mut eligible: Vec<_> = granted
                 .into_iter()
                 .chain(from_thread)
+                .map(|(index, fact, _)| (index, fact))
+                .collect();
+            eligible.sort_by(|(left_index, left), (right_index, right)| {
+                let left_correction = active_team_correction(left);
+                let right_correction = active_team_correction(right);
+                right_correction.cmp(&left_correction).then_with(|| {
+                    if left_correction && right_correction {
+                        right
+                            .updated_at
+                            .cmp(&left.updated_at)
+                            .then_with(|| right_index.cmp(left_index))
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+            });
+            let permitted: Vec<_> = eligible
+                .into_iter()
                 .take(12)
-                .map(|(fact, _)| (&fact.kind, &fact.text))
+                .map(|(_, fact)| (&fact.kind, &fact.text))
                 .collect();
             if !permitted.is_empty() {
                 instructions.push_str(&format!(
@@ -2355,6 +2374,23 @@ mod tests {
                 })),
             )
             .unwrap();
+        for index in 0..12 {
+            let fact = memory
+                .remember(
+                    &format!("thread fact {index}"),
+                    "fact",
+                    "chat",
+                    false,
+                    "ada",
+                )
+                .unwrap();
+            let fact = memory
+                .facts
+                .iter_mut()
+                .find(|candidate| candidate.id == fact.id)
+                .unwrap();
+            fact.thread_id = Some("group-one".into());
+        }
         memory
             .remember("ordinary shared fact", "fact", "chat", true, "")
             .unwrap();

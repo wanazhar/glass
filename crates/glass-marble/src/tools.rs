@@ -795,6 +795,75 @@ pub(crate) type BrowserSecurityHandoffHandler = std::sync::Arc<
         + Sync,
 >;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BrowserSecurityHandoffPoint {
+    BeforeCall,
+    AfterCall,
+}
+
+fn browser_security_requirement(
+    kind: crate::browser_challenge::BrowserSecurityChallengeKind,
+) -> &'static str {
+    match kind {
+        crate::browser_challenge::BrowserSecurityChallengeKind::Captcha => {
+            "an owner-only security check"
+        }
+        crate::browser_challenge::BrowserSecurityChallengeKind::TwoFactor => {
+            "a one-time verification code"
+        }
+        crate::browser_challenge::BrowserSecurityChallengeKind::Passkey => {
+            "passkey or security-key verification"
+        }
+    }
+}
+
+fn browser_security_handoff_completion_outcome(
+    point: BrowserSecurityHandoffPoint,
+    name: &str,
+    kind: crate::browser_challenge::BrowserSecurityChallengeKind,
+) -> ToolOutcome {
+    let requirement = browser_security_requirement(kind);
+    let action = crate::browser::is_act_tool(name);
+    match (point, action) {
+        (BrowserSecurityHandoffPoint::BeforeCall, true) => ToolOutcome::error(format!(
+            "the browser action was not run because the page required {requirement}; the person completed the handoff, so re-read fresh page state before acting"
+        )),
+        (BrowserSecurityHandoffPoint::BeforeCall, false) => ToolOutcome::ok(
+            "the person completed the browser security handoff; re-read fresh page state before acting"
+                .to_string(),
+        ),
+        (BrowserSecurityHandoffPoint::AfterCall, true) => ToolOutcome::error(format!(
+            "the browser action already ran, and the resulting page required {requirement}; the person completed the handoff, so re-read fresh page state before any further action"
+        )),
+        (BrowserSecurityHandoffPoint::AfterCall, false) => ToolOutcome::ok(format!(
+            "the browser tool call already completed, and the resulting page required {requirement}; the person completed the handoff, so re-read fresh page state before any further action"
+        )),
+    }
+}
+
+fn browser_security_handoff_error_outcome(
+    mut outcome: ToolOutcome,
+    point: BrowserSecurityHandoffPoint,
+    name: &str,
+) -> ToolOutcome {
+    let operation = if crate::browser::is_act_tool(name) {
+        "the browser action"
+    } else {
+        "the browser tool call"
+    };
+    match point {
+        BrowserSecurityHandoffPoint::BeforeCall => {
+            outcome.text.push_str(&format!("; {operation} was not run"));
+        }
+        BrowserSecurityHandoffPoint::AfterCall => {
+            outcome.text.push_str(&format!(
+                "; {operation} had already run, so re-read fresh page state before any further action"
+            ));
+        }
+    }
+    outcome
+}
+
 fn marble_schema(roster: &[String], description: &str) -> Value {
     if roster.is_empty() {
         json!({"type": "string", "description": description})
@@ -1917,44 +1986,29 @@ impl ToolRouter {
         scope: &ToolScope,
         name: &str,
         challenge: crate::browser_challenge::BrowserSecurityChallenge,
+        point: BrowserSecurityHandoffPoint,
     ) -> ToolOutcome {
         let mut challenge = challenge;
         challenge.profile = self.current_browser_profile();
         let Some(handler) = self.browser_security_handoff.as_ref() else {
-            return ToolOutcome::error(
-                "the browser page requires an owner-only security interaction, but this host cannot create the browser handoff",
+            return browser_security_handoff_error_outcome(
+                ToolOutcome::error(
+                    "the browser page requires an owner-only security interaction, but this host cannot create the browser handoff",
+                ),
+                point,
+                name,
             );
         };
         let outcome = handler(scope, &challenge);
         if outcome.is_error {
-            return outcome;
+            return browser_security_handoff_error_outcome(outcome, point, name);
         }
         // The owner's input deliberately bypasses model tool execution, so the
         // cached page evidence that triggered the handoff is stale. Refresh it
         // once before the lane continues; if the challenge is still present,
         // the next read/action will conservatively hand off again.
         let _ = browser.refresh_snapshot(&self.root, &self.browser_hosts, &self.browser_options());
-        let requirement = match challenge.kind {
-            crate::browser_challenge::BrowserSecurityChallengeKind::Captcha => {
-                "an owner-only security check"
-            }
-            crate::browser_challenge::BrowserSecurityChallengeKind::TwoFactor => {
-                "a one-time verification code"
-            }
-            crate::browser_challenge::BrowserSecurityChallengeKind::Passkey => {
-                "passkey or security-key verification"
-            }
-        };
-        if crate::browser::is_act_tool(name) {
-            ToolOutcome::error(format!(
-                "the browser action was not run because the page required {requirement}; the person completed the handoff, so read the page again before acting"
-            ))
-        } else {
-            ToolOutcome::ok(
-                "the person completed the browser security handoff; read the page again before acting"
-                    .to_string(),
-            )
-        }
+        browser_security_handoff_completion_outcome(point, name, challenge.kind)
     }
 
     fn attach_browser_files(&self, scope: &ToolScope, mut outcome: ToolOutcome) -> ToolOutcome {
@@ -2220,7 +2274,13 @@ impl ToolRouter {
                     let outcome = if let Some(challenge) =
                         self.browser_security_challenge_before_call(name, arguments)
                     {
-                        self.complete_browser_security_handoff(browser, scope, name, challenge)
+                        self.complete_browser_security_handoff(
+                            browser,
+                            scope,
+                            name,
+                            challenge,
+                            BrowserSecurityHandoffPoint::BeforeCall,
+                        )
                     } else {
                         match self.browser_arguments_with_vault_secrets(name, arguments) {
                             Ok(arguments) => {
@@ -2237,7 +2297,11 @@ impl ToolRouter {
                                         outcome.browser_security_challenge.clone()
                                 {
                                     self.complete_browser_security_handoff(
-                                        browser, scope, name, *challenge,
+                                        browser,
+                                        scope,
+                                        name,
+                                        *challenge,
+                                        BrowserSecurityHandoffPoint::AfterCall,
                                     )
                                 } else {
                                     outcome
@@ -2842,6 +2906,58 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn browser_security_handoff_post_call_text_never_claims_the_action_unrun() {
+        let post = browser_security_handoff_completion_outcome(
+            BrowserSecurityHandoffPoint::AfterCall,
+            "glass.browser.click",
+            crate::browser_challenge::BrowserSecurityChallengeKind::Captcha,
+        );
+        assert!(post.is_error, "{}", post.text);
+        assert!(post.text.contains("already ran"), "{}", post.text);
+        assert!(
+            post.text.contains("resulting page required"),
+            "{}",
+            post.text
+        );
+        assert!(post.text.contains("completed the handoff"), "{}", post.text);
+        assert!(
+            post.text
+                .contains("re-read fresh page state before any further action"),
+            "{}",
+            post.text
+        );
+        assert!(!post.text.contains("was not run"), "{}", post.text);
+
+        for handoff_result in [
+            "the person cancelled the browser security handoff",
+            "the browser security handoff expired",
+        ] {
+            let outcome = browser_security_handoff_error_outcome(
+                ToolOutcome::error(handoff_result),
+                BrowserSecurityHandoffPoint::AfterCall,
+                "glass.browser.click",
+            );
+            assert!(outcome.text.contains(handoff_result), "{}", outcome.text);
+            assert!(outcome.text.contains("had already run"), "{}", outcome.text);
+            assert!(
+                outcome
+                    .text
+                    .contains("re-read fresh page state before any further action"),
+                "{}",
+                outcome.text
+            );
+            assert!(!outcome.text.contains("was not run"), "{}", outcome.text);
+        }
+
+        let pre = browser_security_handoff_completion_outcome(
+            BrowserSecurityHandoffPoint::BeforeCall,
+            "glass.browser.click",
+            crate::browser_challenge::BrowserSecurityChallengeKind::Captcha,
+        );
+        assert!(pre.text.contains("was not run"), "{}", pre.text);
+    }
+
     #[cfg(unix)]
     #[test]
     fn browser_challenge_snapshot_hands_off_and_blocks_the_next_action() {
@@ -2907,7 +3023,7 @@ for line in sys.stdin:
 
         let snapshot = router.execute_scoped(&scope, "glass.browser.snapshot", &json!({}));
         assert!(!snapshot.is_error, "{}", snapshot.text);
-        assert!(snapshot.text.contains("read the page again"));
+        assert!(snapshot.text.contains("re-read fresh page state"));
 
         let click = router.execute_scoped(&scope, "glass.browser.click", &json!({"target":"Save"}));
         assert!(click.is_error, "{}", click.text);

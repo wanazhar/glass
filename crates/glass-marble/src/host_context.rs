@@ -56,7 +56,7 @@ pub fn block(marble: &str, tools: &[ToolInfo], facts: &HostFacts) -> String {
     if desktop {
         out.push_str("You have glass.desktop.*, so you own the managed desktop; never hand desktop work to another Marble.\n");
     }
-    out.push_str("Use shell/CLI or workspace tools for anything that does not need a GUI; use desktop tools only for GUI work. Trust tool results: launch focused:true means type now; do not re-observe or screenshot just to confirm. Batch independent tool calls in one response. Do the task without narrating plans, and do not end with offers or questions unless something is actually blocked.\n");
+    out.push_str("Pick the fastest tool that gets the task done: shell/CLI or workspace tools for local work, browser tools for web pages, and desktop tools for GUI work. Trust tool results: launch focused:true means type now; do not re-observe or screenshot just to confirm. Batch independent tool calls in one response. Do the task without narrating plans, and do not end with offers or questions unless something is actually blocked.\n");
     out
 }
 

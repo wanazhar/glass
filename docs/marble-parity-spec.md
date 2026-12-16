@@ -143,9 +143,10 @@ Rules:
 
 ### Routine object
 
-Wave 1 routines are schedule-only: the object carries no `triggers` field, and
-neither the create route nor `glass.routine.create` accepts one. Event triggers
-arrive with the trigger objects below in a later wave.
+A routine may carry durable event triggers in addition to its schedule. A
+schedule-only routine is valid; a trigger-only routine is valid when its
+schedule is omitted or disabled. Trigger objects are defined below and are
+returned in `triggers` on routine detail responses.
 
 ```json
 {
@@ -792,6 +793,390 @@ sends through the connector and records the result.
 and active limits. Before starting expensive work the agent must check this
 tool and respect configured limits. When quota is exhausted the host queues or
 refuses new work with a visible status instead of looping.
+
+
+## Desktop WebRTC owner control
+
+`/api/desktop/status` advertises the realtime transport in `webrtc` using the
+shape returned by the host capability probe:
+
+```json
+{
+  "supported":true,
+  "codec":"h264",
+  "width":1280,
+  "height":800,
+  "fps":30,
+  "inputChannel":"input",
+  "inputFocus":true,
+  "signaling":{"offer":"/api/desktop/webrtc/offer","candidate":"/api/desktop/webrtc/candidate","close":"/api/desktop/webrtc/close"}
+}
+```
+
+The client is the SDP offerer and the host is the passive answerer. `POST
+/api/desktop/webrtc/offer` accepts `{"type":"offer","sdp":"…"}` and returns:
+
+```json
+{"type":"answer","sdp":"…","sessionId":"desktop-webrtc-…","inputChannel":"input","video":{"codec":"h264","width":1280,"height":800,"fps":30,"clockRate":90000}}
+```
+
+`POST /api/desktop/webrtc/candidate` accepts `{sessionId,candidate}`; a null or
+mDNS candidate is accepted and ignored. `POST /api/desktop/webrtc/close` accepts
+`{sessionId}`. A new offer replaces the prior viewer. Signaling requires the
+normal owner credential; media and data use DTLS-SRTP/WebRTC and never carry the
+owner credential.
+
+The ordered reliable data channel named `input` carries JSON text messages.
+Client-to-host messages are exactly:
+
+```json
+{"type":"input","input":{"action":"pointer-move","x":0.5,"y":0.5}}
+```
+
+```json
+{"type":"input","input":{"action":"key-tap","key":"Enter"}}
+```
+
+```json
+{"type":"paste","text":"clipboard text"}
+```
+
+```json
+{"type":"control","action":"take|give_back"}
+```
+
+Input actions are the direct desktop shapes: `pointer-move`,
+`pointer-button`, `pointer-click`, `pointer-double-click`,
+`pointer-triple-click`, `pointer-drag`, `scroll`, `key`, `key-tap`,
+`key-chord`, and `text`. Coordinates are normalized to the video frame.
+`key-tap` covers Return/Enter, Tab, Backspace, Delete, arrows and Escape;
+`key-chord` covers shortcuts such as `["Control","C"]`; `text` carries full
+Unicode text including emoji and IME-commit results. `paste` uses the desktop
+clipboard path and may carry larger multi-line text.
+
+Host-to-client messages are:
+
+```json
+{"type":"state","video":{"codec":"h264","width":1280,"height":800,"fps":30},"control":{"holder":"user|agent|none","marble":"marble-id-or-null","queue":0,"needsUser":false},"inputFocus":{"editable":true,"secure":false,"x":0.0,"y":0.0,"width":0.0,"height":0.0}}
+```
+
+```json
+{"type":"inputError","error":"safe bounded error"}
+```
+
+Owner input on this channel is direct owner input. It does not use the agent
+approval path, is never written as typed text to diagnostics, and pauses agent
+desktop control while the owner holds it. `inputFocus.editable` tells the iOS
+client to present its keyboard automatically; a manual keyboard control remains
+available. The MJPEG frame/stream and `/api/desktop/input` routes remain only
+an automatic fallback when WebRTC is unavailable.
+
+## Coding CLI orchestration
+
+### CLI session object
+
+```json
+{
+  "id":"cli-…",
+  "marbleId":"marble",
+  "conversationId":"conversation-…",
+  "taskId":"task-…",
+  "cli":"devin|codex|claude|gh|git|shell",
+  "model":"swe-2-1-max-or-cli-specific-model",
+  "profile":"optional-cli-profile",
+  "workspace":"/safe/host/path",
+  "paneId":"herdr-pane-…",
+  "terminalId":"terminal-…",
+  "status":"starting|running|waitingForInput|finished|failed|stopped",
+  "waitingReason":"input|approval|none",
+  "promptPreview":"first safe line",
+  "result":{"branch":"branch-name","pullRequestUrl":"https://…","summary":"safe summary"},
+  "usage":{"inputTokens":0,"outputTokens":0,"cachedInputTokens":0,"reasoningTokens":0,"totalTokens":0,"costMicros":0},
+  "quota":{"status":"unknown|ok|warning|exceeded","message":"safe message"},
+  "createdAt":0,
+  "updatedAt":0,
+  "finishedAt":0
+}
+```
+
+`promptPreview`, output metadata, errors and events never include terminal
+contents, typed input, tokens or auth files. Result pull-request URLs are
+metadata and may be shown.
+
+### Routes
+
+- `GET /api/cli/sessions` → `{"sessions":[CliSession]}`
+- `POST /api/cli/sessions` with `{marbleId,conversationId?,taskId?,cli,model?,profile?,workspace,prompt}` → `202 {"ok":true,"session":CliSession}`
+- `GET /api/cli/sessions/{id}` → `{"session":CliSession}`
+- `POST /api/cli/sessions/{id}/send` with `{text}` → updated session; `text` is transmitted to the PTY but never logged
+- `POST /api/cli/sessions/{id}/stop` with `{reason?}` → updated session
+- `POST /api/cli/sessions/{id}/resume` → updated session when the CLI supports resume
+- `GET /api/cli/quota` → `{"cli":[{"cli":"devin","available":true,"status":"ok","message":"safe message","free":true}]}`
+- `GET /api/terminals` → `{"terminals":[TerminalSession]}`
+
+Starting or steering a CLI on the owner's own host does not require an owner
+approval. Actions inside the CLI that push to main, merge, delete, spend money
+or send as the owner still pass through the existing approval layer when the
+host observes them.
+
+### Agent tools
+
+`glass.cli.start` accepts `{cli,workspace,prompt,model?,profile?}` and returns
+`{"ok":true,"session":CliSession}`.
+
+`glass.cli.send` accepts `{session:"id",text}`.
+
+`glass.cli.read` accepts `{session:"id",cursor?:0,limit?:200}` and returns a
+redacted semantic output window, never raw terminal scrollback:
+
+```json
+{"ok":true,"session":CliSession,"output":{"cursor":0,"text":"redacted safe output","truncated":false,"waitingForInput":false}}
+```
+
+`glass.cli.status` accepts `{session?:"id"}` and returns one session or all
+sessions. `glass.cli.stop` accepts `{session:"id",reason?}`. `glass.cli.list`
+accepts `{}` and returns sessions plus quota status.
+
+## Live terminal and Activity focus
+
+### Terminal session object
+
+```json
+{
+  "id":"terminal-…",
+  "kind":"herdrPane|shell|cli",
+  "cliSessionId":"cli-…",
+  "marbleId":"marble",
+  "title":"codex glass",
+  "workspace":"/safe/host/path",
+  "cols":120,
+  "rows":32,
+  "running":true,
+  "active":true,
+  "createdAt":0,
+  "updatedAt":0
+}
+```
+
+`GET /api/terminals` returns the switcher list. Terminal bytes are available
+only through the authenticated WebSocket:
+
+`GET /api/terminal/ws?terminalId=…` (or `cliSessionId=…`) upgrades to
+WebSocket. The first server message is:
+
+```json
+{"type":"hello","terminal":TerminalSession,"scrollbackBase64":"optional-redacted-initial-screen"}
+```
+
+Client messages:
+
+```json
+{"type":"input","dataBase64":"…"}
+```
+
+```json
+{"type":"resize","cols":120,"rows":32}
+```
+
+```json
+{"type":"ping","at":0}
+```
+
+Server messages:
+
+```json
+{"type":"output","seq":0,"dataBase64":"…"}
+```
+
+```json
+{"type":"exit","code":0,"at":0}
+```
+
+```json
+{"type":"error","message":"safe error"}
+```
+
+The WebSocket streams the real PTY with full terminal control sequences so a
+terminal emulator can render colors, cursor, resize and scrollback. Raw output
+and input are never written to host diagnostics, transcript entries, or
+`host.jsonl`. Optional initial scrollback is bounded and is only the terminal
+screen backing store needed for rendering; it is still never logged elsewhere.
+
+### Activity focus object
+
+```json
+{
+  "activeMarbleId":"marble",
+  "focus":{"kind":"desktop|terminal|browser|none","terminalId":"terminal-…","cliSessionId":"cli-…","desktopSessionId":"desktop-…","browserProfileId":"profile-…","updatedAt":0},
+  "pinned":{"kind":"none|desktop|terminal","terminalId":"terminal-…","by":"owner"},
+  "desktop":{"available":true,"webrtc":{"supported":true}},
+  "terminals":[TerminalSession]
+}
+```
+
+Routes:
+
+- `GET /api/activity/live` → `{"live":ActivityFocus}`
+- `POST /api/activity/live/pin` with `{kind,terminalId?}` → `{"ok":true,"live":ActivityFocus}`
+- `POST /api/activity/live/unpin` → `{"ok":true,"live":ActivityFocus}`
+
+The host updates focus when a marble begins using the desktop/browser or a
+shell/CLI pane. Without a pin, the app follows the newest active focus. With a
+pin, automatic switching stops until the owner unpins. Events:
+`activity.focus`.
+
+## Team boards, councils, and group steering
+
+### Team board object
+
+```json
+{
+  "taskId":"task-…",
+  "items":[{"id":"board-item-…","ownerMarbleId":"marble","title":"implementation slice","status":"queued|running|blocked|succeeded|failed|cancelled","blockedOn":"","handoffNote":{"done":"safe text","next":"safe text","files":["path"]}}],
+  "createdAt":0,
+  "updatedAt":0
+}
+```
+
+Routes:
+
+- `GET /api/tasks/{id}/board` → `{"board":TeamBoard}`
+- `POST /api/tasks/{id}/board/items` with `{ownerMarbleId,title}` → board
+- `POST /api/tasks/{id}/board/items/{itemId}/update` with status or handoff fields → board
+
+### Council object
+
+```json
+{
+  "id":"council-…",
+  "threadId":"everyone",
+  "taskId":"task-…",
+  "question":"safe question",
+  "chair":"lead",
+  "members":["lead","researcher"],
+  "phase":"propose|critique|revise|vote|synthesize|done|cancelled",
+  "budget":{"maxTurns":12,"maxTokens":200000,"deadlineMs":900000},
+  "spent":{"inputTokens":0,"outputTokens":0,"cachedInputTokens":0,"reasoningTokens":0,"totalTokens":0,"costMicros":0},
+  "proposals":[{"marble":"researcher","text":"safe proposal","evidenceRefs":["entry-…"]}],
+  "critiques":[{"marble":"reviewer","targetProposal":0,"text":"safe critique","severity":"low|medium|high"}],
+  "votes":[{"marble":"finance","option":0,"confidence":0.8,"rationale":"safe rationale"}],
+  "decision":{"text":"safe decision","dissent":[{"marble":"reviewer","text":"safe dissent"}]},
+  "createdAt":0,
+  "updatedAt":0,
+  "finishedAt":0
+}
+```
+
+Routes:
+
+- `GET /api/councils?threadId=…` → `{"councils":[Council]}`
+- `POST /api/councils` with `{question,members?,taskId?,budget?}` → `202 {"ok":true,"council":Council}`
+- `GET /api/councils/{id}` → `{"council":Council}`
+- `POST /api/councils/{id}/cancel` → council
+- `POST /api/councils/{id}/overrule` with `{decision}` → council; owner-only and recorded inline
+
+Agent tools:
+
+- `glass.council.convene` accepts `{question,members?,budget?}`.
+- `glass.council.propose` accepts `{council,text,evidenceRefs?}`.
+- `glass.council.critique` accepts `{council,targetProposal,text,severity}`.
+- `glass.council.vote` accepts `{council,option,confidence,rationale}`.
+- `glass.council.decide` is chair-only and accepts `{council,decision,dissent?}`.
+- `glass.board.update` accepts `{task,item?,owner?,title?,status?,handoffNote?}`.
+
+Group rounds may run member proposals in parallel up to the engine pool limit.
+`marble.ask` and `marble.delegate` are valid inside group rounds, subject to
+the existing depth/count loop guards. A new owner message steers a running
+round at the next phase boundary; only an explicit stop cancels it. Every
+council is rendered as one inline card with collapsed proposals, vote tally,
+decision and dissent.
+
+## Learning, outcomes, and affect
+
+### Learned rule object
+
+```json
+{
+  "id":"rule-…",
+  "kind":"behaviorRule|preference|procedure|toolTip|person|workstream",
+  "scope":"owner|team|marble:<id>|tool:<name>|origin:<host>",
+  "text":"safe learned rule",
+  "provenance":[{"conversationId":"conversation-…","entryId":"entry-…","quote":"safe quote up to 200 chars","at":0}],
+  "source":"ownerStated|inferredFromCorrection|inferredFromOutcome|dream",
+  "confidence":0.0,
+  "status":"proposed|active|retired|rejected",
+  "uses":0,
+  "lastAppliedAt":0,
+  "lastConfirmedAt":0,
+  "contradictedBy":["rule-…"]
+}
+```
+
+### Task outcome object
+
+```json
+{"taskId":"task-…","marble":"marble","skillId":"skill-…","result":"success|partial|failed|abandoned","signals":{"ownerFrustration":0.0,"redoRequested":false,"approvalsDenied":0,"retries":0,"durationMs":0,"tokens":0},"createdAt":0}
+```
+
+Routes:
+
+- `GET /api/learning/rules?status=active&scope=team` → `{"rules":[LearnedRule]}`
+- `POST /api/learning/rules/{id}/status` with `{status:"active|retired|rejected"}` → rule; owner-only
+- `POST /api/learning/rules/{id}/undo` → retired rule plus reversal of its active application where applicable
+- `GET /api/learning/outcomes?limit=50` → `{"outcomes":[TaskOutcome]}`
+- `GET /api/learning/digest` → `{"digest":{"generatedAt":0,"text":"safe short digest","proposedRules":[LearnedRule],"skillDrafts":[Skill]}}`
+- `POST /api/learning/dream/run` → starts the consolidation routine manually and returns `202 {"ok":true,"taskId":"task-…"}`
+
+Rules never grant permissions. Owner-stated corrections become active
+immediately with an undo affordance; inferred rules stay proposed until the
+consolidation policy activates them. Provenance quotes are capped at 200
+characters and redacted. Nightly consolidation merges duplicates, decays unused
+inferred rules after 30 days, creates procedure drafts from repeated successful
+tool sequences, creates tool tips from repeated failures, and writes one short
+digest.
+
+### Affect
+
+Affect readings are private derived metadata, never raw owner text:
+
+```json
+{"entryId":"entry-…","at":0,"valence":0.0,"arousal":0.0,"frustration":0.0,"urgency":0.0,"target":"assistant|task|thirdParty|none","cues":["profanity","repeatedRequest"],"confidence":0.0,"scorerVersion":1}
+```
+
+`GET /api/settings` exposes `readMyMood` for the owner, default true. Scoring
+runs locally and in parallel with the turn; readings live in a local append-only
+store for 30 days, only the decaying mood aggregate is product state, and no
+reading or cue text is written to diagnostics or connectors. High frustration
+aimed at the assistant shortens replies and suppresses nonmandatory questions;
+high urgency skips councils. Terse neutral messages such as `stat?` remain
+neutral.
+
+## Execution posture and self-knowledge
+
+`GET /api/settings` exposes the execution posture:
+
+```json
+{"execution":{"mode":"ownerMachine","sandbox":"off|on","home":"real","env":"real","confinementOptIn":false}}
+```
+
+The default is `ownerMachine`: Marble shell and CLI work runs as the owner with
+the real home directory and environment so installed CLIs use their existing
+logins. Sandboxed confinement is an explicit opt-in. Guardrails remain
+action-level: money, send-as-owner and destructive/deletion actions ask;
+secrets and typed input are never logged or exposed.
+
+`GET /api/host/context` returns machine-readable capability facts for clients
+and agents:
+
+```json
+{"capabilities":{"bash":true,"browser":true,"desktop":true,"cli":{"devin":true,"codex":true,"claude":true,"gh":true,"git":true},"connectors":true,"webrtc":true},"tools":["glass.cli.start"],"limits":{"maxParallelEngines":4},"build":{"commit":"…","version":"…"}}
+```
+
+The agent prompt's host context must be generated from these facts rather than
+hand-written contradictions. Every marble receives the base kit (`bash`,
+browser, workspace read/write, vault-secret fill) unless the owner explicitly
+restricts it; roles specialize through prompts, models and memory rather than
+by removing basic tools.
 
 ## Security and privacy invariants
 

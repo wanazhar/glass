@@ -5056,6 +5056,86 @@
         },
         {
           "level": "2",
+          "title": "Desktop WebRTC owner control",
+          "anchor": "desktop-webrtc-owner-control"
+        },
+        {
+          "level": "2",
+          "title": "Coding CLI orchestration",
+          "anchor": "coding-cli-orchestration"
+        },
+        {
+          "level": "3",
+          "title": "CLI session object",
+          "anchor": "cli-session-object"
+        },
+        {
+          "level": "3",
+          "title": "Routes",
+          "anchor": "routes-3"
+        },
+        {
+          "level": "3",
+          "title": "Agent tools",
+          "anchor": "agent-tools-8"
+        },
+        {
+          "level": "2",
+          "title": "Live terminal and Activity focus",
+          "anchor": "live-terminal-and-activity-focus"
+        },
+        {
+          "level": "3",
+          "title": "Terminal session object",
+          "anchor": "terminal-session-object"
+        },
+        {
+          "level": "3",
+          "title": "Activity focus object",
+          "anchor": "activity-focus-object"
+        },
+        {
+          "level": "2",
+          "title": "Team boards, councils, and group steering",
+          "anchor": "team-boards-councils-and-group-steering"
+        },
+        {
+          "level": "3",
+          "title": "Team board object",
+          "anchor": "team-board-object"
+        },
+        {
+          "level": "3",
+          "title": "Council object",
+          "anchor": "council-object"
+        },
+        {
+          "level": "2",
+          "title": "Learning, outcomes, and affect",
+          "anchor": "learning-outcomes-and-affect"
+        },
+        {
+          "level": "3",
+          "title": "Learned rule object",
+          "anchor": "learned-rule-object"
+        },
+        {
+          "level": "3",
+          "title": "Task outcome object",
+          "anchor": "task-outcome-object"
+        },
+        {
+          "level": "3",
+          "title": "Affect",
+          "anchor": "affect"
+        },
+        {
+          "level": "2",
+          "title": "Execution posture and self-knowledge",
+          "anchor": "execution-posture-and-self-knowledge"
+        },
+        {
+          "level": "2",
           "title": "Security and privacy invariants",
           "anchor": "security-and-privacy-invariants"
         }

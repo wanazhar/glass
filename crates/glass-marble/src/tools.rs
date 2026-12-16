@@ -1319,11 +1319,15 @@ impl ToolRouter {
             .and_then(|browser| browser.last_snapshot(&self.root))
     }
 
-    pub(crate) fn browser_snapshot_for_control(&self) -> Result<String, String> {
+    pub(crate) fn browser_snapshot_for_control(
+        &self,
+        tool: &str,
+        arguments: &Value,
+    ) -> Result<String, String> {
         self.browser
             .as_ref()
             .ok_or("browser session is unavailable")?
-            .snapshot_for_sensitive_entry(&self.root, &self.browser_hosts)
+            .snapshot_for_control(&self.root, tool, arguments, &self.browser_hosts)
             .ok_or_else(|| "browser page could not be inspected".into())
     }
 

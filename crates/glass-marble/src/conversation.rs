@@ -4703,12 +4703,16 @@ impl Conversation {
             }
         }
         let browser_act = crate::browser::is_act_tool(&call.name);
-        let snapshot = if browser_act {
-            self.router.browser_snapshot_for_control().ok()
+        let needs_browser_control_snapshot = browser_act
+            && crate::control::browser_action_needs_control_snapshot(&call.name, &call.arguments);
+        let snapshot = if needs_browser_control_snapshot {
+            self.router
+                .browser_snapshot_for_control(&call.name, &call.arguments)
+                .ok()
         } else {
             self.router.last_browser_snapshot()
         };
-        let browser_snapshot_failed = browser_act && snapshot.is_none();
+        let browser_snapshot_failed = needs_browser_control_snapshot && snapshot.is_none();
         let desktop_target_label = if call.name == crate::desktop::DESKTOP_ACT {
             match (
                 call.arguments
@@ -7607,6 +7611,7 @@ for line in sys.stdin:
     elif method == "tools/list":
         result = {{"tools":[
             {{"name":"browser_snapshot","description":"Snapshot.","inputSchema":{{"type":"object","properties":{{}}}}}},
+            {{"name":"browser_verify","description":"Verify.","inputSchema":{{"type":"object","properties":{{}}}}}},
             {{"name":"browser_click","description":"Click.","inputSchema":{{"type":"object","properties":{{}}}}}},
             {{"name":"browser_fill_form","description":"Fill form.","inputSchema":{{"type":"object","properties":{{}}}}}},
             {{"name":"browser_wait_for","description":"Wait for the page to settle.","inputSchema":{{"type":"object","properties":{{}}}}}},
@@ -7619,7 +7624,9 @@ for line in sys.stdin:
                 output.write(name + ":" + request["params"]["arguments"].get("target", "") + "\n")
             else:
                 output.write(name + "\n")
-        if name == "browser_snapshot":
+        if name == "browser_verify":
+            result = {{"content":[{{"type":"text","text":"satisfied"}}]}}
+        elif name == "browser_snapshot":
             if signed_in:
                 page = {{"url":"https://account.example/secure","accessibility":{{"interactive":[]}}}}
             elif sign_in_page:
@@ -7647,7 +7654,11 @@ for line in sys.stdin:
                 signed_in = True
             else:
                 sign_in_page = True
-            result = {{"content":[{{"type":"text","text":"Clicked."}}]}}
+            changed = target in ("ref=sign-in-link", "ref=submit")
+            result = {{
+                "content":[{{"type":"text","text":"Clicked."}}],
+                "_meta":{{"pageChange":{{"changed":changed}}}}
+            }}
         elif name == "browser_press_key":
             assert request["params"]["arguments"]["key"] == "Enter"
             assert password_focused
@@ -7776,7 +7787,7 @@ for line in sys.stdin:
 
     #[cfg(unix)]
     #[test]
-    fn payment_risk_uses_the_refreshed_snapshot_after_a_browser_act() {
+    fn payment_risk_uses_the_cached_snapshot_without_a_pre_action_refresh() {
         use std::os::unix::fs::PermissionsExt;
         use std::process::Command;
 
@@ -7803,23 +7814,36 @@ for line in sys.stdin:
     elif method == "tools/list":
         result = {{"tools":[
             {{"name":"browser_snapshot","description":"Snapshot.","inputSchema":{{"type":"object","properties":{{}}}}}},
+            {{"name":"browser_verify","description":"Verify.","inputSchema":{{"type":"object","properties":{{}}}}}},
             {{"name":"browser_click","description":"Click.","inputSchema":{{"type":"object","properties":{{}}}}}}
         ]}}
     elif method == "tools/call":
         name = request["params"]["name"]
         with open(calls, "a") as output:
             output.write(name + "\n")
-        if name == "browser_snapshot":
+        if name == "browser_verify":
+            result = {{"content":[{{"type":"text","text":"satisfied"}}]}}
+        elif name == "browser_snapshot":
             snapshots += 1
-            if snapshots == 3:
+            if snapshots >= 2:
                 result = {{"isError":True,"content":[{{"type":"text","text":"snapshot unavailable"}}]}}
             else:
-                label = "Continue" if snapshots == 1 else "Place order"
-                reference = "continue" if snapshots == 1 else "btn-2"
-                page = {{"url":"https://shop.example/checkout","role":"button","name":label,"reference":reference}}
+                page = {{
+                    "url":"https://shop.example/checkout",
+                    "children":[
+                        {{"role":"button","name":"Continue","reference":"r1:n1"}},
+                        {{"role":"button","name":"Place order","reference":"r1:n2"}}
+                    ]
+                }}
                 result = {{"content":[{{"type":"text","text":json.dumps(page)}}]}}
         else:
-            result = {{"content":[{{"type":"text","text":"Clicked."}}]}}
+            target = request["params"].get("arguments", {{}}).get("target", "")
+            changed = target != "ref=r1:n1"
+            action = {{"status":"succeeded","verification":{{"urlChanged":changed}}}}
+            result = {{
+                "content":[{{"type":"text","text":json.dumps(action)}}],
+                "_meta":{{"pageChange":{{"changed":changed}}}}
+            }}
     else:
         continue
     print(json.dumps({{"jsonrpc":"2.0","id":request["id"],"result":result}}), flush=True)
@@ -7841,11 +7865,11 @@ for line in sys.stdin:
             !router
                 .execute(
                     "glass.browser.click",
-                    &serde_json::json!({"target":"ref=continue"}),
+                    &serde_json::json!({"target":"ref=r1:n1"}),
                 )
                 .is_error
         );
-        assert!(browser.last_snapshot(&workspace).is_none());
+        assert!(browser.last_snapshot(&workspace).is_some());
 
         let approvals = ApprovalInbox::default();
         let events = EventBus::default();
@@ -7921,7 +7945,7 @@ for line in sys.stdin:
             turn_id: value!("turn-1"),
             call_id: "call-1".into(),
             name: "glass.browser.click".into(),
-            arguments: value!({"target":"ref=btn-2"}),
+            arguments: value!({"target":"ref=r1:n2"}),
         };
         let scope = ToolScope::new("chat-1", "task-1");
         let (approval, _) = conversation.decide("host:payment", &call, &scope, None);
@@ -7947,7 +7971,7 @@ for line in sys.stdin:
                 .router
                 .execute(
                     "glass.browser.click",
-                    &serde_json::json!({"target":"ref=btn-2"}),
+                    &serde_json::json!({"target":"ref=r1:n2"}),
                 )
                 .is_error
         );
@@ -7969,7 +7993,7 @@ for line in sys.stdin:
         });
         let failed_snapshot_call = ToolRequest {
             call_id: "call-2".into(),
-            arguments: value!({"target":"ref=btn-3"}),
+            arguments: value!({"target":"ref=r1:n3"}),
             ..call
         };
         let (failed_snapshot_approval, _) =
@@ -7985,8 +8009,10 @@ for line in sys.stdin:
         assert_eq!(fail_closed_event.data["category"], "irreversible");
         assert_eq!(fail_closed_event.data["rememberable"], false);
         let calls = std::fs::read_to_string(&calls).unwrap();
-        assert_eq!(calls.matches("browser_snapshot").count(), 3);
-        assert_eq!(calls.matches("browser_click").count(), 2);
+        assert_eq!(
+            calls,
+            "browser_snapshot\nbrowser_click\nbrowser_verify\nbrowser_click\nbrowser_snapshot\n"
+        );
         drop(conversation);
         drop(browser);
         let _ = std::fs::remove_dir_all(root);

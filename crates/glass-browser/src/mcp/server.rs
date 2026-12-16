@@ -2313,7 +2313,8 @@ async fn handle_request_with_viewport_unredacted(
     {
         let _ = inner_text!(reload, reload_arguments);
     }
-    let before = if agent_tools::mutates_page(&agent_tool) {
+    let before = if agent_tools::mutates_page(&agent_tool) && agent_tool != "browser_handle_dialog"
+    {
         let _ = inner_text!(
             "wait",
             json!({"condition": agent_tools::WATCH_MUTATIONS, "timeoutMs": 1000})
@@ -2406,7 +2407,7 @@ async fn handle_request_with_viewport_unredacted(
         {
             content.push(json!({"type": "text", "text": agent_tools::DIALOG_OPENED}));
         }
-    } else if succeeded && let Some(before) = before {
+    } else if succeeded && agent_tools::mutates_page(&agent_tool) {
         // Let the page settle before reading it back: no requests for 250 ms
         // (at most 1.5 s), then no DOM mutations for 300 ms after the action
         // (at most 1 s). A page that stays busy just ends the wait.
@@ -2436,16 +2437,32 @@ async fn handle_request_with_viewport_unredacted(
             "wait",
             json!({"condition": agent_tools::DOM_QUIET, "timeoutMs": 1000})
         );
-        if let Some(after) = page_state!()
-            && let Some(content) = response
-                .result
-                .as_mut()
-                .and_then(|result| result["content"].as_array_mut())
-        {
-            content.push(json!({
-                "type": "text",
-                "text": agent_tools::change_summary(&agent_tool, &before, &after)
-            }));
+        if let Some(result) = response.result.as_mut() {
+            let after = page_state!();
+            let observed = before.is_some() && after.is_some();
+            let changed = !observed
+                || before.as_ref().is_some_and(|before| {
+                    after
+                        .as_ref()
+                        .is_some_and(|after| agent_tools::page_state_changed(before, after))
+                });
+            if !result["_meta"].is_object() {
+                result["_meta"] = json!({});
+            }
+            if let Some(meta) = result["_meta"].as_object_mut() {
+                meta.insert(
+                    "pageChange".into(),
+                    json!({"changed": changed, "observed": observed}),
+                );
+            }
+            if let (Some(before), Some(after)) = (before.as_ref(), after.as_ref())
+                && let Some(content) = result["content"].as_array_mut()
+            {
+                content.push(json!({
+                    "type": "text",
+                    "text": agent_tools::change_summary(&agent_tool, before, after)
+                }));
+            }
         }
     }
     if let Some(result) = response.result.as_mut()

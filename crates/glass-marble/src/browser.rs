@@ -310,7 +310,10 @@ impl BrowserPool {
         if invalidates_snapshot_before_call(&raw_name, &arguments) {
             self.invalidate_snapshot(workspace, allowed_hosts, options);
         }
-        let snapshot = if matches!(name, "glass.browser.type" | "glass.browser.fill_form") {
+        let snapshot = if matches!(
+            name,
+            "glass.browser.type" | "glass.browser.fill_form" | "glass.browser.batch"
+        ) {
             self.snapshot_for_sensitive_entry(workspace, allowed_hosts, options)
         } else {
             self.last_snapshot_for(workspace, allowed_hosts, options)
@@ -752,7 +755,10 @@ impl BrowserPool {
         allowed_hosts: &[String],
         options: &BrowserSessionOptions,
     ) -> Option<String> {
-        if matches!(tool, "glass.browser.type" | "glass.browser.fill_form") {
+        if matches!(
+            tool,
+            "glass.browser.type" | "glass.browser.fill_form" | "glass.browser.batch"
+        ) {
             return self.snapshot_for_sensitive_entry(workspace, allowed_hosts, options);
         }
         if let Some(snapshot) = self.cached_snapshot_if_current(workspace, allowed_hosts, options)
@@ -2373,32 +2379,11 @@ fn workflow_risk_from_steps(
             &Value::Object(arguments.clone()),
             snapshot,
         ) {
-            let replace = highest_priority_risk.as_ref().is_none_or(
-                |current: &crate::control::BrowserActionRisk| {
-                    browser_risk_priority(&risk.category) < browser_risk_priority(&current.category)
-                        || (risk.category == current.category
-                            && risk.sign_in_mode
-                                == Some(crate::control::BrowserSignInMode::Credentials)
-                            && current.sign_in_mode
-                                != Some(crate::control::BrowserSignInMode::Credentials))
-                },
-            );
-            if replace {
-                highest_priority_risk = Some(risk);
-            }
+            highest_priority_risk =
+                crate::control::higher_priority_browser_risk(highest_priority_risk, risk);
         }
     }
     highest_priority_risk
-}
-
-fn browser_risk_priority(category: &str) -> u8 {
-    match category {
-        "payment" => 0,
-        "sign_in" => 1,
-        "send_as_user" => 2,
-        "delete" => 3,
-        _ => 4,
-    }
 }
 
 fn browser_download_component(value: &str, fallback: &str) -> String {
@@ -4177,6 +4162,92 @@ for line in sys.stdin:
         let calls = std::fs::read_to_string(&calls).unwrap();
         assert_eq!(calls.matches("browser_snapshot").count(), 1);
         assert!(!calls.contains("browser_type"));
+        pool.release(&workspace);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn batch_secret_entry_is_denied_before_the_browser_runs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "marble-browser-batch-secret-{}",
+            crate::next_request_id()
+        ));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let binary = root.join("glass-browser");
+        let calls = workspace.join("browser-calls.log");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+calls_path = {calls:?}
+page = {{
+    "url":"https://example.test/login",
+    "elements":[
+        {{"role":"textbox","name":"Password","inputType":"password","reference":"pw"}},
+        {{"role":"textbox","name":"Search","inputType":"search","reference":"q"}}
+    ]
+}}
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "notifications/initialized":
+        continue
+    if method == "initialize":
+        result = {{"protocolVersion":"2024-11-05","capabilities":{{}},"serverInfo":{{"name":"fake","version":"1"}}}}
+    elif method == "tools/list":
+        result = {{"tools":[
+            {{"name":"browser_snapshot","description":"Snapshot.","inputSchema":{{"type":"object","properties":{{}}}}}},
+            {{"name":"browser_batch","description":"Batch.","inputSchema":{{"type":"object","properties":{{}}}}}}
+        ]}}
+    elif method == "tools/call":
+        name = request["params"]["name"]
+        with open(calls_path, "a") as output:
+            output.write(name + "\n")
+        if name == "browser_snapshot":
+            result = {{"content":[{{"type":"text","text":json.dumps(page)}}]}}
+        else:
+            result = {{"content":[{{"type":"text","text":"Batch completed: 1/1 steps."}}]}}
+    else:
+        continue
+    print(json.dumps({{"jsonrpc":"2.0","id":request["id"],"result":result}}), flush=True)
+"#,
+            calls = calls.to_string_lossy()
+        );
+        std::fs::write(&binary, script).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pool = BrowserPool::new(binary).unwrap();
+
+        let snapshot = pool.execute(&workspace, "glass.browser.snapshot", json!({}));
+        assert!(!snapshot.is_error, "{}", snapshot.text);
+
+        // a model-authored password nested in a batch type step is denied
+        // host-side before the browser ever runs the batch
+        let denied = pool.execute(
+            &workspace,
+            "glass.browser.batch",
+            json!({"steps":[{"action":"type","target":"ref=pw","text":"not-a-real-secret"}]}),
+        );
+        assert!(denied.is_error);
+        assert!(
+            denied.text.contains("model-authored passwords"),
+            "{}",
+            denied.text
+        );
+        let so_far = std::fs::read_to_string(&calls).unwrap_or_default();
+        assert!(!so_far.contains("browser_batch"), "{so_far}");
+
+        // ordinary text into an ordinary field inside a batch is not entry
+        let allowed = pool.execute(
+            &workspace,
+            "glass.browser.batch",
+            json!({"steps":[{"action":"type","target":"ref=q","text":"shoes"}]}),
+        );
+        assert!(!allowed.is_error, "{}", allowed.text);
+        let calls = std::fs::read_to_string(&calls).unwrap();
+        assert!(calls.contains("browser_batch"), "{calls}");
         pool.release(&workspace);
         let _ = std::fs::remove_dir_all(root);
     }

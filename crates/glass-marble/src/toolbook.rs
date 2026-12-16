@@ -67,6 +67,9 @@ fn browser_when(name: &str) -> &'static str {
             "Use to extract a particular value or structured detail from the current page."
         }
         "fill_form" => "Use after a fresh snapshot identifies the form fields and their labels.",
+        "batch" => {
+            "Use for a short sequence of already-known actions from a fresh snapshot; it stops at the first failure and you re-read the page afterwards. Never put a secret value in step text; use an available {{secret:NAME}} placeholder."
+        }
         "find" => "Use to locate matching text or elements on the current page.",
         "frames" => "Use to inspect the frames available on the current page.",
         "hover" => "Use when a page menu or control appears only after hovering.",
@@ -1256,6 +1259,7 @@ mod tests {
     #[test]
     fn browser_catalog_tools_have_individual_manual_entries() {
         for name in [
+            "browser_batch",
             "browser_check",
             "browser_click",
             "browser_click_at",

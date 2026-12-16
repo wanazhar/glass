@@ -5643,7 +5643,13 @@ fn approval_event_arguments(tool: &str, arguments: &Value, snapshot: Option<&str
     if matches!(
         tool,
         "glass.browser.type" | "glass.browser.fill_form" | "glass.browser.logins"
-    ) || crate::control::browser_secret_entry(tool, arguments, snapshot)
+    ) || (tool == "glass.browser.batch"
+        && arguments["steps"].as_array().is_some_and(|steps| {
+            steps
+                .iter()
+                .any(|step| step["action"].as_str() == Some("type"))
+        }))
+        || crate::control::browser_secret_entry(tool, arguments, snapshot)
     {
         value!({"redacted": true})
     } else if glass_redaction::is_sensitive_input_tool(tool) {

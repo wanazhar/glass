@@ -1480,6 +1480,9 @@ pub fn classify_browser_action(
     if !crate::browser::is_act_tool(tool) {
         return None;
     }
+    if tool == "glass.browser.batch" {
+        return classify_browser_batch(arguments, last_snapshot);
+    }
     let target_label = last_snapshot
         .map(|snapshot| browser_target_label_text(tool, arguments, snapshot))
         .unwrap_or_default();
@@ -1543,6 +1546,131 @@ pub fn classify_browser_action(
     })
 }
 
+/// Approval urgency of a risk category; lower numbers win when one composite
+/// action carries several risks.
+pub(crate) fn browser_risk_priority(category: &str) -> u8 {
+    match category {
+        "payment" => 0,
+        "sign_in" => 1,
+        "send_as_user" => 2,
+        "delete" => 3,
+        _ => 4,
+    }
+}
+
+/// Keep the higher-priority of two composite-action risks, preferring the
+/// credentials sign-in mode when both carry the same category.
+pub(crate) fn higher_priority_browser_risk(
+    current: Option<BrowserActionRisk>,
+    candidate: BrowserActionRisk,
+) -> Option<BrowserActionRisk> {
+    let replace = current.as_ref().is_none_or(|current| {
+        browser_risk_priority(&candidate.category) < browser_risk_priority(&current.category)
+            || (candidate.category == current.category
+                && candidate.sign_in_mode == Some(BrowserSignInMode::Credentials)
+                && current.sign_in_mode != Some(BrowserSignInMode::Credentials))
+    });
+    if replace { Some(candidate) } else { current }
+}
+
+/// Classify a batch by its riskiest step before any step executes. Every step
+/// must strictly match the agent batch contract; a malformed or unknown step
+/// fails closed as irreversible, because an uninspectable composite action
+/// must never run unattended.
+fn classify_browser_batch(arguments: &Value, snapshot: Option<&str>) -> Option<BrowserActionRisk> {
+    let fail_closed = |reason: &str| {
+        Some(BrowserActionRisk {
+            category: "irreversible".into(),
+            detail: format!(
+                "Browser batch could not be inspected ({reason}); approve before running."
+            ),
+            sign_in_mode: None,
+        })
+    };
+    let Some(steps) = arguments["steps"]
+        .as_array()
+        .filter(|steps| !steps.is_empty())
+    else {
+        return fail_closed("steps are missing");
+    };
+    let mut highest: Option<BrowserActionRisk> = None;
+    for step in steps {
+        let Some(object) = step.as_object() else {
+            return fail_closed("a step is not an object");
+        };
+        let Some(action) = object.get("action").and_then(Value::as_str) else {
+            return fail_closed("a step has no action");
+        };
+        // Map each mutating step onto the single-action tool whose
+        // classification it would carry on its own. Read-only and inert steps
+        // (navigate, scroll, wait, dialog handling) add no risk of their own.
+        let mapped: Option<(String, Value)> = match action {
+            "click" => object.get("target").and_then(Value::as_str).map(|target| {
+                (
+                    "glass.browser.click".to_owned(),
+                    serde_json::json!({"target": target}),
+                )
+            }),
+            "clickObserved" => {
+                let role = object.get("role").and_then(Value::as_str);
+                let name = object
+                    .get("nameEquals")
+                    .and_then(Value::as_str)
+                    .or_else(|| object.get("nameContains").and_then(Value::as_str));
+                match (role, name) {
+                    (Some(role), Some(name)) => Some((
+                        "glass.browser.click".to_owned(),
+                        serde_json::json!({"target": format!("role={role};name={name}")}),
+                    )),
+                    _ => None,
+                }
+            }
+            "type" => match object.get("text").and_then(Value::as_str) {
+                Some(text) => {
+                    let mut mapped = serde_json::json!({"text": text});
+                    if let Some(target) = object.get("target").and_then(Value::as_str) {
+                        mapped["target"] = Value::String(target.to_owned());
+                    }
+                    Some(("glass.browser.type".to_owned(), mapped))
+                }
+                None => None,
+            },
+            "select" => object.get("target").and_then(Value::as_str).map(|target| {
+                (
+                    "glass.browser.select_option".to_owned(),
+                    serde_json::json!({"target": target}),
+                )
+            }),
+            "check" | "uncheck" | "clear" => {
+                object.get("target").and_then(Value::as_str).map(|target| {
+                    (
+                        "glass.browser.check".to_owned(),
+                        serde_json::json!({"target": target}),
+                    )
+                })
+            }
+            "navigate" | "scroll" | "wait" | "acceptDialog" | "dismissDialog" => None,
+            _ => return fail_closed("a step uses an unknown action"),
+        };
+        // Target-bearing mutating steps without a resolvable target string
+        // cannot be classified and must not slip through as inert.
+        if matches!(
+            action,
+            "click" | "clickObserved" | "type" | "select" | "check" | "uncheck" | "clear"
+        ) && mapped.is_none()
+        {
+            return fail_closed("a mutating step is malformed");
+        }
+        let Some((tool, arguments)) = mapped else {
+            continue;
+        };
+        if let Some(risk) = classify_browser_action(&tool, &arguments, snapshot) {
+            highest = higher_priority_browser_risk(highest, risk);
+        }
+    }
+    highest
+}
+
 /// Whether this browser action's mandatory-risk classification depends on
 /// page control evidence. Inert navigation aids such as scrolling and hovering
 /// do not need a control snapshot merely to be approved.
@@ -1555,6 +1683,27 @@ pub(crate) fn browser_action_needs_control_snapshot(tool: &str, arguments: &Valu
         | "glass.browser.select_option"
         | "glass.browser.check"
         | "glass.browser.drag" => true,
+        "glass.browser.batch" => arguments["steps"]
+            .as_array()
+            .map(|steps| {
+                steps.iter().any(|step| {
+                    matches!(
+                        step["action"].as_str(),
+                        Some(
+                            "click"
+                                | "clickObserved"
+                                | "type"
+                                | "select"
+                                | "check"
+                                | "uncheck"
+                                | "clear"
+                        )
+                    )
+                })
+            })
+            // A batch whose steps cannot even be listed is treated as
+            // target-dependent: it must never slide through as inert.
+            .unwrap_or(true),
         "glass.browser.press_key" => browser_submit_like_action(tool, arguments, None),
         "glass.browser.workflow" => arguments["action"].as_str() == Some("run"),
         _ => false,
@@ -1585,6 +1734,22 @@ pub(crate) fn browser_snapshot_covers_action(
         "glass.browser.fill_form" => {
             if let Some(fields) = arguments["fields"].as_array() {
                 targets.extend(fields.iter().filter_map(form_target));
+            }
+        }
+        "glass.browser.batch" => {
+            // Every opaque reference used by any mutating step must be
+            // covered, not just the first: a stale ref deep in the batch is
+            // exactly the fork the chain cannot detect before it runs.
+            if let Some(steps) = arguments["steps"].as_array() {
+                for step in steps {
+                    if matches!(
+                        step["action"].as_str(),
+                        Some("click" | "type" | "select" | "check" | "uncheck" | "clear")
+                    ) && let Some(target) = form_target(step)
+                    {
+                        targets.push(target);
+                    }
+                }
             }
         }
         _ => {
@@ -2149,6 +2314,23 @@ fn is_username_field(field: &Value) -> bool {
             .any(|marker| text.contains(marker))
 }
 fn browser_entry_values(tool: &str, arguments: &Value) -> Vec<(Option<String>, String)> {
+    if tool.ends_with(".batch") {
+        return arguments["steps"]
+            .as_array()
+            .map(|steps| {
+                steps
+                    .iter()
+                    .filter(|step| step["action"].as_str() == Some("type"))
+                    .map(|step| {
+                        (
+                            form_target(step),
+                            step["text"].as_str().unwrap_or_default().to_owned(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
     if tool.ends_with(".fill_form") {
         return arguments["fields"]
             .as_array()
@@ -2186,7 +2368,7 @@ pub(crate) fn browser_vault_fill_targets_valid(
 ) -> bool {
     if !matches!(
         tool.strip_prefix("glass.browser."),
-        Some("type" | "fill_form")
+        Some("type" | "fill_form" | "batch")
     ) {
         return false;
     }
@@ -2218,7 +2400,7 @@ pub(crate) fn browser_vault_fill_targets_valid(
 fn browser_vault_credential_entry(tool: &str, arguments: &Value, snapshot: Option<&str>) -> bool {
     if !matches!(
         tool.strip_prefix("glass.browser."),
-        Some("type" | "fill_form")
+        Some("type" | "fill_form" | "batch")
     ) {
         return false;
     }
@@ -2256,11 +2438,16 @@ fn browser_vault_credential_entry(tool: &str, arguments: &Value, snapshot: Optio
 pub fn browser_secret_entry(tool: &str, arguments: &Value, snapshot: Option<&str>) -> bool {
     if !matches!(
         tool.strip_prefix("glass.browser."),
-        Some("type" | "fill_form")
+        Some("type" | "fill_form" | "batch")
     ) {
         return false;
     }
     let entries = browser_entry_values(tool, arguments);
+    if entries.is_empty() {
+        // A batch without type steps enters nothing; it must not fail closed
+        // as secret entry merely because no snapshot is available.
+        return false;
+    }
     let Some(snapshot) = snapshot else {
         return true;
     };
@@ -4937,6 +5124,188 @@ mod tests {
             "glass.browser.type",
             &serde_json::json!({"target":"name=Search","text":"x"}),
             None,
+        ));
+    }
+
+    #[test]
+    fn browser_batch_classification_uses_the_riskiest_step() {
+        let checkout = serde_json::json!({
+            "accessibility":{"interactive":[
+                {"role":"textbox","reference":"r1:i1","name":"Search","input_type":"search"},
+                {"role":"button","reference":"r1:b2","name":"Pay $24"}
+            ]}
+        })
+        .to_string();
+        let risk = classify_browser_action(
+            "glass.browser.batch",
+            &serde_json::json!({"steps":[
+                {"action":"type","target":"r1:i1","text":"shoes"},
+                {"action":"click","target":"r1:b2"}
+            ]}),
+            Some(&checkout),
+        )
+        .expect("clicking the pay button inside a batch must prompt");
+        assert_eq!(risk.category, "payment");
+
+        // a batch of inert steps carries no mandatory risk
+        assert!(
+            classify_browser_action(
+                "glass.browser.batch",
+                &serde_json::json!({"steps":[
+                    {"action":"navigate","url":"https://example.com"},
+                    {"action":"wait","text":"Done"},
+                    {"action":"scroll","direction":"down"}
+                ]}),
+                Some(&checkout),
+            )
+            .is_none()
+        );
+
+        // typing a credential into the password field inside a batch is a
+        // credentials sign-in, exactly as browser_type would be
+        let login = serde_json::json!({
+            "accessibility":{"interactive":[
+                {"role":"textbox","reference":"email","name":"Email","input_type":"email"},
+                {"role":"textbox","reference":"password","name":"Password","input_type":"password"}
+            ]}
+        })
+        .to_string();
+        let risk = classify_browser_action(
+            "glass.browser.batch",
+            &serde_json::json!({"steps":[
+                {"action":"type","target":"ref=password","text":"hunter2"},
+                {"action":"click","target":"role=button;name=Sign in"}
+            ]}),
+            Some(&login),
+        )
+        .expect("typing a password inside a batch must classify as sign-in");
+        assert_eq!(risk.category, "sign_in");
+        assert_eq!(risk.sign_in_mode, Some(BrowserSignInMode::Credentials));
+
+        // clickObserved steps classify by their observed role and name
+        let risk = classify_browser_action(
+            "glass.browser.batch",
+            &serde_json::json!({"steps":[
+                {"action":"clickObserved","role":"button","nameContains":"Pay"}
+            ]}),
+            Some(&checkout),
+        )
+        .expect("an observed pay click inside a batch must prompt");
+        assert_eq!(risk.category, "payment");
+    }
+
+    #[test]
+    fn browser_batch_classification_fails_closed_on_malformed_steps() {
+        for arguments in [
+            serde_json::json!({}),
+            serde_json::json!({"steps":[]}),
+            serde_json::json!({"steps":[{"action":"evaluate","expression":"1"}]}),
+            serde_json::json!({"steps":[{"action":"frobnicate"}]}),
+            serde_json::json!({"steps":[{"target":"r1:b2"}]}),
+            serde_json::json!({"steps":["click"]}),
+            serde_json::json!({"steps":[{"action":"click"}]}),
+            serde_json::json!({"steps":[{"action":"type","target":"r1:i1"}]}),
+        ] {
+            let risk = classify_browser_action("glass.browser.batch", &arguments, Some("page"))
+                .unwrap_or_else(|| panic!("{arguments} must fail closed"));
+            assert_eq!(risk.category, "irreversible", "{arguments}");
+        }
+    }
+
+    #[test]
+    fn browser_batch_secret_entry_and_vault_rules_match_single_type() {
+        let login = serde_json::json!({
+            "fields":[
+                {"role":"textbox","name":"Password","type":"password","reference":"password-ref"},
+                {"role":"textbox","name":"Search","type":"search","reference":"search-ref"}
+            ]
+        })
+        .to_string();
+        // model-authored password text nested in a batch type step is denied
+        assert!(browser_secret_entry(
+            "glass.browser.batch",
+            &serde_json::json!({"steps":[{"action":"type","target":"ref=password-ref","text":"hunter2"}]}),
+            Some(&login),
+        ));
+        // ordinary text into an ordinary field is not a secret entry
+        assert!(!browser_secret_entry(
+            "glass.browser.batch",
+            &serde_json::json!({"steps":[{"action":"type","target":"ref=search-ref","text":"shoes"}]}),
+            Some(&login),
+        ));
+        // a whole-value vault placeholder is fill, not model-authored entry
+        assert!(!browser_secret_entry(
+            "glass.browser.batch",
+            &serde_json::json!({"steps":[{"action":"type","target":"ref=password-ref","text":"{{secret:site.password}}"}]}),
+            Some(&login),
+        ));
+        // batches without any type step are never secret entry, even without
+        // a snapshot
+        assert!(!browser_secret_entry(
+            "glass.browser.batch",
+            &serde_json::json!({"steps":[{"action":"click","target":"ref=password-ref"}]}),
+            None,
+        ));
+        // vault targets are validated through the nested entries as well
+        assert!(crate::control::browser_vault_fill_targets_valid(
+            "glass.browser.batch",
+            &serde_json::json!({"steps":[{"action":"type","target":"ref=password-ref","text":"{{secret:site.password}}"}]}),
+            Some(&login),
+        ));
+        assert!(!crate::control::browser_vault_fill_targets_valid(
+            "glass.browser.batch",
+            &serde_json::json!({"steps":[{"action":"type","target":"ref=search-ref","text":"{{secret:site.password}}"}]}),
+            Some(&login),
+        ));
+    }
+
+    #[test]
+    fn browser_batch_snapshot_coverage_requires_every_mutating_ref() {
+        let snapshot = r#"{"role":"document","regions":[{"targets":[
+            {"role":"textbox","name":"Search","reference":"r1:i1"},
+            {"role":"button","name":"Go","reference":"r1:b2"}
+        ]}]}"#;
+        assert!(browser_snapshot_covers_action(
+            "glass.browser.batch",
+            &serde_json::json!({"steps":[
+                {"action":"type","target":"r1:i1","text":"x"},
+                {"action":"click","target":"r1:b2"}
+            ]}),
+            snapshot,
+        ));
+        // a stale ref deep in the batch is not covered merely because the
+        // first step's ref is
+        assert!(!browser_snapshot_covers_action(
+            "glass.browser.batch",
+            &serde_json::json!({"steps":[
+                {"action":"type","target":"r1:i1","text":"x"},
+                {"action":"click","target":"r1:b9"}
+            ]}),
+            snapshot,
+        ));
+        // role/name locators carry their own evidence and need no coverage
+        assert!(browser_snapshot_covers_action(
+            "glass.browser.batch",
+            &serde_json::json!({"steps":[{"action":"click","target":"role=button;name=Go"}]}),
+            snapshot,
+        ));
+        // navigate-only batches do not need a control snapshot; mutating ones do
+        assert!(!browser_action_needs_control_snapshot(
+            "glass.browser.batch",
+            &serde_json::json!({"steps":[{"action":"navigate","url":"https://example.com"}]}),
+        ));
+        assert!(browser_action_needs_control_snapshot(
+            "glass.browser.batch",
+            &serde_json::json!({"steps":[{"action":"click","target":"r1:b2"}]}),
+        ));
+        assert!(browser_action_needs_control_snapshot(
+            "glass.browser.batch",
+            &serde_json::json!({"steps":[{"action":"type","target":"r1:i1","text":"x"}]}),
+        ));
+        // malformed batches fail closed into needing one
+        assert!(browser_action_needs_control_snapshot(
+            "glass.browser.batch",
+            &serde_json::json!({}),
         ));
     }
 

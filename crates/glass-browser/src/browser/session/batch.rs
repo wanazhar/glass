@@ -66,9 +66,13 @@ impl CdpBrowserSession {
         let initial_revision = self.page_revision.load(Ordering::Relaxed);
         let mut chained_revision = match mode {
             BatchMode::Unguarded => None,
-            BatchMode::Fixed | BatchMode::Chain => Some(
-                expected_revision.ok_or("batch mode fixed or chain requires expectedRevision")?,
-            ),
+            BatchMode::Fixed => {
+                Some(expected_revision.ok_or("batch mode fixed requires expectedRevision")?)
+            }
+            // A chained batch without a caller revision seeds from the page as
+            // it is now: the first step trivially matches, and every later step
+            // still verifies against the state the previous step left behind.
+            BatchMode::Chain => Some(expected_revision.unwrap_or(initial_revision)),
         };
 
         let mut outcomes: Vec<BatchStepOutcome> = Vec::with_capacity(total);
@@ -110,11 +114,17 @@ impl CdpBrowserSession {
             }
         }
 
+        let final_url = self
+            .page_info()
+            .await
+            .ok()
+            .map(|page| redact_diagnostic_url(&page.url))
+            .filter(|url| !url.is_empty());
         Ok(BatchOutcome {
             mode,
             initial_revision,
             final_revision: self.page_revision.load(Ordering::Relaxed),
-            final_url: None,
+            final_url,
             success: failed == 0,
             completed,
             failed,

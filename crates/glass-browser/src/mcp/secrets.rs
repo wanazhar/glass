@@ -176,6 +176,19 @@ fn only_placeholders(text: &str) -> bool {
     count > 0 && rest.is_empty()
 }
 
+fn batch_type_texts(arguments: &Value) -> Vec<&str> {
+    arguments["steps"]
+        .as_array()
+        .map(|steps| {
+            steps
+                .iter()
+                .filter(|step| step["action"] == "type")
+                .filter_map(|step| step["text"].as_str())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn validate_dynamic_placeholders(
     tool: &str,
     arguments: &Value,
@@ -194,6 +207,9 @@ fn validate_dynamic_placeholders(
         && let Some(fields) = arguments["fields"].as_array()
     {
         values.extend(fields.iter().filter_map(|field| field["value"].as_str()));
+    }
+    if tool == "browser_batch" {
+        values.extend(batch_type_texts(arguments));
     }
     if values.iter().any(|text| {
         placeholder_names(text)
@@ -224,6 +240,24 @@ fn inject_with(secrets: &Secrets, tool: &str, arguments: &Value) -> Result<Value
                         field["value"] = Value::String(substitute(secrets, value)?);
                     }
                 }
+            }
+        }
+        "browser_batch" => {
+            if let Some(steps) = arguments["steps"].as_array_mut() {
+                for step in steps.iter_mut().filter(|step| step["action"] == "type") {
+                    if let Some(text) = step["text"].as_str() {
+                        step["text"] = Value::String(substitute(secrets, text)?);
+                    }
+                }
+            }
+            // Placeholders are only ever substituted into batch type text;
+            // one hiding in a target, URL or wait condition is a mistake and
+            // must not silently pass through as literal text.
+            if arguments.to_string().contains(OPEN) {
+                return Err(
+                    "browser_batch accepts {{secret:NAME}} placeholders only as type step text."
+                        .into(),
+                );
             }
         }
         _ if arguments.to_string().contains(OPEN) => {
@@ -584,6 +618,48 @@ mod tests {
             redact_with(&secrets(), text),
             "Signed in with {{secret:SITE_PASSWORD}}; token {{secret:API_TOKEN}}; pin 123"
         );
+    }
+
+    #[test]
+    fn batch_type_steps_are_injected_and_other_positions_rejected() {
+        let secrets = vec![("SITE_PASSWORD".into(), "hunter2-long".into())];
+        let injected = inject_with(
+            &secrets,
+            "browser_batch",
+            &json!({"steps":[
+                {"action":"type","target":"ref=a","text":"{{secret:SITE_PASSWORD}}"},
+                {"action":"click","target":"ref=b"},
+                {"action":"type","target":"ref=c","text":"ordinary"}
+            ]}),
+        )
+        .unwrap();
+        assert_eq!(injected["steps"][0]["text"], "hunter2-long");
+        assert_eq!(injected["steps"][1]["target"], "ref=b");
+        assert_eq!(injected["steps"][2]["text"], "ordinary");
+        // a placeholder anywhere else in a batch is a mistake, not literal text
+        for bad in [
+            json!({"steps":[{"action":"click","target":"name={{secret:SITE_PASSWORD}}"}]}),
+            json!({"steps":[{"action":"navigate","url":"https://x.test/{{secret:SITE_PASSWORD}}"}]}),
+            json!({"steps":[{"action":"wait","text":"{{secret:SITE_PASSWORD}}"}]}),
+        ] {
+            let error = inject_with(&secrets, "browser_batch", &bad).unwrap_err();
+            assert!(error.contains("type step text"), "{error}");
+        }
+        // the dynamic vault whole-value rule applies to nested batch text
+        let mixed = inject(
+            "browser_batch",
+            &json!({"steps":[{"action":"type","target":"ref=a","text":"x{{secret:VAULT_PW}}"}],"_glassSecrets":{"VAULT_PW":"brokered-value"}}),
+        )
+        .unwrap_err();
+        assert!(mixed.contains("complete field value"), "{mixed}");
+        // and a whole-value dynamic placeholder in a batch type step substitutes
+        let injected = inject(
+            "browser_batch",
+            &json!({"steps":[{"action":"type","target":"ref=a","text":"{{secret:VAULT_PW}}"}],"_glassSecrets":{"VAULT_PW":"brokered-value"}}),
+        )
+        .unwrap();
+        assert_eq!(injected["steps"][0]["text"], "brokered-value");
+        assert!(injected.get("_glassSecrets").is_none());
     }
 
     #[test]

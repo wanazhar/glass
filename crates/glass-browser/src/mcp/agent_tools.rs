@@ -30,12 +30,90 @@ fn timeout_schema(default: u64, maximum: u64) -> Value {
     json!({"type":"integer","minimum":100,"maximum":maximum,"default":default,"description":"Deadline in milliseconds."})
 }
 
+/// Maximum steps in one agent-facing browser batch. Batches stay short so the
+/// model re-engages with fresh page state often; the raw batch contract
+/// accepts more, but planner batches are not replays.
+pub(crate) const MAX_AGENT_BATCH_STEPS: usize = 8;
+
+fn batch_step_schema(action: &str, properties: Value, required: &[&str]) -> Value {
+    let mut properties = properties.as_object().cloned().unwrap_or_default();
+    properties.insert("action".into(), json!({"type":"string","const":action}));
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false
+    })
+}
+
+fn batch_schema() -> Value {
+    let target = || target_schema();
+    let timeout = || timeout_schema(20000, 120000);
+    let steps = json!([
+        batch_step_schema(
+            "navigate",
+            json!({"url":{"type":"string","minLength":1,"maxLength":8192,"description":"Absolute http(s) or file URL."},"timeoutMs":timeout()}),
+            &["action", "url"]
+        ),
+        batch_step_schema("click", json!({"target":target()}), &["action", "target"]),
+        batch_step_schema(
+            "clickObserved",
+            json!({"role":{"type":"string","minLength":1,"maxLength":128,"examples":["button","link","textbox"]},"nameContains":{"type":"string","maxLength":512},"nameEquals":{"type":"string","maxLength":512}}),
+            &["action", "role"]
+        ),
+        batch_step_schema(
+            "type",
+            json!({"target":target(),"text":{"type":"string","maxLength":8192,"description":"At most 8192 UTF-8 bytes. A {{secret:NAME}} placeholder may be the complete value."},"mode":{"type":"string","enum":["insert","keystrokes"],"default":"insert"}}),
+            &["action", "text"]
+        ),
+        batch_step_schema(
+            "select",
+            json!({"target":target(),"value":{"type":"string","minLength":1,"maxLength":1024}}),
+            &["action", "target", "value"]
+        ),
+        batch_step_schema(
+            "check",
+            json!({"target":target(),"checked":{"type":"boolean","default":true}}),
+            &["action", "target"]
+        ),
+        batch_step_schema("clear", json!({"target":target()}), &["action", "target"]),
+        batch_step_schema(
+            "scroll",
+            json!({"direction":{"type":"string","enum":["down","up","right","left"],"default":"down"},"amount":{"type":"integer","minimum":1,"maximum":20000,"default":800,"description":"CSS pixels."}}),
+            &["action"]
+        ),
+        batch_step_schema(
+            "wait",
+            json!({"text":{"type":"string","minLength":1,"maxLength":1024},"url":{"type":"string","minLength":1,"maxLength":8192,"description":"URL prefix to wait for."},"visible":target(),"hidden":target(),"timeoutMs":timeout_schema(15000,120000)}),
+            &["action"]
+        ),
+        batch_step_schema(
+            "dialog",
+            json!({"accept":{"type":"boolean","description":"true accepts the open dialog, false dismisses it."}}),
+            &["action", "accept"]
+        ),
+    ]);
+    json!({
+        "type": "object",
+        "properties": {
+            "steps": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": MAX_AGENT_BATCH_STEPS,
+                "items": {"oneOf": steps}
+            }
+        },
+        "required": ["steps"],
+        "additionalProperties": false
+    })
+}
+
 /// The agent catalog, in the order a model usually needs it.
 pub(crate) fn agent_tools() -> Vec<Value> {
     let secrets = super::secrets::description();
     let tool = |name: &str, description: &str, schema: Value| {
         let description = match (&secrets, name) {
-            (Some(secrets), "browser_type" | "browser_fill_form") => {
+            (Some(secrets), "browser_type" | "browser_fill_form" | "browser_batch") => {
                 description.replacen(" Example: ", &format!(" {secrets} Example: "), 1)
             }
             _ => description.to_owned(),
@@ -77,6 +155,11 @@ pub(crate) fn agent_tools() -> Vec<Value> {
             "browser_fill_form",
             "Fill several text fields in one call (up to 16), resolving every field before changing any. Use for sign-up, checkout and settings forms; then use browser_select_option, browser_check and browser_click for dropdowns, checkboxes and the submit button. Example: {\"fields\":[{\"target\":\"name=Full name\",\"value\":\"Aisyah Karim\"},{\"target\":\"name=Work email\",\"value\":\"a@example.com\"}]}.",
             json!({"type":"object","properties":{"fields":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"target":target_schema(),"value":{"type":"string","maxLength":8192,"description":"At most 8192 UTF-8 bytes."}},"required":["target","value"],"additionalProperties":false}}},"required":["fields"],"additionalProperties":false}),
+        ),
+        tool(
+            "browser_batch",
+            "Run a short ordered batch of browser actions (at most 8) in one call, validated before any step runs. Use only when the next few actions are already known from a fresh snapshot; execution stops at the first failure or unexpected page change and you are called again with the result. Steps: navigate, click, clickObserved, type, select, check, clear, scroll, wait, dialog. Not for key presses, downloads, uploads or screenshots. Example: {\"steps\":[{\"action\":\"type\",\"target\":\"name=Search\",\"text\":\"kuala\"},{\"action\":\"click\",\"target\":\"role=button;name=Search\"}]}.",
+            batch_schema(),
         ),
         tool(
             "browser_select_option",
@@ -422,6 +505,29 @@ pub(crate) fn translate(name: &str, arguments: &Value) -> Result<(&'static str, 
                 })?;
             ("fillForm", json!({"fields": fields}))
         }
+        "browser_batch" => {
+            let steps = a
+                .get("steps")
+                .and_then(Value::as_array)
+                .filter(|steps| !steps.is_empty())
+                .ok_or_else(|| {
+                    format!(
+                        "{name} requires a non-empty `steps` array. Example: {}",
+                        example(name)
+                    )
+                })?;
+            if steps.len() > MAX_AGENT_BATCH_STEPS {
+                return Err(format!(
+                    "{name} runs at most {MAX_AGENT_BATCH_STEPS} steps (received {}). Split the task and re-read the page between batches.",
+                    steps.len()
+                ));
+            }
+            let mut translated = Vec::with_capacity(steps.len());
+            for (index, step) in steps.iter().enumerate() {
+                translated.push(translate_batch_step(index, step)?);
+            }
+            ("batch", json!({"steps": translated, "mode": "chain"}))
+        }
         "browser_select_option" => (
             "select",
             json!({"target": need(a, "target", name)?, "value": need(a, "value", name)?}),
@@ -588,6 +694,209 @@ pub(crate) fn translate(name: &str, arguments: &Value) -> Result<(&'static str, 
         },
         _ => unreachable!("reject_unknown accepts only catalog tools"),
     })
+}
+
+/// Validate one agent batch step and translate it into the raw batch step
+/// shape. Validation is total before any step runs: every key must be known
+/// for the action, every string bounded, and every required field present.
+/// Error messages name keys and sizes only; typed text is never echoed.
+fn translate_batch_step(index: usize, step: &Value) -> Result<Value, String> {
+    let invalid = |reason: &str| format!("browser_batch step {index}: {reason}");
+    let object = step
+        .as_object()
+        .ok_or_else(|| invalid("each step must be an object"))?;
+    let action = object
+        .get("action")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("step requires a string `action`"))?;
+    let keys = |allowed: &[&str]| -> Result<(), String> {
+        if let Some(key) = object
+            .keys()
+            .find(|key| key.as_str() != "action" && !allowed.contains(&key.as_str()))
+        {
+            return Err(invalid(&format!(
+                "`{key}` is not valid for action `{action}`; allowed keys: {}",
+                allowed.join(", ")
+            )));
+        }
+        Ok(())
+    };
+    let bounded =
+        |key: &str, min: usize, max: usize, required: bool| -> Result<Option<String>, String> {
+            match object.get(key) {
+                None => {
+                    if required {
+                        Err(invalid(&format!("action `{action}` requires `{key}`")))
+                    } else {
+                        Ok(None)
+                    }
+                }
+                Some(value) => {
+                    let text = value
+                        .as_str()
+                        .ok_or_else(|| invalid(&format!("`{key}` must be a string")))?;
+                    if text.len() < min || text.len() > max {
+                        return Err(invalid(&format!(
+                            "`{key}` must be {min}..={max} UTF-8 bytes"
+                        )));
+                    }
+                    Ok(Some(text.to_owned()))
+                }
+            }
+        };
+    let timeout_ms = |default: u64| -> Result<u64, String> {
+        match object.get("timeoutMs") {
+            None => Ok(default),
+            Some(value) => {
+                let timeout = value
+                    .as_u64()
+                    .ok_or_else(|| invalid("`timeoutMs` must be an integer"))?;
+                if !(100..=120000).contains(&timeout) {
+                    return Err(invalid("`timeoutMs` must be 100..=120000 milliseconds"));
+                }
+                Ok(timeout)
+            }
+        }
+    };
+    match action {
+        "navigate" => {
+            keys(&["url", "timeoutMs"])?;
+            let url = bounded("url", 1, 8192, true)?.expect("required");
+            if url.trim().is_empty() {
+                return Err(invalid("navigate requires a non-empty `url`"));
+            }
+            Ok(json!({"action":"navigate","url":url,"timeoutMs":timeout_ms(20000)?}))
+        }
+        "click" => {
+            keys(&["target"])?;
+            let target = bounded("target", 1, 512, true)?.expect("required");
+            Ok(json!({"action":"click","target":target}))
+        }
+        "clickObserved" => {
+            keys(&["role", "nameContains", "nameEquals"])?;
+            let role = bounded("role", 1, 128, true)?.expect("required");
+            let name_contains = bounded("nameContains", 0, 512, false)?;
+            let name_equals = bounded("nameEquals", 1, 512, false)?;
+            if name_contains.as_deref().unwrap_or_default().is_empty() && name_equals.is_none() {
+                return Err(invalid(
+                    "clickObserved needs a non-empty `nameContains` or `nameEquals` so it cannot match an arbitrary control",
+                ));
+            }
+            let mut out = json!({"action":"clickObserved","role":role});
+            if let Some(name) = name_contains.filter(|name| !name.is_empty()) {
+                out["nameContains"] = json!(name);
+            }
+            if let Some(name) = name_equals {
+                out["nameEquals"] = json!(name);
+            }
+            Ok(out)
+        }
+        "type" => {
+            keys(&["target", "text", "mode"])?;
+            let text = bounded("text", 0, 8192, true)?.expect("required");
+            let mut out = json!({"action":"type","text":text});
+            if let Some(target) = bounded("target", 1, 512, false)? {
+                out["target"] = json!(target);
+            }
+            if let Some(mode) = object.get("mode") {
+                let mode = mode
+                    .as_str()
+                    .ok_or_else(|| invalid("`mode` must be a string"))?;
+                if !matches!(mode, "insert" | "keystrokes") {
+                    return Err(invalid("`mode` must be insert or keystrokes"));
+                }
+                out["inputMode"] = json!(mode);
+            }
+            Ok(out)
+        }
+        "select" => {
+            keys(&["target", "value"])?;
+            let target = bounded("target", 1, 512, true)?.expect("required");
+            let value = bounded("value", 1, 1024, true)?.expect("required");
+            Ok(json!({"action":"select","target":target,"value":value}))
+        }
+        "check" => {
+            keys(&["target", "checked"])?;
+            let target = bounded("target", 1, 512, true)?.expect("required");
+            let checked = match object.get("checked") {
+                None => true,
+                Some(value) => value
+                    .as_bool()
+                    .ok_or_else(|| invalid("`checked` must be a boolean"))?,
+            };
+            Ok(json!({"action":if checked { "check" } else { "uncheck" },"target":target}))
+        }
+        "clear" => {
+            keys(&["target"])?;
+            let target = bounded("target", 1, 512, true)?.expect("required");
+            Ok(json!({"action":"clear","target":target}))
+        }
+        "scroll" => {
+            keys(&["direction", "amount"])?;
+            let amount = match object.get("amount") {
+                None => 800.0,
+                Some(value) => {
+                    let amount = value
+                        .as_f64()
+                        .filter(|amount| amount.is_finite())
+                        .ok_or_else(|| invalid("`amount` must be a number"))?;
+                    if !(1.0..=20000.0).contains(&amount) {
+                        return Err(invalid("`amount` must be 1..=20000 CSS pixels"));
+                    }
+                    amount
+                }
+            };
+            let direction = match object.get("direction") {
+                None => "down",
+                Some(value) => value
+                    .as_str()
+                    .ok_or_else(|| invalid("`direction` must be a string"))?,
+            };
+            let (dx, dy) = match direction {
+                "down" => (0.0, amount),
+                "up" => (0.0, -amount),
+                "right" => (amount, 0.0),
+                "left" => (-amount, 0.0),
+                _ => {
+                    return Err(invalid("`direction` must be down, up, right or left"));
+                }
+            };
+            Ok(json!({"action":"scroll","dx":dx,"dy":dy}))
+        }
+        "wait" => {
+            keys(&["text", "url", "visible", "hidden", "timeoutMs"])?;
+            let mut conditions = Vec::new();
+            for (key, kind, max) in [
+                ("text", "text", 1024),
+                ("url", "url-prefix", 8192),
+                ("visible", "target-visible", 512),
+                ("hidden", "target-hidden", 512),
+            ] {
+                if let Some(value) = bounded(key, 1, max, false)? {
+                    conditions.push(format!("{kind}={value}"));
+                }
+            }
+            let [condition] = conditions.as_slice() else {
+                return Err(invalid(
+                    "wait needs exactly one of `text`, `url`, `visible` or `hidden`",
+                ));
+            };
+            Ok(
+                json!({"action":"wait","condition":condition,"timeoutMs":timeout_ms(15000)?,"imageDiagnostics":false}),
+            )
+        }
+        "dialog" => {
+            keys(&["accept"])?;
+            let accept = object
+                .get("accept")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| invalid("dialog requires boolean `accept`"))?;
+            Ok(json!({"action":if accept { "acceptDialog" } else { "dismissDialog" }}))
+        }
+        other => Err(invalid(&format!(
+            "unknown action `{other}`; allowed: navigate, click, clickObserved, type, select, check, clear, scroll, wait, dialog"
+        ))),
+    }
 }
 
 /// Resolve where browser_save_pdf writes, refusing a missing directory up front.
@@ -821,6 +1130,7 @@ pub(crate) fn reports(tool: &str) -> bool {
             | "browser_console"
             | "browser_network"
             | "browser_dismiss_consent"
+            | "browser_batch"
     )
 }
 
@@ -890,8 +1200,55 @@ pub(crate) fn read_report(
         "browser_console" => Ok(console_report(arguments, raw)),
         "browser_network" => Ok(network_report(arguments, raw)),
         "browser_dismiss_consent" => consent_report(raw),
+        "browser_batch" => batch_report(raw),
         _ => Ok(raw.to_owned()),
     }
+}
+
+/// Shape the raw batch outcome into the compact agent-facing result: whether
+/// the batch completed, which step failed and why, and where the page ended
+/// up. Per-step response bytes, execution ids and timings stay out of the
+/// model context; typed text is never part of the outcome to begin with.
+fn batch_report(raw: &str) -> Result<String, String> {
+    let outcome =
+        evaluation_value(raw).map_err(|_| "browser_batch returned no result".to_owned())?;
+    let total = outcome["total"].as_u64().unwrap_or(0);
+    let completed = outcome["completed"].as_u64().unwrap_or(0);
+    let success = outcome["success"].as_bool().unwrap_or(false);
+    let final_url = outcome["finalUrl"].as_str().unwrap_or_default();
+    let final_revision = outcome["finalRevision"].as_u64();
+    let location = match (final_url.is_empty(), final_revision) {
+        (false, Some(revision)) => format!(" Final page: {final_url} (revision {revision})."),
+        (false, None) => format!(" Final page: {final_url}."),
+        _ => String::new(),
+    };
+    let elapsed_ms = outcome["steps"]
+        .as_array()
+        .map(|steps| {
+            steps
+                .iter()
+                .filter_map(|step| step["elapsedMs"].as_u64())
+                .sum::<u64>()
+        })
+        .unwrap_or(0);
+    if success {
+        return Ok(format!(
+            "Batch completed: {completed}/{total} steps in {elapsed_ms} ms.{location} Re-read the page with browser_snapshot before acting on the result."
+        ));
+    }
+    let failing = outcome["steps"]
+        .as_array()
+        .and_then(|steps| steps.iter().find(|step| step["status"] == "error"));
+    let Some(failing) = failing else {
+        return Err("browser_batch failed before any step ran; no step executed.".into());
+    };
+    let index = failing["index"].as_u64().unwrap_or(0);
+    let action = failing["action"].as_str().unwrap_or("step");
+    let message = failing["message"].as_str().unwrap_or("unknown error");
+    let first_line = message.lines().next().unwrap_or("unknown error");
+    Err(format!(
+        "Batch stopped at step {index} of {total} ({action}): {first_line} {completed} step(s) completed; the failing step may not have run and later steps did not run.{location} Re-read the page with browser_snapshot before continuing."
+    ))
 }
 
 fn consent_report(raw: &str) -> Result<String, String> {
@@ -1211,6 +1568,7 @@ pub(crate) fn mutates_page(tool: &str) -> bool {
             | "browser_click_at"
             | "browser_type"
             | "browser_fill_form"
+            | "browser_batch"
             | "browser_select_option"
             | "browser_check"
             | "browser_press_key"
@@ -1393,7 +1751,7 @@ mod tests {
     #[test]
     fn agent_tools_have_when_to_use_text_examples_and_closed_schemas() {
         let tools = agent_tools();
-        assert!(tools.len() <= 31, "agent profile must stay small");
+        assert!(tools.len() <= 32, "agent profile must stay small");
         for tool in &tools {
             let name = tool["name"].as_str().unwrap();
             assert!(name.starts_with("browser_"), "{name}");
@@ -1895,5 +2253,159 @@ mod tests {
                 .contains("browser_handle_dialog")
         );
         assert!(recovery_hint("browser_wait_for", "wait timed out").contains("browser_screenshot"));
+    }
+    #[test]
+    fn batch_translation_produces_chain_mode_typed_steps() {
+        let (tool, args) = translate(
+            "browser_batch",
+            &json!({"steps":[
+                {"action":"navigate","url":"example.com"},
+                {"action":"type","target":"r1:i2","text":"hello","mode":"keystrokes"},
+                {"action":"click","target":"r1:b3"},
+                {"action":"clickObserved","role":"button","nameContains":"Search"},
+                {"action":"select","target":"r1:s1","value":"my"},
+                {"action":"check","target":"r1:c1","checked":false},
+                {"action":"clear","target":"r1:i3"},
+                {"action":"scroll","direction":"up","amount":300}
+            ]}),
+        )
+        .unwrap();
+        assert_eq!(tool, "batch");
+        assert_eq!(args["mode"], "chain");
+        assert!(args.get("expectedRevision").is_none());
+        let steps = args["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 8);
+        assert_eq!(
+            steps[0],
+            json!({"action":"navigate","url":"example.com","timeoutMs":20000})
+        );
+        assert_eq!(
+            steps[1],
+            json!({"action":"type","target":"r1:i2","text":"hello","inputMode":"keystrokes"})
+        );
+        assert_eq!(steps[2], json!({"action":"click","target":"r1:b3"}));
+        assert_eq!(
+            steps[3],
+            json!({"action":"clickObserved","role":"button","nameContains":"Search"})
+        );
+        assert_eq!(
+            steps[4],
+            json!({"action":"select","target":"r1:s1","value":"my"})
+        );
+        assert_eq!(steps[5], json!({"action":"uncheck","target":"r1:c1"}));
+        assert_eq!(steps[6], json!({"action":"clear","target":"r1:i3"}));
+        assert_eq!(steps[7], json!({"action":"scroll","dx":0.0,"dy":-300.0}));
+        let (_, remainder) = translate(
+            "browser_batch",
+            &json!({"steps":[
+                {"action":"wait","text":"Done","timeoutMs":3000},
+                {"action":"dialog","accept":true}
+            ]}),
+        )
+        .unwrap();
+        let remainder = remainder["steps"].as_array().unwrap();
+        assert_eq!(
+            remainder[0],
+            json!({"action":"wait","condition":"text=Done","timeoutMs":3000,"imageDiagnostics":false})
+        );
+        assert_eq!(remainder[1], json!({"action":"acceptDialog"}));
+    }
+
+    #[test]
+    fn batch_translation_rejects_oversized_malformed_and_injected_steps() {
+        let too_many = json!({"steps":(0..=MAX_AGENT_BATCH_STEPS).map(|_| json!({"action":"wait","text":"x"})).collect::<Vec<_>>()});
+        let error = translate("browser_batch", &too_many).unwrap_err();
+        assert!(error.contains("at most"), "{error}");
+        for (step, fragment) in [
+            (
+                json!({"action":"evaluate","expression":"1"}),
+                "unknown action",
+            ),
+            (json!({"action":"screenshot"}), "unknown action"),
+            (json!({"action":"observe"}), "unknown action"),
+            (json!({"action":"press","keys":["a"]}), "unknown action"),
+            (json!({"action":"type","target":"r1:i1"}), "requires `text`"),
+            (
+                json!({"action":"type","target":"r1:i1","text":"x","mode":"fast"}),
+                "`mode` must be",
+            ),
+            (json!({"action":"click"}), "requires `target`"),
+            (json!({"action":"navigate","url":" "}), "non-empty `url`"),
+            (json!({"action":"wait"}), "needs exactly one"),
+            (
+                json!({"action":"wait","text":"x","url":"y"}),
+                "needs exactly one",
+            ),
+            (
+                json!({"action":"clickObserved","role":"button"}),
+                "non-empty `nameContains` or `nameEquals`",
+            ),
+            (
+                json!({"action":"check","target":"r1:c1","checked":"yes"}),
+                "`checked` must be a boolean",
+            ),
+            (
+                json!({"action":"scroll","direction":"sideways"}),
+                "down, up, right or left",
+            ),
+        ] {
+            let error = translate("browser_batch", &json!({"steps":[step]})).unwrap_err();
+            assert!(error.contains(fragment), "{error} lacks {fragment}");
+        }
+        assert!(
+            translate("browser_batch", &json!({"steps":[]})).is_err(),
+            "empty steps must fail"
+        );
+    }
+
+    #[test]
+    fn batch_translation_never_echoes_typed_text_in_errors() {
+        let error = translate(
+            "browser_batch",
+            &json!({"steps":[{"action":"type","target":"r1:i1","text":"s3cr3t-value","mode":"bogus"}]}),
+        )
+        .unwrap_err();
+        assert!(!error.contains("s3cr3t-value"), "{error}");
+    }
+
+    #[test]
+    fn batch_report_is_compact_and_outcome_only() {
+        let outcome = json!({
+            "mode":"chain","initialRevision":3,"finalRevision":5,
+            "finalUrl":"https://example.com/results?q=redacted",
+            "steps":[
+                {"status":"success","index":0,"action":"type","elapsedMs":40,"responseBytes":1000},
+                {"status":"success","index":1,"action":"click","elapsedMs":900,"responseBytes":1000}
+            ],
+            "completed":2,"failed":0,"total":2,"success":true
+        })
+        .to_string();
+        let report = batch_report(&outcome).unwrap();
+        assert!(report.contains("Batch completed: 2/2 steps"), "{report}");
+        assert!(report.contains("https://example.com/results"), "{report}");
+        assert!(report.contains("revision 5"), "{report}");
+        assert!(!report.contains("responseBytes"), "{report}");
+
+        let failed = json!({
+            "mode":"chain","initialRevision":3,"finalRevision":4,
+            "finalUrl":"https://example.com/form",
+            "steps":[
+                {"status":"success","index":0,"action":"type","elapsedMs":40,"responseBytes":10},
+                {"status":"error","index":1,"action":"click","elapsedMs":900,"responseBytes":10,"message":"no element matches target"}
+            ],
+            "completed":1,"failed":1,"total":3,"success":false
+        })
+        .to_string();
+        let error = batch_report(&failed).unwrap_err();
+        assert!(error.contains("stopped at step 1 of 3 (click)"), "{error}");
+        assert!(error.contains("no element matches target"), "{error}");
+        assert!(error.contains("1 step(s) completed"), "{error}");
+        assert!(error.contains("https://example.com/form"), "{error}");
+    }
+
+    #[test]
+    fn batch_is_a_mutating_reporting_tool() {
+        assert!(mutates_page("browser_batch"));
+        assert!(reports("browser_batch"));
     }
 }

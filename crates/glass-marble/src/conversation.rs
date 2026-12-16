@@ -4305,10 +4305,17 @@ impl Conversation {
             {
                 self.declined_secret_turns.insert(turn_id.clone());
             }
+            let secret_declined = matches!(&answer, crate::human::Answer::DeclinedSecret(_));
             let (frame, status) = crate::human::reply(request_id, answer);
             let delivered = self.client.send(frame).is_ok();
             let surface = self.action_surface(&self.active_conversation, &self.active_task);
-            let row_status = if delivered { status } else { "cancelled" };
+            let row_status = if !delivered {
+                "cancelled"
+            } else if secret_declined {
+                "declined"
+            } else {
+                status
+            };
             self.publish_action(
                 "human_input_closed",
                 value!({"ticket": ticket, "status": row_status}),

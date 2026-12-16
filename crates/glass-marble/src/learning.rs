@@ -315,7 +315,14 @@ impl LearningState {
 
     /// Record one bounded task outcome, replacing a prior outcome for the same
     /// task if a retry or late settlement produced a more accurate final one.
-    pub fn record_outcome(&mut self, outcome: TaskOutcome) {
+    pub fn record_outcome(&mut self, outcome: TaskOutcome) -> bool {
+        if self
+            .outcomes
+            .iter()
+            .any(|known| known.task_id == outcome.task_id && *known == outcome)
+        {
+            return false;
+        }
         self.outcomes
             .retain(|known| known.task_id != outcome.task_id);
         self.outcomes.push(outcome);
@@ -323,6 +330,7 @@ impl LearningState {
             let excess = self.outcomes.len() - LEARNING_OUTCOME_LIMIT;
             self.outcomes.drain(..excess);
         }
+        true
     }
 
     /// Bring an existing per-Marble tool lesson into the unified store. The
@@ -536,6 +544,44 @@ mod tests {
             confidence: 0.7,
             status: status.into(),
         }
+    }
+
+    #[test]
+    fn outcomes_replace_their_task_and_stay_bounded() {
+        let mut learning = LearningState::default();
+        let outcome = |task_id: &str, retries: u64| TaskOutcome {
+            task_id: task_id.into(),
+            marble: "marble".into(),
+            skill_id: None,
+            result: "failed".into(),
+            signals: TaskOutcomeSignals {
+                retries,
+                redo_requested: retries > 0,
+                ..Default::default()
+            },
+            created_at: 10,
+        };
+        for index in 0..=LEARNING_OUTCOME_LIMIT {
+            assert!(learning.record_outcome(outcome(&format!("task-{index}"), 0)));
+        }
+        assert_eq!(learning.outcomes.len(), LEARNING_OUTCOME_LIMIT);
+        assert!(
+            learning
+                .outcomes
+                .iter()
+                .all(|outcome| outcome.task_id != "task-0")
+        );
+
+        assert!(learning.record_outcome(outcome("task-1", 1)));
+        assert_eq!(learning.outcomes.len(), LEARNING_OUTCOME_LIMIT);
+        let updated = learning
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.task_id == "task-1")
+            .unwrap();
+        assert_eq!(updated.signals.retries, 1);
+        assert!(updated.signals.redo_requested);
+        assert!(!learning.record_outcome(outcome("task-1", 1)));
     }
 
     #[test]

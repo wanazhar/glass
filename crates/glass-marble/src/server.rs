@@ -2287,6 +2287,9 @@ impl MarbleServer {
                 return self.clear_tool_tips(&decode_path_segment(id));
             }
         }
+        if head.method == "GET" && path == "/api/learning/outcomes" {
+            return self.learning_outcomes_response(head);
+        }
         if head.method == "GET" && path == "/api/learning/rules" {
             return self.learning_rules_response(head);
         }
@@ -2602,6 +2605,27 @@ impl MarbleServer {
                 .publish("", "", "learning", json!({"toolTipsCleared": id}));
         }
         Response::json(200, json!({"ok": true}))
+    }
+
+    /// `GET /api/learning/outcomes?limit=50` — newest bounded task outcomes.
+    /// Outcomes contain derived counts and statuses only, never prompt text or
+    /// approval payloads.
+    fn learning_outcomes_response(&self, head: &RequestHead) -> Response {
+        let limit = head
+            .query_param("limit")
+            .and_then(|raw| raw.parse::<usize>().ok())
+            .unwrap_or(50)
+            .clamp(1, crate::learning::LEARNING_OUTCOME_LIMIT);
+        let guard = self.cached_state();
+        let outcomes = guard
+            .learning
+            .outcomes
+            .iter()
+            .rev()
+            .take(limit)
+            .cloned()
+            .collect::<Vec<_>>();
+        Response::json(200, json!({"outcomes": outcomes}))
     }
 
     /// `GET /api/learning/rules?status=active&scope=team` — bounded owner review
@@ -11443,6 +11467,15 @@ impl MarbleServer {
         }
     }
 
+    fn note_retry_requested(&self, task_id: &str) {
+        {
+            let mut guard = self.lock_state();
+            guard.record_task_control(task_id, "retry", "");
+            guard.bump();
+        }
+        self.save_state();
+    }
+
     fn clear_stopped_task(&self, task_id: &str) {
         let changed = {
             let mut guard = self.lock_state();
@@ -11566,6 +11599,7 @@ This turn retries stopped work. Use every captured teammate result below instead
                 false,
             ) {
                 Ok(_) => {
+                    self.note_retry_requested(&retrying);
                     self.clear_stopped_task(&retrying);
                     Response::json(
                         202,
@@ -11584,6 +11618,7 @@ This turn retries stopped work. Use every captured teammate result below instead
                     device_time_zone.map(str::to_owned),
                 ) {
                     Ok(()) => {
+                        self.note_retry_requested(&retrying);
                         self.clear_stopped_task(&retrying);
                         Response::json(
                             202,
@@ -11663,6 +11698,7 @@ This turn retries stopped work. Use every captured teammate result below instead
             drop(state);
             self.save_state();
         } else {
+            self.note_retry_requested(&retrying);
             self.clear_stopped_task(&retrying);
         }
         // Name the turn being repeated, so a surface can say what it restarted.
@@ -11814,15 +11850,22 @@ This turn retries stopped work. Use every captured teammate result below instead
                     routine_id: entry.routine_id.unwrap_or_default(),
                 });
             }
-            if let Some(task) = guard
+            if guard
                 .tasks
-                .iter_mut()
-                .find(|task| task.id == task_id && task.status == "queued")
+                .iter()
+                .any(|task| task.id == task_id && task.status == "queued")
             {
-                task.status = "cancelled".into();
-                if task.conversation_id.is_empty() {
+                if let Some(task) = guard
+                    .tasks
+                    .iter_mut()
+                    .find(|task| task.id == task_id && task.conversation_id.is_empty())
+                {
                     task.conversation_id = format!("recovered-{task_id}");
                 }
+                guard.set_task_status(task_id, "cancelled");
+                let Some(task) = guard.tasks.iter().find(|task| task.id == task_id) else {
+                    return Response::error(500, "task_missing");
+                };
                 let conversation_id = task.conversation_id.clone();
                 let prompt = task.prompt.clone();
                 let conversation = guard.conversation_mut(&conversation_id);
@@ -13333,6 +13376,41 @@ mod tests {
         assert_eq!(status, 400);
         let (status, _) = server.handle("POST", "/api/learning/rules/missing/undo", "");
         assert_eq!(status, 404);
+    }
+
+    #[test]
+    fn learning_outcomes_route_returns_newest_bounded_outcomes() {
+        let server = test_server(None);
+        {
+            let mut state = server.lock_state();
+            for (id, status) in [("task-one", "completed"), ("task-two", "failed")] {
+                state.upsert_task(crate::state::TaskRecord {
+                    marble_id: String::new(),
+                    id: id.into(),
+                    conversation_id: "chat".into(),
+                    status: status.into(),
+                    owner: "agent".into(),
+                    prompt: "secret prompt text".into(),
+                    at: 1,
+                    routine_id: String::new(),
+                });
+            }
+        }
+
+        let (status, body) = server.handle("GET", "/api/learning/outcomes?limit=1", "");
+        assert_eq!(status, 200, "{body}");
+        let document: Value = serde_json::from_str(&body).unwrap();
+        let outcomes = document["outcomes"].as_array().unwrap();
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0]["taskId"], "task-two");
+        assert_eq!(outcomes[0]["result"], "failed");
+        assert!(outcomes[0]["signals"]["durationMs"].as_u64().unwrap() > 0);
+        assert!(!body.contains("secret prompt text"));
+
+        let (status, body) = server.handle("GET", "/api/learning/outcomes", "");
+        assert_eq!(status, 200, "{body}");
+        let document: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(document["outcomes"].as_array().unwrap().len(), 2);
     }
 
     #[test]

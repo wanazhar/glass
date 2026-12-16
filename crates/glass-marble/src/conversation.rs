@@ -1900,6 +1900,13 @@ impl Conversation {
             parts.cost_complete,
             crate::worker::now_millis(),
         );
+        if state
+            .tasks
+            .iter()
+            .any(|task| task.id == task_id && crate::state::settled(&task.status))
+        {
+            state.refresh_task_outcome(task_id);
+        }
     }
 
     pub fn spawn(
@@ -5480,6 +5487,9 @@ impl Conversation {
             decision,
             reason,
         );
+        if decision == "denied" {
+            state.note_approval_denied(&self.active_task);
+        }
         state.bump();
     }
 

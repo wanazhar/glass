@@ -203,6 +203,7 @@ impl StateStore {
                     state.prune_threads();
                     state.ensure_team_boards();
                     state.migrate_tool_tips_to_learning();
+                    state.migrate_task_outcomes();
                     Ok(state)
                 }
                 Err(error) => {
@@ -216,6 +217,7 @@ impl StateStore {
                         state.prune_threads();
                         state.ensure_team_boards();
                         state.migrate_tool_tips_to_learning();
+                        state.migrate_task_outcomes();
                         state
                     })
                 }
@@ -633,14 +635,28 @@ mod tests {
                 at: 3,
             }],
         );
+        state.tasks.push(crate::state::TaskRecord {
+            marble_id: String::new(),
+            id: "legacy-settled".into(),
+            conversation_id: "chat".into(),
+            status: "completed".into(),
+            owner: "agent".into(),
+            prompt: "older work".into(),
+            at: 1,
+            routine_id: String::new(),
+        });
         store.save(&state).unwrap();
 
         let loaded = store.load().unwrap();
         assert_eq!(loaded.learning.rules.len(), 1);
         assert_eq!(loaded.learning.rules[0].kind, "toolTip");
+        assert_eq!(loaded.learning.outcomes.len(), 1);
+        assert_eq!(loaded.learning.outcomes[0].task_id, "legacy-settled");
+        assert_eq!(loaded.learning.outcomes[0].result, "success");
         store.save(&loaded).unwrap();
         let reloaded = store.load().unwrap();
         assert_eq!(reloaded.learning.rules.len(), 1);
+        assert_eq!(reloaded.learning.outcomes.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -4,10 +4,10 @@ import Security
 /// HTTP and server-sent-event access to a Marble host.
 final class MarbleClient: @unchecked Sendable {
     let endpoint: MarbleEndpoint
-    private let session: URLSession
+    let session: URLSession
     /// Answers to the person's prompts, including secrets, never touch a disk cache.
     private let answerSession: URLSession
-    private let decoder = JSONDecoder()
+    let decoder = JSONDecoder()
 
     init(endpoint: MarbleEndpoint) {
         self.endpoint = endpoint
@@ -40,7 +40,7 @@ final class MarbleClient: @unchecked Sendable {
 
     // MARK: - Requests
 
-    private func makeRequest(
+    func makeRequest(
         path: String,
         query: [URLQueryItem] = [],
         method: String = "GET",
@@ -60,7 +60,7 @@ final class MarbleClient: @unchecked Sendable {
         return request
     }
 
-    private func makeRequest(
+    func makeRequest(
         route: MarbleRoute,
         method: String = "GET",
         body: Data? = nil,
@@ -89,7 +89,7 @@ final class MarbleClient: @unchecked Sendable {
         }
     }
 
-    private func fetch<T: Decodable>(_ request: URLRequest) async throws -> T {
+    func fetch<T: Decodable>(_ request: URLRequest) async throws -> T {
         try await withRepin {
             do {
                 let (data, response) = try await session.data(for: request)
@@ -635,7 +635,7 @@ final class MarbleClient: @unchecked Sendable {
     }
     private struct OkReply: Decodable { var ok: Bool }
 
-    private func encoded(_ value: String) -> String {
+    func encoded(_ value: String) -> String {
         var allowed = CharacterSet.urlPathAllowed
         allowed.remove(charactersIn: "/")
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
@@ -1365,7 +1365,7 @@ final class MarbleClient: @unchecked Sendable {
     }
 
     /// POST one JSON body and decode the reply.
-    private func postJSON<T: Decodable>(_ path: String, body: Encodable?) async throws -> T {
+    func postJSON<T: Decodable>(_ path: String, body: Encodable?) async throws -> T {
         let data = try body.map { try JSONEncoder().encode($0) }
         return try await fetch(try makeRequest(path: path, method: "POST", body: data))
     }

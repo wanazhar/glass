@@ -35,6 +35,7 @@ struct MarbleDesktopStatus: Decodable, Equatable {
     var holder: MarbleDesktopHolder?
     var queue: [MarbleDesktopQueueItem]
     var needsUser: MarbleDesktopNeedsUser?
+    var webrtc: MarbleWebRTCCapability?
 
     var visibleHolder: MarbleDesktopHolder? { available ? holder : nil }
     var visibleQueue: [MarbleDesktopQueueItem] { available ? queue : [] }
@@ -44,16 +45,18 @@ struct MarbleDesktopStatus: Decodable, Equatable {
         reason: String? = nil,
         holder: MarbleDesktopHolder? = nil,
         queue: [MarbleDesktopQueueItem] = [],
-        needsUser: MarbleDesktopNeedsUser? = nil
+        needsUser: MarbleDesktopNeedsUser? = nil,
+        webrtc: MarbleWebRTCCapability? = nil
     ) {
         self.available = available
         self.reason = reason
         self.holder = MarbleDesktopHolder.normalized(holder)
         self.queue = queue
         self.needsUser = needsUser
+        self.webrtc = webrtc
     }
 
-    private enum CodingKeys: String, CodingKey { case available, reason, holder, queue, needsUser }
+    private enum CodingKeys: String, CodingKey { case available, reason, holder, queue, needsUser, webrtc }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -64,6 +67,7 @@ struct MarbleDesktopStatus: Decodable, Equatable {
         )
         queue = try container.decodeIfPresent([MarbleDesktopQueueItem].self, forKey: .queue) ?? []
         needsUser = try container.decodeIfPresent(MarbleDesktopNeedsUser.self, forKey: .needsUser)
+        webrtc = try container.decodeIfPresent(MarbleWebRTCCapability.self, forKey: .webrtc)
     }
 }
 
@@ -269,6 +273,9 @@ struct MarbleDesktopGestureMapper: Equatable {
 enum MarbleDesktopInput: Equatable {
     case move(x: Double, y: Double)
     case click(x: Double, y: Double, button: MarbleDesktopButton)
+    case doubleClick(x: Double, y: Double, button: MarbleDesktopButton)
+    case tripleClick(x: Double, y: Double, button: MarbleDesktopButton)
+    case drag(x: Double, y: Double, toX: Double, toY: Double)
     case button(x: Double?, y: Double?, button: MarbleDesktopButton, pressed: Bool)
     case scroll(x: Double, y: Double, deltaX: Double, deltaY: Double)
     case key(String, pressed: Bool)
@@ -291,6 +298,16 @@ enum MarbleDesktopInput: Equatable {
             return ["action": "pointer-move", "x": Self.clamp(x), "y": Self.clamp(y)]
         case .click(let x, let y, let button):
             return ["action": "pointer-click", "x": Self.clamp(x), "y": Self.clamp(y), "button": button.rawValue]
+        case .doubleClick(let x, let y, let button):
+            return ["action": "pointer-double-click", "x": Self.clamp(x), "y": Self.clamp(y), "button": button.rawValue]
+        case .tripleClick(let x, let y, let button):
+            return ["action": "pointer-triple-click", "x": Self.clamp(x), "y": Self.clamp(y), "button": button.rawValue]
+        case .drag(let x, let y, let toX, let toY):
+            return [
+                "action": "pointer-drag",
+                "x": Self.clamp(x), "y": Self.clamp(y),
+                "toX": Self.clamp(toX), "toY": Self.clamp(toY),
+            ]
         case .button(let x, let y, let button, let pressed):
             var body: [String: Any] = ["action": "pointer-button", "button": button.rawValue, "pressed": pressed]
             if let x, let y { body["x"] = Self.clamp(x); body["y"] = Self.clamp(y) }

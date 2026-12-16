@@ -4,7 +4,7 @@ import UIKit
 /// Settings submenus, grouped by what they are for. Activity and Scheduled
 /// live here instead of in their own tabs.
 enum MarbleSettingsRoute: String, Hashable, CaseIterable {
-    case connection, marbles, autonomy, connectors, signIns, activity, tasks, scheduled, notifications, data, about
+    case connection, marbles, autonomy, connectors, signIns, pages, channels, activity, tasks, usage, scheduled, notifications, data, about
 
     var title: String {
         switch self {
@@ -13,8 +13,11 @@ enum MarbleSettingsRoute: String, Hashable, CaseIterable {
         case .autonomy: "What Marbles can do on their own"
         case .connectors: "Connectors"
         case .signIns: "Browser sign-ins"
+        case .pages: "Pages"
+        case .channels: "Channels"
         case .activity: "Approvals"
         case .tasks: "Task board"
+        case .usage: "Usage"
         case .scheduled: "Scheduled"
         case .notifications: "Notifications"
         case .data: "Chats and data"
@@ -29,8 +32,11 @@ enum MarbleSettingsRoute: String, Hashable, CaseIterable {
         case .autonomy: "hand.raised"
         case .connectors: "cable.connector"
         case .signIns: "person.badge.key"
+        case .pages: "doc.richtext"
+        case .channels: "bubble.left.and.text.bubble.right"
         case .activity: "checkmark.shield"
         case .tasks: "checklist"
+        case .usage: "chart.bar"
         case .scheduled: "clock"
         case .notifications: "bell"
         case .data: "tray.full"
@@ -46,8 +52,11 @@ enum MarbleSettingsRoute: String, Hashable, CaseIterable {
         case .autonomy: MarbleAutonomySettingsView()
         case .connectors: ConnectorsView()
         case .signIns: SignInHandoffsView()
+        case .pages: MarblePagesView()
+        case .channels: MarbleChannelsView()
         case .activity: ApprovalPolicySettingsView()
         case .tasks: TaskBoardView()
+        case .usage: MarbleUsageView()
         case .scheduled: ScheduledView()
         case .notifications: NotificationSettingsView()
         case .data: DataSettingsView()
@@ -71,6 +80,8 @@ struct SettingsView: View {
                 link(.marbles)
                 link(.autonomy)
                 link(.connectors)
+                link(.channels)
+                link(.pages)
                 if store.signInRoutesAvailable == true {
                     link(.signIns)
                 }
@@ -85,6 +96,7 @@ struct SettingsView: View {
                     rowLabel(.tasks, detail: activeTaskCount > 0 ? Text("\(activeTaskCount) active") : nil)
                 }
                 .accessibilityIdentifier("settings.tasks")
+                link(.usage)
                 NavigationLink(value: MarbleSettingsRoute.scheduled) {
                     let count = store.routines.routines.count
                     rowLabel(.scheduled, detail: count > 0 ? Text("\(count)") : nil)

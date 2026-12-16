@@ -691,6 +691,8 @@ impl ToolOutcome {
 pub type MarbleHandler =
     std::sync::Arc<dyn Fn(&ToolScope, &str, &Value) -> ToolOutcome + Send + Sync>;
 
+pub(crate) type BrowserProfileSource = std::sync::Arc<dyn Fn() -> String + Send + Sync>;
+
 fn marble_schema(roster: &[String], description: &str) -> Value {
     if roster.is_empty() {
         json!({"type": "string", "description": description})
@@ -1195,6 +1197,7 @@ pub struct ToolRouter {
     ask: Option<MarbleHandler>,
     browser: Option<Arc<BrowserPool>>,
     browser_profile: Option<String>,
+    browser_profile_source: Option<BrowserProfileSource>,
     browser_headed: bool,
     browser_restricted: bool,
     browser_hosts: Vec<String>,
@@ -1222,6 +1225,7 @@ impl ToolRouter {
             ask: None,
             browser: None,
             browser_profile: None,
+            browser_profile_source: None,
             browser_headed: false,
             browser_restricted: false,
             browser_hosts: Vec::new(),
@@ -1245,9 +1249,24 @@ impl ToolRouter {
         self
     }
 
-    fn browser_options(&self) -> crate::browser::BrowserSessionOptions {
+    pub(crate) fn with_browser_profile_source(
+        mut self,
+        headed: bool,
+        source: BrowserProfileSource,
+    ) -> Self {
+        self.browser_profile_source = Some(source);
+        self.browser_headed = headed;
+        self
+    }
+
+    pub(crate) fn browser_options(&self) -> crate::browser::BrowserSessionOptions {
+        let profile = self
+            .browser_profile_source
+            .as_ref()
+            .map(|source| source())
+            .or_else(|| self.browser_profile.clone());
         let mut options = crate::browser::BrowserSessionOptions {
-            profile: self.browser_profile.clone(),
+            profile,
             headed: self.browser_headed,
             ..Default::default()
         };
@@ -1322,10 +1341,11 @@ impl ToolRouter {
         tool: &str,
         arguments: &Value,
     ) -> Result<String, String> {
+        let options = self.browser_options();
         self.browser
             .as_ref()
             .ok_or("browser session is unavailable")?
-            .snapshot_for_control(&self.root, tool, arguments, &self.browser_hosts)
+            .snapshot_for_control(&self.root, tool, arguments, &self.browser_hosts, &options)
             .ok_or_else(|| "browser page could not be inspected".into())
     }
 
@@ -1403,10 +1423,17 @@ impl ToolRouter {
         origin: &str,
         credentials: &std::collections::BTreeMap<String, String>,
     ) -> Result<(), String> {
+        let options = self.browser_options();
         self.browser
             .as_ref()
             .ok_or("browser session is unavailable")?
-            .fill_approved_credentials(&self.root, origin, credentials, &self.browser_hosts)
+            .fill_approved_credentials(
+                &self.root,
+                origin,
+                credentials,
+                &self.browser_hosts,
+                &options,
+            )
     }
 
     pub(crate) fn in_workspace(&self, root: &Path) -> Result<Self, MarbleError> {
@@ -1414,6 +1441,7 @@ impl ToolRouter {
         router.ask = self.ask.clone();
         router.browser = self.browser.clone();
         router.browser_profile = self.browser_profile.clone();
+        router.browser_profile_source = self.browser_profile_source.clone();
         router.browser_headed = self.browser_headed;
         router.browser_restricted = self.browser_restricted;
         router.browser_hosts = self.browser_hosts.clone();

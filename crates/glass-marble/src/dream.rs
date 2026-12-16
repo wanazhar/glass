@@ -585,8 +585,7 @@ fn merge_duplicates(state: &mut ProductState) -> usize {
         let base_tokens = tokens(&state.learning.rules[cursor].text);
         let base_key = normalized_key(&state.learning.rules[cursor].text);
         let mut duplicate: Option<usize> = None;
-        for other in (cursor + 1)..state.learning.rules.len() {
-            let candidate = &state.learning.rules[other];
+        for (other, candidate) in state.learning.rules.iter().enumerate().skip(cursor + 1) {
             if candidate.kind != kind
                 || candidate.scope != scope
                 || matches!(candidate.status.as_str(), "retired" | "rejected")

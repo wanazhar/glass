@@ -1331,9 +1331,10 @@ impl ToolRouter {
     }
 
     pub(crate) fn last_browser_snapshot(&self) -> Option<String> {
-        self.browser
-            .as_ref()
-            .and_then(|browser| browser.last_snapshot(&self.root))
+        let options = self.browser_options();
+        self.browser.as_ref().and_then(|browser| {
+            browser.last_snapshot_for(&self.root, &self.browser_hosts, &options)
+        })
     }
 
     pub(crate) fn browser_snapshot_for_control(
@@ -1350,9 +1351,10 @@ impl ToolRouter {
     }
 
     pub(crate) fn last_browser_origin(&self) -> Option<String> {
+        let options = self.browser_options();
         self.browser
             .as_ref()
-            .and_then(|browser| browser.last_origin(&self.root))
+            .and_then(|browser| browser.last_origin_for(&self.root, &self.browser_hosts, &options))
     }
 
     pub(crate) fn browser_workflow_risk(

@@ -60,6 +60,38 @@ fn sha256_hex(text: &str) -> String {
 
 /// The login name rules are exactly the ones the browser side has always
 /// enforced for its files, so existing saved names remain valid.
+/// One strictly-shaped http(s) origin: real URL parse, host present, no
+/// credentials or path, exact serialization match. `starts_with("http")`
+/// would accept `http`, `httpsevil` and other malformed values; anything
+/// outside the exact shape fails closed here.
+fn strict_origin(input: &str) -> Option<String> {
+    if input.len() > 256 || input.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let parsed = url::Url::parse(input).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return None;
+    }
+    let origin = parsed.origin().ascii_serialization();
+    (origin == input).then_some(origin)
+}
+
+/// The payload url must be a bounded http(s) URL whose origin is exactly the
+/// saved origin: the cookies/localStorage snapshot is only meaningful for the
+/// origin it was captured on.
+fn strict_url_matches_origin(url: &str, origin: &str) -> bool {
+    if url.is_empty() || url.len() > 2048 || url.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return false;
+    }
+    parsed.origin().ascii_serialization() == origin
+}
+
 fn valid_login_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name
@@ -92,14 +124,14 @@ fn validate_payload(payload: &Value) -> Result<Vec<u8>, String> {
     let object = payload
         .as_object()
         .ok_or_else(|| "login payload is not an object".to_string())?;
-    let url = payload["url"]
-        .as_str()
-        .filter(|url| !url.is_empty() && url.len() <= 2048)
-        .ok_or_else(|| "login payload has no valid url".to_string())?;
     let origin = payload["origin"]
         .as_str()
-        .filter(|origin| origin.starts_with("http") && origin.len() <= 256)
+        .and_then(strict_origin)
         .ok_or_else(|| "login payload has no valid origin".to_string())?;
+    let url = payload["url"]
+        .as_str()
+        .filter(|url| strict_url_matches_origin(url, &origin))
+        .ok_or_else(|| "login payload has no valid url".to_string())?;
     let cookies = payload["cookies"]
         .as_array()
         .filter(|cookies| cookies.len() <= MAX_COOKIES)
@@ -527,6 +559,33 @@ mod tests {
         let list = request(&socket, serde_json::json!({"ticket": ticket, "op": "list"}));
         assert_eq!(list["logins"], serde_json::json!([]));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn origin_and_url_are_validated_with_a_real_url_parser() {
+        assert!(validate_payload(&payload("https://example.com")).is_ok());
+        // loopback http and non-default ports are legitimate origins
+        assert!(validate_payload(&payload("http://127.0.0.1:8080")).is_ok());
+        for (url, origin) in [
+            // the starts_with("http") shape holes the review called out
+            ("https://example.com/", "http"),
+            ("https://example.com/", "httpsevil"),
+            ("https://example.com/", "http://"),
+            // a URL whose origin does not match the saved origin
+            ("https://other.example/home", "https://example.com"),
+            // non-http schemes and hostless or whitespace-bearing values
+            ("file:///etc/passwd", "https://example.com"),
+            ("https://example.com/", "https://example.com evil"),
+            ("https://example.com/", "not a url"),
+        ] {
+            let mut bad = payload("https://example.com");
+            bad["url"] = serde_json::json!(url);
+            bad["origin"] = serde_json::json!(origin);
+            assert!(
+                validate_payload(&bad).is_err(),
+                "{url} / {origin} must be refused"
+            );
+        }
     }
 
     #[test]

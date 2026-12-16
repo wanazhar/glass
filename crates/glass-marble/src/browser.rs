@@ -138,12 +138,15 @@ impl BrowserPool {
         &self,
         workspace: &Path,
         options: &BrowserSessionOptions,
-    ) -> Option<(PathBuf, String)> {
-        let broker = self
+    ) -> Result<Option<(PathBuf, String)>, String> {
+        let Some(broker) = self
             .login_broker
             .read()
             .unwrap_or_else(|error| error.into_inner())
-            .clone()?;
+            .clone()
+        else {
+            return Ok(None);
+        };
         let scope = options
             .profile
             .as_deref()
@@ -156,8 +159,13 @@ impl BrowserPool {
                     format!("{:016x}", hasher.finish())
                 })
             });
-        let ticket = broker.issue_ticket(&scope).ok()?;
-        Some((broker.socket_path().to_path_buf(), ticket))
+        // Once a broker is installed for Marble-managed lanes, a ticket that
+        // cannot be issued must fail the spawn: silently env-less children
+        // would fall back to plaintext login files.
+        let ticket = broker
+            .issue_ticket(&scope)
+            .map_err(|_| "the login broker ticket could not be issued".to_string())?;
+        Ok(Some((broker.socket_path().to_path_buf(), ticket)))
     }
 
     pub fn new(binary: PathBuf) -> Result<Self, String> {
@@ -1517,7 +1525,7 @@ impl BrowserPool {
         options: &BrowserSessionOptions,
     ) -> Result<Arc<Mutex<Client>>, String> {
         let Some(owner_key) = self.shared_owner_key(options) else {
-            let login_env = self.login_broker_env(workspace, options);
+            let login_env = self.login_broker_env(workspace, options)?;
             return Ok(Arc::new(Mutex::new(Client::spawn(
                 &self.binary,
                 Some(workspace),
@@ -1554,7 +1562,7 @@ impl BrowserPool {
                 "the shared browser lane could not be isolated: {error}"
             ));
         }
-        let login_env = self.login_broker_env(workspace, options);
+        let login_env = self.login_broker_env(workspace, options)?;
         let client = match Client::spawn_attached(
             &self.binary,
             Some(workspace),
@@ -2384,9 +2392,12 @@ fn sanitize_login_response(result: &Value, action: Option<&str>) -> String {
                 && name
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-                && origin.starts_with("http")
-                && origin.len() <= 256
-                && !origin.chars().any(char::is_whitespace)
+                && url::Url::parse(origin)
+                    .ok()
+                    .filter(|parsed| {
+                        matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
+                    })
+                    .is_some_and(|parsed| parsed.origin().ascii_serialization() == origin)
         };
         let lines: Vec<&str> = text.lines().collect();
         let valid_list = lines.len() <= 80
@@ -5939,15 +5950,25 @@ while True:
             profile: Some("marble-atlas".into()),
             ..BrowserSessionOptions::default()
         };
-        assert!(pool.login_broker_env(&workspace, &options).is_none());
+        assert!(
+            pool.login_broker_env(&workspace, &options)
+                .unwrap()
+                .is_none()
+        );
 
         pool.install_login_broker(broker);
-        let (socket, atlas_ticket) = pool.login_broker_env(&workspace, &options).unwrap();
+        let (socket, atlas_ticket) = pool
+            .login_broker_env(&workspace, &options)
+            .unwrap()
+            .unwrap();
         assert!(
             socket.exists(),
             "the broker socket is the one env points at"
         );
-        let (_, atlas_again) = pool.login_broker_env(&workspace, &options).unwrap();
+        let (_, atlas_again) = pool
+            .login_broker_env(&workspace, &options)
+            .unwrap()
+            .unwrap();
         assert_ne!(atlas_ticket, atlas_again, "each child gets a fresh ticket");
 
         // a different marble profile yields a different scope: atlas's ticket
@@ -5956,7 +5977,10 @@ while True:
             profile: Some("marble-main".into()),
             ..BrowserSessionOptions::default()
         };
-        let (_, marble_ticket) = pool.login_broker_env(&workspace, &marble_options).unwrap();
+        let (_, marble_ticket) = pool
+            .login_broker_env(&workspace, &marble_options)
+            .unwrap()
+            .unwrap();
         for (ticket, name) in [(&atlas_ticket, "shared"), (&marble_ticket, "shared")] {
             let mut stream = std::os::unix::net::UnixStream::connect(&socket).unwrap();
             use std::io::Write;
@@ -5984,6 +6008,44 @@ while True:
             let reply: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
             assert_eq!(reply["logins"].as_array().unwrap().len(), 1, "{reply}");
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn login_ticket_failure_fails_the_lane_spawn_closed() {
+        let root = std::env::temp_dir().join(format!(
+            "glass-marble-login-spawn-closed-{}",
+            crate::next_request_id()
+        ));
+        let vault = std::sync::Arc::new(crate::vault::Vault::open(&root.join("vault")).unwrap());
+        let broker = std::sync::Arc::new(crate::login_broker::LoginBroker::start(vault).unwrap());
+        let pool = BrowserPool {
+            login_broker: std::sync::RwLock::new(None),
+            binary: PathBuf::new(),
+            tools: Vec::new(),
+            clients: Mutex::new(HashMap::new()),
+            client_locks: Mutex::new(HashMap::new()),
+            shared_owners: Mutex::new(HashMap::new()),
+            owner_locks: Mutex::new(HashMap::new()),
+            shared_targets: Mutex::new(HashMap::new()),
+            control_locks: Mutex::new(HashMap::new()),
+            download_locks: Mutex::new(HashMap::new()),
+            chromium_available: false,
+            last_used: Mutex::new(HashMap::new()),
+            snapshots: Mutex::new(HashMap::new()),
+            sensitive_snapshots: Mutex::new(std::collections::HashSet::new()),
+            origins: Mutex::new(HashMap::new()),
+            page_urls: Mutex::new(HashMap::new()),
+        };
+        pool.install_login_broker(broker);
+        // an over-long scope makes ticket issuance fail; the env must be an
+        // error, never a silent plaintext fallback
+        let options = BrowserSessionOptions {
+            profile: Some("p".repeat(200)),
+            ..BrowserSessionOptions::default()
+        };
+        let outcome = pool.login_broker_env(&root.join("workspace"), &options);
+        assert!(outcome.is_err(), "ticket failure must fail closed");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

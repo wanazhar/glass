@@ -13960,9 +13960,11 @@ mod tests {
         vault.put(bot_id, bot_token.as_bytes()).unwrap();
         vault.put(signing_id, signing_secret.as_bytes()).unwrap();
 
-        let mut transport = crate::connectors::ConnectorTransport::default();
-        transport.kind = "stdio".into();
-        transport.command = Some("true".into());
+        let mut transport = crate::connectors::ConnectorTransport {
+            kind: "stdio".into(),
+            command: Some("true".into()),
+            ..Default::default()
+        };
         transport.env.insert(
             "SLACK_BOT_TOKEN".into(),
             crate::connectors::credential_ref(bot_id),

@@ -10,12 +10,15 @@
         people: [], shared: [], threads: [], entries: [], status: { stream: false, requestFailed: false, engine: false },
         health: {}, route: L.route(location.hash), generation: 0, refreshId: 0, sequence: 0,
         defaultChat: undefined, missing: false, transcriptError: '', live: new Map(), drafts: new Map(),
-        errors: new Map(), open: new Set(), loaded: false, busy: false, tools: null, crates: null, approvalChats: new Map(),
+        errors: new Map(), open: new Set(), loaded: false, busy: false, tools: null, crates: null, approvalChats: new Map(), humanInputs: [],
     };
     const events = ['hello', 'turn_start', 'waiting', 'text', 'text_reset', 'reasoning', 'tool', 'tool_start', 'tool_end', 'tool_progress',
         'tool_cancel', 'usage', 'steered', 'queued', 'notice', 'error', 'settled', 'cancel_requested',
         'approval', 'approval_pending', 'approval_resolved', 'state', 'control_denied', 'control', 'memory',
-        'memory_suggestion', 'routine', 'retention', 'steer_queued', 'steer_rejected', 'conversation', 'prism', 'everyone', 'handoff', 'council', 'runtime'];
+        'memory_suggestion', 'routine', 'retention', 'steer_queued', 'steer_rejected', 'conversation', 'prism', 'everyone', 'handoff', 'council', 'runtime',
+        'human_action', 'human_action_resolved', 'human_input', 'human_input_closed', 'signInHandoff.created', 'signInHandoff.resolved',
+        'connector.oauth.started', 'connector.oauth.resolved', 'channel.draft.created', 'channel.draft.updated', 'channel.draft.discarded',
+        'channel.draft.sent', 'channel.draft.failed'];
     function el(tag, cls, ...children) {
         const node = document.createElement(tag);
         if (cls) node.className = cls;
@@ -270,7 +273,465 @@
         card.append(errorNode(key));
         return card;
     }
+    const payloadText = (payload, keys) => {
+        for (const key of keys) {
+            const value = payload?.[key];
+            if (typeof value === 'string' && value) return value;
+        }
+        return '';
+    };
+    const humanActionStatus = status => ({
+        pending: t('Pending'), approved: t('Approved'), answered: t('Answered'), denied: t('Denied'), declined: t('Declined'),
+        cancelled: t('Cancelled'), expired: t('Expired'), completed: t('Completed'),
+    })[status] || status || t('Pending');
+    function markActionForm(form, key = '') {
+        if (key) form.dataset.actionKey = key;
+        const dirty = () => { form.dataset.dirty = 'true'; };
+        form.addEventListener('input', dirty);
+        form.addEventListener('change', dirty);
+        return form;
+    }
+    async function quietAction(key, path, body = {}, reload = true) {
+        s.errors.delete(key); showError(key, '');
+        try {
+            const result = await api(path, body);
+            if (reload) {
+                document.querySelectorAll('form[data-action-key]').forEach(form => {
+                    if (form.dataset.actionKey !== key) return;
+                    delete form.dataset.dirty;
+                    if (form.contains(document.activeElement)) document.activeElement.blur();
+                });
+                await refresh();
+            }
+            return result;
+        } catch (error) {
+            const message = humanError(error);
+            s.errors.set(key, message); showError(key, message);
+            return null;
+        }
+    }
+    function approvalCredentialsComplete(inputs) {
+        return inputs.some(item => item.input.value.length > 0);
+    }
+    function approvalDecisionForm(approval, key) {
+        const form = markActionForm(el('form', 'human-action-form'), key);
+        const args = approval.arguments || {};
+        const target = args.path || args.command || args.url || approval.tool;
+        const signIn = approval.signIn || approval.sign_in;
+        const credentialInputs = [];
+        form.append(el('p', 'small muted', approval.tool + (target && target !== approval.tool ? ' · ' + target : '')));
+        if (approval.detail) form.append(el('p', '', approval.detail));
+        if (approval.reason) form.append(el('p', 'small muted', approval.reason));
+        if (approval.conflict) form.append(el('p', 'small muted', approval.conflict));
+        if (signIn?.kind === 'browser' && signIn.mode === 'credentials') {
+            if (signIn.origin) form.append(el('p', 'small muted', signIn.origin));
+            for (const item of signIn.fields || []) {
+                const input = el('input');
+                input.type = item.secret ? 'password' : 'text';
+                input.autocomplete = 'off';
+                input.dataset.credentialField = item.id;
+                form.append(el('label', 'field', el('span', '', item.label || item.id), input));
+                credentialInputs.push({ id: item.id, input });
+            }
+            if (credentialInputs.length) form.append(el('p', 'small muted', t('Enter the missing values. They go only to this sign-in request.')));
+        }
+        const detailText = JSON.stringify(args, null, 2);
+        if (detailText && detailText !== '{}') form.append(disclosure(t('Request details'), el('pre', 'small', detailText), key + '-details'));
+        const gatherCredentials = () => {
+            const credentials = {};
+            for (const item of credentialInputs) if (item.input.value) credentials[item.id] = item.input.value;
+            return Object.keys(credentials).length ? credentials : undefined;
+        };
+        const decide = (allow, mode) => {
+            const body = {};
+            if (allow) {
+                if (mode === 'session') { body.remember = 'session'; body.expiresInMs = 2 * 60 * 60 * 1000; }
+                if (mode === 'always') body.remember = true;
+                const credentials = gatherCredentials();
+                if (credentials) body.credentials = credentials;
+            }
+            quietAction(key, '/api/approvals/' + enc(approval.requestId) + '/' + (allow ? 'allow' : 'deny'), body);
+        };
+        const allowOnce = button(t('Allow once'), () => decide(true, 'once'), 'primary');
+        const session = button(t('This session'), () => decide(true, 'session'));
+        const always = button(t('Always allow'), () => decide(true, 'always'));
+        const deny = button(t('Deny'), () => decide(false, 'once'), 'danger');
+        const update = () => {
+            const missing = credentialInputs.length && !approvalCredentialsComplete(credentialInputs);
+            for (const choice of [allowOnce, session, always]) choice.disabled = !!missing;
+        };
+        form.addEventListener('input', update);
+        form.addEventListener('submit', event => { event.preventDefault(); if (!allowOnce.disabled) decide(true, 'once'); });
+        const choices = [deny];
+        if (approval.rememberable) choices.push(session, always);
+        choices.push(allowOnce);
+        form.append(el('div', 'actions', ...choices), errorNode(key));
+        update();
+        return form;
+    }
+    function desktopOwnerPanel(key) {
+        const frame = el('div', 'desktop-frame');
+        frame.tabIndex = 0;
+        frame.setAttribute('role', 'application');
+        frame.setAttribute('aria-label', t('Host screen'));
+        const image = el('img');
+        image.alt = t('Host screen');
+        image.draggable = false;
+        image.src = '/api/desktop/stream';
+        frame.append(image);
+        const sendInput = input => quietAction(key + '-input', '/api/desktop/input', input, false);
+        const point = event => {
+            const box = frame.getBoundingClientRect();
+            return {
+                x: Math.min(1, Math.max(0, (event.clientX - box.left) / Math.max(1, box.width))),
+                y: Math.min(1, Math.max(0, (event.clientY - box.top) / Math.max(1, box.height))),
+            };
+        };
+        let dragStart = null;
+        let dragging = false;
+        frame.addEventListener('pointerdown', event => {
+            if (event.button !== 0) return;
+            event.preventDefault();
+            frame.focus();
+            dragStart = { ...point(event), clientX: event.clientX, clientY: event.clientY };
+            dragging = false;
+            try { frame.setPointerCapture(event.pointerId); } catch (_) {}
+        });
+        frame.addEventListener('pointermove', event => {
+            if (!dragStart) return;
+            const distance = Math.hypot(event.clientX - dragStart.clientX, event.clientY - dragStart.clientY);
+            if (distance > 7) dragging = true;
+        });
+        let skipClick = false;
+        frame.addEventListener('pointerup', event => {
+            if (!dragStart || event.button !== 0) return;
+            event.preventDefault();
+            const start = dragStart;
+            const end = point(event);
+            dragStart = null;
+            skipClick = dragging;
+            if (dragging) sendInput({ action: 'pointer-drag', x: start.x, y: start.y, toX: end.x, toY: end.y });
+            dragging = false;
+        });
+        frame.addEventListener('pointercancel', () => { dragStart = null; dragging = false; skipClick = false; });
+        frame.addEventListener('click', event => {
+            if (skipClick) { skipClick = false; return; }
+            frame.focus();
+            const at = point(event);
+            const action = event.detail >= 3 ? 'pointer-triple-click' : event.detail === 2 ? 'pointer-double-click' : 'pointer-click';
+            sendInput({ action, x: at.x, y: at.y, button: 'left' });
+        });
+        frame.addEventListener('contextmenu', event => {
+            event.preventDefault(); frame.focus();
+            const at = point(event);
+            sendInput({ action: 'pointer-click', x: at.x, y: at.y, button: 'right' });
+        });
+        frame.addEventListener('wheel', event => {
+            event.preventDefault();
+            const at = point(event);
+            const deltaY = Math.max(-800, Math.min(800, event.deltaY));
+            const deltaX = Math.max(-800, Math.min(800, event.deltaX));
+            sendInput({ action: 'scroll', x: at.x, y: at.y, deltaX, deltaY });
+        }, { passive: false });
+        const keyNames = { Enter: 'enter', Backspace: 'backspace', Tab: 'tab', Escape: 'escape', Delete: 'delete', ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Home: 'home', End: 'end', PageUp: 'pageup', PageDown: 'pagedown', F1: 'f1', F2: 'f2', F3: 'f3', F4: 'f4', F5: 'f5', F6: 'f6', F7: 'f7', F8: 'f8', F9: 'f9', F10: 'f10', F11: 'f11', F12: 'f12', ' ': 'space' };
+        const canonicalKey = key => {
+            if (key && key.length === 1 && /^[a-z0-9]$/i.test(key)) return key.toLowerCase();
+            return keyNames[key] || '';
+        };
+        frame.addEventListener('keydown', event => {
+            const shiftedSpecial = event.shiftKey && !(event.key && event.key.length === 1);
+            const modified = event.ctrlKey || event.metaKey || event.altKey || shiftedSpecial;
+            if (modified) {
+                const key = canonicalKey(event.key);
+                const finalIsModifier = ['shift', 'control', 'ctrl', 'alt', 'meta'].includes(String(event.key).toLowerCase());
+                if (!key || finalIsModifier) return;
+                const keys = [];
+                if (event.ctrlKey) keys.push('controll');
+                if (event.altKey) keys.push('altl');
+                if (event.shiftKey) keys.push('shiftl');
+                if (event.metaKey) keys.push('superl');
+                keys.push(key);
+                if (keys.length >= 2 && keys.length <= 4) {
+                    event.preventDefault();
+                    sendInput({ action: 'key-chord', keys });
+                }
+                return;
+            }
+            if (event.key && event.key.length === 1) {
+                event.preventDefault();
+                sendInput({ action: 'text', text: event.key });
+            } else if (keyNames[event.key]) {
+                event.preventDefault();
+                sendInput({ action: 'key-tap', key: keyNames[event.key] });
+            }
+        });
+        const text = el('textarea');
+        text.rows = 2;
+        text.autocomplete = 'off';
+        text.placeholder = t('Text to type on the host screen');
+        const typeForm = markActionForm(el('form', 'desktop-type', text, button(t('Type'), () => text.closest('form')?.requestSubmit())), key + '-input');
+        typeForm.addEventListener('submit', async event => {
+            event.preventDefault();
+            const value = text.value.replace(/\r\n?/g, '\n');
+            if (!value) return;
+            if ([...value].some(character => /\p{Cc}/u.test(character) && !['\n', '\t'].includes(character))) {
+                const message = t('That text includes a character the host cannot type.');
+                s.errors.set(key + '-input', message); showError(key + '-input', message);
+                return;
+            }
+            text.value = '';
+            const encoder = new TextEncoder();
+            let piece = '';
+            let sent = true;
+            for (const character of value) {
+                if (encoder.encode(piece + character).length > 500) {
+                    sent = !!await sendInput({ action: 'text', text: piece });
+                    if (!sent) break;
+                    piece = character;
+                } else piece += character;
+            }
+            if (sent && piece) sent = !!await sendInput({ action: 'text', text: piece });
+            delete typeForm.dataset.dirty;
+        });
+        const actions = el('div', 'actions',
+            button(t('Take over'), () => quietAction(key + '-take', '/api/desktop/control', { action: 'take' }, false)),
+            button(t('Hand back'), () => quietAction(key + '-give', '/api/desktop/control', { action: 'give_back' }, false)));
+        return el('div', 'desktop-owner', frame, actions, typeForm, errorNode(key + '-input'), errorNode(key + '-take'), errorNode(key + '-give'));
+    }
+    const desktopDisclosure = key => disclosure(t('Open host screen'), desktopOwnerPanel(key), key + '-desktop');
+    function humanInputForEntry(entry) {
+        const ticket = payloadText(entry.payload, ['ticket', 'humanInputRequestId', 'humanInputId', 'requestId', 'id']);
+        return (s.humanInputs || []).find(prompt => prompt.ticket === ticket);
+    }
+    function questionEditor(prompt, key) {
+        const questions = Array.isArray(prompt.questions) ? prompt.questions : [];
+        const form = markActionForm(el('form', 'human-action-form'), key);
+        const typed = [];
+        questions.forEach((question, index) => {
+            const group = el('fieldset', 'choice-group', el('legend', '', question.header || t('Question ') + (index + 1)), el('p', '', question.question || ''));
+            const name = key + '-question-' + index;
+            const boxes = [];
+            for (const option of question.options || []) {
+                const input = el('input');
+                input.type = question.multiSelect ? 'checkbox' : 'radio';
+                input.name = name;
+                input.value = option.label || '';
+                input.dataset.question = String(index);
+                boxes.push(input);
+                const label = el('label', 'choice', input, el('span', '', el('strong', '', option.label || ''), ...(option.description ? [el('span', 'small muted', option.description)] : []), ...(option.recommended ? [el('span', 'small muted', t('Recommended'))] : [])));
+                group.append(label);
+            }
+            const answer = el('input');
+            answer.type = question.secret ? 'password' : 'text';
+            answer.autocomplete = 'off';
+            answer.placeholder = (question.options || []).length ? t('Something else') : t('Your answer');
+            answer.addEventListener('input', () => {
+                if (!question.multiSelect && answer.value) boxes.forEach(box => { box.checked = false; });
+            });
+            typed[index] = answer;
+            group.append(answer);
+            form.append(group);
+        });
+        const collect = () => questions.map((question, index) => {
+            const chosen = Array.from(form.querySelectorAll('[data-question="' + index + '"]:checked')).map(input => input.value);
+            const value = typed[index]?.value || '';
+            if (value.trim()) {
+                if (question.multiSelect) chosen.push(value);
+                else return [value];
+            }
+            return chosen;
+        });
+        const send = button(t('Send'), () => form.requestSubmit(), 'primary');
+        const skip = button(t('Skip'), () => quietAction(key, '/api/human-input', { ticket: prompt.ticket, cancel: true }));
+        form.addEventListener('submit', event => {
+            event.preventDefault();
+            const answers = collect();
+            if (!answers.length || answers.some(chosen => !chosen.length)) {
+                s.errors.set(key, t('Answer every question.')); showError(key, t('Answer every question.'));
+                return;
+            }
+            quietAction(key, '/api/human-input', { ticket: prompt.ticket, answers });
+        });
+        form.append(el('div', 'actions', skip, send), errorNode(key));
+        return form;
+    }
+    function secretEditor(prompt, key) {
+        const input = el('input');
+        input.type = 'password'; input.autocomplete = 'off'; input.required = true;
+        const form = markActionForm(el('form', 'human-action-form',
+            el('p', '', prompt.purpose || t('A secret is needed to continue.')),
+            ...(prompt.destination ? [el('p', 'small muted', t('Sent only to ') + prompt.destination)] : []),
+            ...(prompt.operation ? [el('p', 'small muted', t('For ') + prompt.operation)] : []),
+            el('p', 'small muted', t('The secret is passed straight to this request. It is not saved or shown in the chat.')),
+            el('label', 'field', el('span', '', t('Secret')), input),
+            el('div', 'actions',
+                button(t('Don’t send'), () => quietAction(key, '/api/human-input', { ticket: prompt.ticket, cancel: true })),
+                button(t('Send'), () => form.requestSubmit(), 'primary')),
+            errorNode(key)), key);
+        form.addEventListener('submit', event => {
+            event.preventDefault();
+            const secret = input.value;
+            const bytes = new TextEncoder().encode(secret).length;
+            if (!secret.trim() || bytes > Number(prompt.maxBytes || 4096)) {
+                const message = t('Enter a secret within the requested size.');
+                s.errors.set(key, message); showError(key, message);
+                return;
+            }
+            input.value = '';
+            quietAction(key, '/api/human-input', { ticket: prompt.ticket, secret });
+        });
+        return form;
+    }
+    function humanApprovalEditor(prompt, key) {
+        return markActionForm(el('form', 'human-action-form',
+            ...(prompt.review ? [el('p', '', prompt.review)] : []),
+            ...(prompt.reason ? [el('p', 'small muted', prompt.reason)] : []),
+            el('div', 'actions',
+                button(t('Deny'), () => quietAction(key, '/api/human-input', { ticket: prompt.ticket, allow: false }), 'danger'),
+                button(t('Allow'), () => quietAction(key, '/api/human-input', { ticket: prompt.ticket, allow: true }), 'primary')),
+            errorNode(key)), key);
+    }
+    function humanInputEditor(entry, key) {
+        const prompt = humanInputForEntry(entry);
+        if (!prompt) return el('p', 'small muted', t('Waiting for the request details…'));
+        if (prompt.kind === 'question') return questionEditor(prompt, key);
+        if (prompt.kind === 'approval') return humanApprovalEditor(prompt, key);
+        return secretEditor(prompt, key);
+    }
+    function memoryItem(id) {
+        const facts = (s.data.memory?.facts || []).map(item => ({ ...item, kindLabel: t('Memory') }));
+        const skills = (s.data.memory?.skills || []).map(item => ({ ...item, text: item.name || item.text, kindLabel: t('Saved method') }));
+        return [...facts, ...skills].find(item => item.id === id);
+    }
+    function memoryConsentEditor(entry, key) {
+        const payload = entry.payload || {};
+        const id = payloadText(payload, ['memoryConsentId', 'consentId', 'pruningId', 'id']);
+        if (payload.decision === 'pruneMemory') {
+            const itemIds = Array.isArray(payload.itemIds) ? payload.itemIds : [];
+            const boxes = [];
+            const form = markActionForm(el('form', 'human-action-form'), key);
+            for (const itemId of itemIds) {
+                const item = memoryItem(itemId);
+                const input = el('input'); input.type = 'checkbox'; input.checked = true; input.value = itemId;
+                boxes.push(input);
+                form.append(el('label', 'choice', input, el('span', '', el('strong', '', item?.kindLabel || t('Memory')), el('span', '', item?.text || itemId))));
+            }
+            const submit = selected => quietAction(key, '/api/knowledge/' + enc(id) + '/confirm-pruning', { selected });
+            form.append(el('div', 'actions',
+                button(t('Keep everything'), () => submit([])),
+                button(t('Forget selected'), () => submit(boxes.filter(box => box.checked).map(box => box.value)), 'danger')),
+                errorNode(key));
+            return form;
+        }
+        const owner = payload.owner || '';
+        const thread = payload.threadId || '';
+        const facts = (s.data.memory?.facts || []).filter(fact => fact.owner === owner && !(fact.permittedThreads || []).includes(thread));
+        const select = el('select');
+        for (const fact of facts) {
+            const option = el('option', '', fact.text || fact.id);
+            option.value = fact.id;
+            select.append(option);
+        }
+        const form = markActionForm(el('form', 'human-action-form',
+            facts.length ? el('label', 'field', el('span', '', t('Memory to share in this thread')), select) : el('p', 'small muted', t('No private memory is available to share.')),
+            el('div', 'actions',
+                button(t('Don’t share'), () => quietAction(key, '/api/knowledge/' + enc(id) + '/resolve-consent', { factId: null })),
+                button(t('Share'), () => quietAction(key, '/api/knowledge/' + enc(id) + '/resolve-consent', { factId: select.value }), 'primary')),
+            errorNode(key)), key);
+        if (!facts.length) form.querySelector('.primary').disabled = true;
+        return form;
+    }
+    function draftForEntry(entry) {
+        const id = payloadText(entry.payload, ['draftId', 'channelDraftId', 'draft', 'channelDraft']);
+        return (s.data.channelDrafts || []).find(draft => draft.id === id);
+    }
+    function sendConfirmationEditor(entry, key) {
+        const draft = draftForEntry(entry);
+        if (!draft) return el('p', 'small muted', t('The draft is no longer available.'));
+        const channel = (s.data.channels || []).find(item => item.id === draft.channelId);
+        const container = el('div', 'human-action-detail',
+            el('dl', 'connection-values',
+                el('div', 'connection-row', el('dt', '', t('To')), el('dd', '', draft.target || '')),
+                ...(draft.subject ? [el('div', 'connection-row', el('dt', '', t('Subject')), el('dd', '', draft.subject))] : []),
+                ...(channel?.name ? [el('div', 'connection-row', el('dt', '', t('Channel')), el('dd', '', channel.name))] : [])),
+            el('pre', 'draft-body', draft.body || ''));
+        if (!['draft', 'failed'].includes(draft.status)) {
+            container.append(el('p', 'small muted', t('Draft status: ') + (draft.status || t('unknown'))));
+            return container;
+        }
+        if (draft.error) container.append(el('p', 'error', draft.error));
+        container.append(
+            el('div', 'actions',
+                button(t('Discard'), () => quietAction(key, '/api/channels/drafts/' + enc(draft.id) + '/discard'), 'danger'),
+                button(t('Approve and send'), () => quietAction(key, '/api/channels/drafts/' + enc(draft.id) + '/approve'), 'primary')),
+            errorNode(key));
+        return container;
+    }
+    function signInHandoffEditor(entry, key) {
+        const id = payloadText(entry.payload, ['signInHandoffId', 'handoffId', 'handoff', 'id']);
+        const handoff = (s.data.signInHandoffs || []).find(item => item.id === id);
+        const open = !handoff || ['pending', 'active'].includes(handoff.status);
+        if (!open) return el('p', 'small muted', t('This sign-in is already settled.'));
+        return el('div', 'human-action-detail',
+            desktopDisclosure(key),
+            el('div', 'actions',
+                button(t('Cancel'), () => quietAction(key, '/api/sign-in-handoffs/' + enc(id) + '/cancel'), 'danger'),
+                button(t('I finished'), () => quietAction(key, '/api/sign-in-handoffs/' + enc(id) + '/complete'), 'primary')),
+            errorNode(key));
+    }
+    function connectorOAuthEditor(entry, key) {
+        const oauthId = payloadText(entry.payload, ['oauthId', 'connectorOAuthId']);
+        const connectorId = payloadText(entry.payload, ['connectorId', 'connector']);
+        const connector = (s.data.connectors || []).find(item => item.id === connectorId);
+        const flow = (s.data.oauthFlows || []).find(item => item.id === oauthId);
+        const pending = flow?.status === 'pending';
+        if (connector?.auth?.status === 'connected') return el('p', 'small muted', t('This connector is connected.'));
+        const container = el('div', 'human-action-detail');
+        if (pending) container.append(desktopDisclosure(key));
+        const actions = el('div', 'actions');
+        if (connectorId && !pending) actions.append(button(t('Start sign-in'), () => quietAction(key, '/api/connectors/' + enc(connectorId) + '/oauth/start'), 'primary'));
+        if (pending) actions.append(button(t('Check'), () => refresh()));
+        if (connectorId && oauthId && pending) actions.append(button(t('Cancel'), () => quietAction(key, '/api/connectors/' + enc(connectorId) + '/oauth/cancel', { oauthId }), 'danger'));
+        container.append(actions, errorNode(key));
+        return container;
+    }
+    function approvalDecisionBlock(approval, key) {
+        const block = el('div', 'human-action-detail', approvalDecisionForm(approval, key));
+        if (approval.signIn || approval.sign_in) block.append(desktopDisclosure(key + '-approval'));
+        return block;
+    }
+    function approvalForEntry(entry) {
+        const ids = ['requestId', 'approvalId', 'request', 'callId', 'toolCallId', 'id'].map(key => entry.payload?.[key]).filter(Boolean);
+        return approvals().find(approval => ids.includes(approval.requestId) || ids.includes(approval.callId));
+    }
+    function humanActionCard(entry, key) {
+        const status = entry.status || 'pending';
+        const card = el('article', 'request-card human-action-card');
+        const title = el('h3', '', entry.title || entry.text || t('Needs you'));
+        const chip = el('span', 'action-status status-' + status, humanActionStatus(status));
+        card.append(el('div', 'human-action-head', title, chip));
+        if (entry.body) card.append(el('p', 'human-action-body', entry.body));
+        if (status === 'pending') {
+            let detail = null;
+            if (entry.kind === 'question' || entry.kind === 'secret' || (entry.kind === 'approval' && payloadText(entry.payload, ['ticket']))) detail = humanInputEditor(entry, key);
+            else if (entry.kind === 'approval') {
+                const approval = approvalForEntry(entry);
+                detail = approval ? approvalDecisionBlock(approval, key) : el('p', 'small muted', t('Waiting for the approval details…'));
+            } else if (entry.kind === 'memoryConsent') detail = memoryConsentEditor(entry, key);
+            else if (entry.kind === 'sendConfirmation') detail = sendConfirmationEditor(entry, key);
+            else if (entry.kind === 'signInHandoff') detail = signInHandoffEditor(entry, key);
+            else if (entry.kind === 'connectorOAuth') detail = connectorOAuthEditor(entry, key);
+            else if (entry.kind === 'desktopControl') detail = el('div', 'human-action-detail', desktopDisclosure(key));
+            if (detail) card.append(detail);
+        } else {
+            const resolved = entry.resolvedAt ? new Date(entry.resolvedAt).toLocaleString() : '';
+            card.append(el('p', 'small muted', humanActionStatus(status) + (resolved ? ' · ' + resolved : '')));
+        }
+        card.append(errorNode(key));
+        return card;
+    }
     function entryNode(entry, fallback, key) {
+        if (['question', 'approval', 'secret', 'memoryConsent', 'signInHandoff', 'desktopControl', 'connectorOAuth', 'sendConfirmation'].includes(entry.kind) && (entry.status !== undefined || entry.payload !== undefined)) return humanActionCard(entry, key);
         if (entry.kind === 'failure') {
             const task = tasks().find(task => task.id === entry.taskId);
             return el('div', 'system-line', entry.text, ...(task ? [retry(task)] : []));
@@ -312,15 +773,8 @@
     }
     function approvalCard(approval) {
         const owner = approvalOwner(approval);
-        const args = approval.arguments || {};
-        const effect = /write|edit|apply|delete|mkdir|create/.test(approval.tool) ? t('change') : /shell|bash|exec/.test(approval.tool) ? t('run') : t('use');
-        const target = args.path || args.command || args.url || approval.tool;
         const key = 'approval-' + approval.requestId;
-        const card = el('div', 'request-card', el('h3', '', (owner?.name || t('A Marble')) + t(' wants to ') + effect + ' ' + target));
-        card.append(el('p', 'muted small', approval.tool), prose(JSON.stringify(args, null, 2)));
-        if (approval.conflict) card.append(el('p', 'muted', approval.conflict));
-        card.append(el('div', 'actions', ...[[t('Allow'), 'allow', false], [t('Always allow here'), 'allow', true], [t('Deny'), 'deny', false]].map(([label, answer, remember]) => button(label, () => action(key, '/api/approvals/' + enc(approval.requestId) + '/' + answer, { remember })))), errorNode(key));
-        return card;
+        return el('div', 'request-card', el('h3', '', (owner?.name || t('A Marble')) + t(' needs permission')), approvalDecisionBlock(approval, key));
     }
     function suggestionCard(item) {
         const owner = personForChat(item.conversationId); const key = 'suggestion-' + item.id;
@@ -329,7 +783,15 @@
     }
     function requestCards(all = false) {
         const id = conversation(); const fragment = document.createDocumentFragment();
+        const inline = new Set();
+        for (const entry of s.entries) {
+            if (entry.kind !== 'approval') continue;
+            for (const key of ['requestId', 'approvalId', 'request', 'callId', 'toolCallId', 'id']) {
+                if (entry.payload?.[key]) inline.add(entry.payload[key]);
+            }
+        }
         for (const approval of approvals()) {
+            if (inline.has(approval.requestId) || inline.has(approval.callId)) continue;
             const owner = approvalOwner(approval);
             if (all || (owner && owner.id === current()?.id) || (!owner && !!running())) fragment.append(approvalCard(approval));
         }
@@ -706,13 +1168,16 @@
         try {
             const sharedPath = s.route.screen === 'everyone' && s.route.id && s.route.id !== 'history'
                 ? '/api/threads/' + enc(s.route.id) : '/api/everyone?main=1';
-            const [data, people, shared, threads] = await Promise.all([
+            const [data, people, shared, threads, humanInputs] = await Promise.all([
                 api('/api/state?lean=1'), api('/api/prism'),
                 api(sharedPath).catch(error => { if (error.status === 404) return {}; throw error; }),
-                api('/api/threads?conversation_id=everyone'), api('/healthz')
+                api('/api/threads?conversation_id=everyone'), api('/api/human-input').catch(() => null),
+                api('/healthz')
             ]);
             if (generation !== s.generation || request !== s.refreshId) return;
-            s.data = data; s.people = people.marbles || []; s.limit = people.limit; s.shapes = people.glyphs; s.shared = shared.entries || []; s.threads = threads.threads || []; s.loaded = true;
+            s.data = data; s.people = people.marbles || []; s.limit = people.limit; s.shapes = people.glyphs; s.shared = shared.entries || []; s.threads = threads.threads || [];
+            if (humanInputs) s.humanInputs = humanInputs.requests || [];
+            s.loaded = true;
             if (s.route.screen === 'info' && !s.tools) {
                 try { s.tools = await api('/api/tools'); } catch (error) { s.toolsError = humanError(error); }
                 if (generation !== s.generation || request !== s.refreshId) return;

@@ -134,6 +134,7 @@ pub fn render(question: &str, answer: &Answer, card: Option<&crate::pricing::Rat
                 cache_read: 0,
                 cache_write: 0,
                 output: answer.output_tokens,
+                reasoning: 0,
                 input_known: true,
                 cache_read_known: true,
                 cache_write_known: true,

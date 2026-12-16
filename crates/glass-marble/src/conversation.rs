@@ -404,6 +404,10 @@ pub(crate) struct RunBudget {
     errors: Vec<String>,
     /// Text the turn streamed before it stopped, so a capped reply keeps it.
     findings: String,
+    /// Contract total-token cap for this turn; none means unlimited.
+    token_limit: Option<u64>,
+    /// Sum of provider-reported prompt-total plus output across model calls.
+    used_tokens: u64,
     /// The turn handed off or delegated, so it ends without a reply.
     routed: bool,
 }
@@ -422,11 +426,41 @@ impl RunBudget {
             failed_batches: 0,
             errors: Vec::new(),
             findings: String::new(),
+            token_limit: None,
+            used_tokens: 0,
             routed: false,
         }
     }
 
+    pub(crate) fn with_token_limit(mut self, limit: Option<u64>) -> Self {
+        self.token_limit = limit.filter(|limit| *limit > 0);
+        self
+    }
+
+    /// Runtime retries are attempts of one logical turn. Provider usage already
+    /// spent before a transient failure still counts against that turn, while
+    /// loop/failure heuristics start fresh with the replacement runtime.
+    pub(crate) fn restart_attempt_preserving_tokens(&mut self) {
+        self.tools.clear();
+        self.signed.clear();
+        self.completed.clear();
+        self.stop = None;
+        self.last_call = None;
+        self.failures = 0;
+        self.running.clear();
+        self.batch_worked = false;
+        self.failed_batches = 0;
+        self.errors.clear();
+        self.findings.clear();
+        self.routed = false;
+    }
+
     fn observe(&mut self, event: &RuntimeEvent) {
+        if event.kind == "usage" {
+            self.used_tokens = self
+                .used_tokens
+                .saturating_add(crate::usage::raw_event_total_tokens(&event.data));
+        }
         if event.kind == "text"
             && let Some(text) = event.data["text"].as_str()
             && self.findings.len() < 16 * 1024
@@ -493,6 +527,14 @@ impl RunBudget {
     /// Why the turn should stop now, if it should: a loop or no progress.
     /// Counters never end a turn; only the work itself does.
     fn exceeded(&self) -> Option<String> {
+        if let Some(limit) = self.token_limit
+            && self.used_tokens > limit
+        {
+            return Some(format!(
+                "the turn used {} tokens, crossing its {limit} token budget",
+                self.used_tokens
+            ));
+        }
         if self
             .last_call
             .as_ref()
@@ -1832,10 +1874,18 @@ impl Conversation {
             return;
         };
         let mut state = product.lock().unwrap_or_else(|error| error.into_inner());
+        let parts = crate::usage::runtime_usage_parts(usage);
         let entry = state.task_usage.entry(task_id.to_owned()).or_default();
-        entry.input_tokens += usage["input"].as_u64().unwrap_or(0);
-        entry.output_tokens += usage["output"].as_u64().unwrap_or(0);
-        entry.cache_read_tokens += usage["cacheRead"].as_u64().unwrap_or(0);
+        entry.add_usage(
+            parts.input,
+            parts.output,
+            parts.cache_read,
+            parts.cache_write,
+            parts.reasoning,
+            parts.cost_micros,
+            parts.cost_complete,
+            crate::worker::now_millis(),
+        );
     }
 
     pub fn spawn(
@@ -7052,6 +7102,36 @@ mod tests {
                 .contains("Read a web page (error: HTTP 429 Too Many Requests)"),
             "a pause names what blocked it"
         );
+    }
+
+    #[test]
+    fn per_turn_token_budget_counts_contract_usage_totals() {
+        let event = |usage: Value| RuntimeEvent {
+            session_id: "s".into(),
+            turn_id: "t".into(),
+            kind: "usage".into(),
+            data: usage,
+        };
+        let mut budget = RunBudget::new().with_token_limit(Some(15));
+        budget.observe(&event(value!({
+            "input": 1,
+            "cacheRead": 2,
+            "cacheWrite": 4,
+            "output": 7,
+        })));
+        assert!(
+            budget.exceeded().is_none(),
+            "the cap is exceeded only after crossing it"
+        );
+        budget.observe(&event(value!({
+            "input": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "output": 2,
+        })));
+        let exceeded = budget.exceeded().unwrap();
+        assert!(exceeded.contains("16 tokens"), "{exceeded}");
+        assert!(exceeded.contains("15 token budget"), "{exceeded}");
     }
 
     #[test]

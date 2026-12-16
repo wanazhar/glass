@@ -82,6 +82,8 @@ pub const MEMORY_RECALL: &str = "glass.memory.recall";
 pub const MEMORY_REMEMBER: &str = "glass.memory.remember";
 /// Search the local transcript history.
 pub const TRANSCRIPT_SEARCH: &str = "glass.transcript.search";
+/// Read this Marble's token usage, provider-quota status, and usage budgets.
+pub const USAGE_GET: &str = "glass.usage.get";
 /// Start host-run OAuth for one connector and surface the inline handoff.
 pub const CONNECTOR_OAUTH_START: &str = "glass.connector.oauth.start";
 /// Ask the owner to complete browser sign-in inside the live desktop frame.
@@ -160,6 +162,7 @@ pub const MARBLE_TOOLS: &[&str] = &[
     MEMORY_RECALL,
     MEMORY_REMEMBER,
     TRANSCRIPT_SEARCH,
+    USAGE_GET,
     TASK_CREATE,
     TASK_LIST,
     TASK_UPDATE,
@@ -1228,6 +1231,12 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
                 "required":["query"],
                 "additionalProperties":false
             }),
+        },
+        ToolDefinition {
+            name: USAGE_GET.into(),
+            description: "Read your Marble's accumulated token usage, honest provider-quota status, and configured maxTokensPerTurn/maxTokensPerDay budgets. Check this before expensive work; zero limits mean unlimited and unknown quota is never inferred from local usage."
+                .into(),
+            input_schema: json!({"type":"object","properties":{},"additionalProperties":false}),
         },
         ToolDefinition {
             name: MARBLE_LIST.into(),

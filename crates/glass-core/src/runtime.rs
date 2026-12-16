@@ -117,24 +117,49 @@ fn trace_turn_phase(phase: &str, class: &str, turn: &Value, elapsed_us: Option<u
     trace_runtime_frame("core_turn", phase, class, 0, elapsed_us, Some(hash));
 }
 
+/// Integer micro-USD cost only when every priced bucket is authoritative.
+/// Unknown cost is absent rather than proof that a turn was free.
+fn authoritative_cost_micros(
+    usage: &crate::provider::Usage,
+    card: Option<crate::pricing::RateCard>,
+) -> Option<u64> {
+    let card = card.filter(|card| {
+        [card.input, card.cache_read, card.cache_write, card.output]
+            .iter()
+            .all(|rate| rate.is_finite() && *rate >= 0.0)
+            && usage.priced_complete(*card)
+    })?;
+    let cost = card.cost(usage);
+    if !cost.is_finite() || cost < 0.0 {
+        return None;
+    }
+    Some((cost * 1_000_000.0).round().min(u64::MAX as f64) as u64)
+}
+
+fn usage_payload(usage: &crate::provider::Usage, card: Option<crate::pricing::RateCard>) -> Value {
+    let cost = authoritative_cost_micros(usage, card);
+    json!({
+        "input": usage.input,
+        "output": usage.output,
+        "cacheRead": usage.cache_read,
+        "cacheWrite": usage.cache_write,
+        "reasoning": usage.reasoning,
+        "costMicros": cost.unwrap_or(0),
+        "costComplete": cost.is_some(),
+    })
+}
+
 fn persist_usage(
     session: &mut Session,
     usage: &crate::provider::Usage,
     turn: &Value,
+    card: Option<crate::pricing::RateCard>,
 ) -> Result<(), String> {
     let started = Instant::now();
     trace_turn_phase("usage_persist_begin", "provider_usage", turn, None);
     let record = Record::Custom {
         kind: "runtime/usage".into(),
-        data: Some(
-            json!({
-                "input": usage.input,
-                "output": usage.output,
-                "cacheRead": usage.cache_read,
-                "cacheWrite": usage.cache_write
-            })
-            .to_string(),
-        ),
+        data: Some(usage_payload(usage, card).to_string()),
     };
     match session.append_checked(&[record]) {
         Ok(()) => {
@@ -3017,6 +3042,7 @@ fn run(
             match progress{
                 Progress::Text(text)=>publish("text",json!({"text":text})),
                 Progress::Reasoning(text)=>publish("reasoning",json!({"text":text})),
+                Progress::Usage{usage,rate_card}=>publish("usage",usage_payload(&usage,rate_card)),
                 Progress::ToolStart{call_id,name,command}=>publish("tool_start",json!({"callId":call_id,"name":name,"title":command})),
                 Progress::ToolEnd{call_id,output,..}=>publish("tool_end",json!({"callId":call_id,"text":output,"isError":emit_status.borrow_mut().remove(call_id).unwrap_or_else(||output.starts_with("error:")||output.starts_with("[exit ")&&!output.starts_with("[exit 0]"))})),
                 Progress::Waiting=>publish("waiting",json!({})),
@@ -3125,25 +3151,15 @@ fn run(
                     break;
                 }
                 if let Some(usage) = out.usage {
-                    persist_usage(agent.session, &usage, turn)?;
-                    event(
-                        &sid,
-                        turn,
-                        "usage",
-                        json!({"input":usage.input,"cacheRead":usage.cache_read,"cacheWrite":usage.cache_write,"output":usage.output}),
-                    );
+                    let card = agent.provider.rate_card();
+                    persist_usage(agent.session, &usage, turn, card)?;
                 }
                 continue;
             }
             Ok((out, stop)) => {
                 if let Some(usage) = out.usage {
-                    persist_usage(agent.session, &usage, turn)?;
-                    event(
-                        &sid,
-                        turn,
-                        "usage",
-                        json!({"input":usage.input,"cacheRead":usage.cache_read,"cacheWrite":usage.cache_write,"output":usage.output}),
-                    );
+                    let card = agent.provider.rate_card();
+                    persist_usage(agent.session, &usage, turn, card)?;
                 }
                 let reason = settlement_reason(wire.borrow().disconnected, stop);
                 if let Some(context) = durable {
@@ -3484,6 +3500,42 @@ mod tests {
                 "{label}: the executable is the program, never a quoted fragment"
             );
         }
+    }
+
+    #[test]
+    fn usage_payload_prices_only_complete_authoritative_buckets() {
+        let usage = crate::provider::Usage {
+            input: 1_000,
+            cache_read: 2_000,
+            cache_write: 3_000,
+            output: 4_000,
+            reasoning: 700,
+            input_known: true,
+            cache_read_known: true,
+            cache_write_known: true,
+            output_known: true,
+        };
+        let card = crate::pricing::RateCard {
+            input: 1.0,
+            cache_read: 0.1,
+            cache_write: 2.0,
+            output: 10.0,
+        };
+        let payload = usage_payload(&usage, Some(card));
+        assert_eq!(payload["reasoning"], 700);
+        assert_eq!(payload["costMicros"], 47_200);
+        assert_eq!(payload["costComplete"], true);
+
+        let incomplete = crate::provider::Usage {
+            cache_write_known: false,
+            ..usage
+        };
+        let payload = usage_payload(&incomplete, Some(card));
+        assert_eq!(payload["costMicros"], 0);
+        assert_eq!(payload["costComplete"], false);
+        let unpriced = usage_payload(&usage, None);
+        assert_eq!(unpriced["costMicros"], 0);
+        assert_eq!(unpriced["costComplete"], false);
     }
 
     struct RuntimeBudgetFake(std::sync::Arc<std::sync::atomic::AtomicUsize>);

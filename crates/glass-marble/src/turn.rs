@@ -87,6 +87,8 @@ pub struct TurnOptions<'a> {
     /// Where to journal the turn while it runs, so a crash keeps the partial
     /// reply instead of losing everything written since admission.
     pub live: Option<&'a mut LiveTurn>,
+    /// Contract total-token budget for this turn; zero or none is unlimited.
+    pub max_turn_tokens: Option<u64>,
 }
 
 /// Run one durable turn, streaming every runtime event to the product bus.
@@ -232,6 +234,7 @@ fn run_with_retry(
     let product = conversation.product_state();
     let mut next = turn.clone();
     let mut logical_task: Option<String> = turn.task_id.clone();
+    let mut budget = RunBudget::new().with_token_limit(options.max_turn_tokens);
     let mut attempt: u32 = 0;
     loop {
         let mut accepted = None;
@@ -245,12 +248,14 @@ fn run_with_retry(
             &next,
             conversation,
             logical_task.as_deref(),
+            &mut budget,
             TurnOptions {
                 group: options.group,
                 cancel: options.cancel,
                 round_cancel: options.round_cancel,
                 on_accepted: Some(&mut on_accepted),
                 live: options.live.as_deref_mut(),
+                max_turn_tokens: options.max_turn_tokens,
             },
         );
         let Err(error) = &result else {
@@ -419,6 +424,36 @@ mod backoff_tests {
     }
 
     #[test]
+    fn usage_totals_sum_cache_reasoning_and_cost_without_hiding_incomplete_costs() {
+        let first = serde_json::json!({
+            "input": 1,
+            "output": 2,
+            "cacheRead": 4,
+            "cacheWrite": 8,
+            "reasoning": 1,
+            "costMicros": 16,
+            "costComplete": true,
+        });
+        let second = serde_json::json!({
+            "input": 16,
+            "output": 32,
+            "cacheRead": 64,
+            "cacheWrite": 128,
+            "reasoning": 2,
+            "costMicros": 256,
+            "costComplete": false,
+        });
+        let total = super::add_usage(Some(super::add_usage(None, &first)), &second);
+        assert_eq!(total["input"], 17);
+        assert_eq!(total["output"], 34);
+        assert_eq!(total["cacheRead"], 68);
+        assert_eq!(total["cacheWrite"], 136);
+        assert_eq!(total["reasoning"], 3);
+        assert_eq!(total["costMicros"], 272);
+        assert_eq!(total["costComplete"], false);
+    }
+
+    #[test]
     fn automatic_retry_is_refused_after_a_completed_bash_tool_row() {
         let mut state = ProductState::default();
         state.push_transcript(TranscriptEntry {
@@ -462,6 +497,7 @@ fn run_attempt(
     turn: &MarbleTurn,
     conversation: &mut Conversation,
     logical_task: Option<&str>,
+    budget: &mut RunBudget,
     options: TurnOptions<'_>,
 ) -> Result<MarbleReply, MarbleError> {
     let mut live = options.live;
@@ -529,97 +565,94 @@ fn run_attempt(
         task_id: &engine_task_id,
         deadline: None,
     };
-    let mut budget = RunBudget::new();
+    budget.restart_attempt_preserving_tokens();
     let outcome =
-        conversation.pump_run(
-            &run_id,
-            deadline,
-            cancel,
-            &mut budget,
-            &mut |event| match event.kind.as_str() {
-                "text" => {
-                    if let Some(delta) = event.data.get("text").and_then(Value::as_str) {
-                        // Providers may inline `<think>` blocks inside ordinary text
-                        // deltas; split them out so reasoning never lands in replies.
-                        let (visible, thought) = splitter.feed(delta);
-                        text.push_str(&visible);
-                        if !announced_replying && has_visible_reply_text(&text) {
-                            events.publish(
-                                &conversation_id,
-                                &task_id,
-                                "replying",
-                                serde_json::json!({}),
-                            );
-                            announced_replying = true;
-                        }
-                        publish_reasoning(&append_reasoning(
-                            &mut reasoning,
-                            &mut reasoning_boundary,
-                            &thought,
-                        ));
-                        if let Some(turn) = live.as_deref_mut() {
-                            turn.progress("", &reasoning);
-                        }
-                    }
-                }
-                "reasoning" => {
-                    if let Some(delta) = event.data.get("text").and_then(Value::as_str) {
-                        publish_reasoning(&append_reasoning(
-                            &mut reasoning,
-                            &mut reasoning_boundary,
-                            delta,
-                        ));
-                        if let Some(turn) = live.as_deref_mut() {
-                            turn.progress("", &reasoning);
-                        }
-                    }
-                }
-                "text_block_start" | "tool_start" => {
-                    if event.kind == "tool_start" {
-                        announced_replying = false;
-                    }
-                    if event.kind == "text_block_start"
-                        && (!text_block_boundaries
-                            || event
-                                .data
-                                .get("blockId")
-                                .and_then(Value::as_str)
-                                .is_none_or(str::is_empty))
-                    {
-                        return;
-                    }
-                    let (visible, thought) = splitter.flush();
+        conversation.pump_run(&run_id, deadline, cancel, budget, &mut |event| match event
+            .kind
+            .as_str()
+        {
+            "text" => {
+                if let Some(delta) = event.data.get("text").and_then(Value::as_str) {
+                    // Providers may inline `<think>` blocks inside ordinary text
+                    // deltas; split them out so reasoning never lands in replies.
+                    let (visible, thought) = splitter.feed(delta);
                     text.push_str(&visible);
-                    text = remove_working_lines(&text, &mut working_line);
-                    if event.kind == "tool_start"
-                        && let Some(line) = working_line.take()
-                    {
+                    if !announced_replying && has_visible_reply_text(&text) {
                         events.publish(
                             &conversation_id,
                             &task_id,
-                            "working",
-                            serde_json::json!({"text": line}),
+                            "replying",
+                            serde_json::json!({}),
                         );
+                        announced_replying = true;
                     }
                     publish_reasoning(&append_reasoning(
                         &mut reasoning,
                         &mut reasoning_boundary,
                         &thought,
                     ));
-                    let commentary = take_commentary(&mut text, &mut reasoning);
-                    if event.kind == "text_block_start" {
-                        splitter = ThinkSplitter::default();
-                    }
                     if let Some(turn) = live.as_deref_mut() {
                         turn.progress("", &reasoning);
                     }
-                    publish_reasoning(&commentary);
-                    reasoning_boundary = true;
                 }
-                "usage" => usage = Some(add_usage(usage.take(), &event.data)),
-                _ => {}
-            },
-        );
+            }
+            "reasoning" => {
+                if let Some(delta) = event.data.get("text").and_then(Value::as_str) {
+                    publish_reasoning(&append_reasoning(
+                        &mut reasoning,
+                        &mut reasoning_boundary,
+                        delta,
+                    ));
+                    if let Some(turn) = live.as_deref_mut() {
+                        turn.progress("", &reasoning);
+                    }
+                }
+            }
+            "text_block_start" | "tool_start" => {
+                if event.kind == "tool_start" {
+                    announced_replying = false;
+                }
+                if event.kind == "text_block_start"
+                    && (!text_block_boundaries
+                        || event
+                            .data
+                            .get("blockId")
+                            .and_then(Value::as_str)
+                            .is_none_or(str::is_empty))
+                {
+                    return;
+                }
+                let (visible, thought) = splitter.flush();
+                text.push_str(&visible);
+                text = remove_working_lines(&text, &mut working_line);
+                if event.kind == "tool_start"
+                    && let Some(line) = working_line.take()
+                {
+                    events.publish(
+                        &conversation_id,
+                        &task_id,
+                        "working",
+                        serde_json::json!({"text": line}),
+                    );
+                }
+                publish_reasoning(&append_reasoning(
+                    &mut reasoning,
+                    &mut reasoning_boundary,
+                    &thought,
+                ));
+                let commentary = take_commentary(&mut text, &mut reasoning);
+                if event.kind == "text_block_start" {
+                    splitter = ThinkSplitter::default();
+                }
+                if let Some(turn) = live.as_deref_mut() {
+                    turn.progress("", &reasoning);
+                }
+                publish_reasoning(&commentary);
+                reasoning_boundary = true;
+            }
+            "usage" => usage = Some(add_usage(usage.take(), &event.data)),
+            _ => {}
+        });
     let limit_reply = budget.reply();
     let routed = conversation.take_routed();
     if let Err(error) = outcome
@@ -703,11 +736,24 @@ fn run_attempt(
 
 /// Core reports usage once per model call; a turn's usage is their sum.
 fn add_usage(total: Option<Value>, call: &Value) -> Value {
-    let mut total = total.unwrap_or_else(|| serde_json::json!({}));
-    for key in ["input", "output", "cacheRead", "cacheWrite"] {
-        let sum = total[key].as_u64().unwrap_or(0) + call[key].as_u64().unwrap_or(0);
+    let mut total = total.unwrap_or_else(|| serde_json::json!({"costComplete": true}));
+    for key in [
+        "input",
+        "output",
+        "cacheRead",
+        "cacheWrite",
+        "reasoning",
+        "costMicros",
+    ] {
+        let sum = total[key]
+            .as_u64()
+            .unwrap_or(0)
+            .saturating_add(call[key].as_u64().unwrap_or(0));
         total[key] = serde_json::json!(sum);
     }
+    let complete = total["costComplete"].as_bool().unwrap_or(true)
+        && call["costComplete"].as_bool().unwrap_or(false);
+    total["costComplete"] = serde_json::json!(complete);
     total
 }
 

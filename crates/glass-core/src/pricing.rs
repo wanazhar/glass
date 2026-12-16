@@ -96,6 +96,7 @@ mod tests {
             cache_read: read,
             cache_write: write,
             output,
+            reasoning: 0,
             input_known: true,
             cache_read_known: true,
             cache_write_known: true,

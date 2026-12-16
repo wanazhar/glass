@@ -37,6 +37,9 @@ pub struct Usage {
     /// Prompt tokens written to cache this request.
     pub cache_write: u32,
     pub output: u32,
+    /// Provider-reported reasoning output tokens. Reasoning is normally a
+    /// subset of `output`, never an additional billable bucket.
+    pub reasoning: u32,
     /// Presence is tracked independently so a priced cache bucket omitted by
     /// the provider cannot be mistaken for zero usage.
     pub input_known: bool,
@@ -90,6 +93,7 @@ mod usage_tests {
             cache_read: 1,
             cache_write: u32::MAX,
             output: 0,
+            reasoning: 0,
             input_known: true,
             cache_read_known: true,
             cache_write_known: true,

@@ -5339,6 +5339,11 @@
         },
         {
           "level": "2",
+          "title": "Usage and token budgets",
+          "anchor": "usage-and-token-budgets"
+        },
+        {
+          "level": "2",
           "title": "Reaching you",
           "anchor": "reaching-you"
         },

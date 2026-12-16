@@ -191,6 +191,9 @@ const BASE_HOST_TOOLS: &[&str] = &[
     crate::tools::CLI_STATUS,
     crate::tools::CLI_STOP,
     crate::tools::CLI_LIST,
+    crate::tools::PAGE_CREATE,
+    crate::tools::PAGE_UPDATE,
+    crate::tools::PAGE_LIST,
     crate::tools::CHART_CREATE,
     crate::tools::SCREEN_CAPTURE,
 ];
@@ -227,6 +230,13 @@ const AUTHORING_HOST_TOOLS: &[&str] = &[
     crate::tools::CLI_STATUS,
     crate::tools::CLI_STOP,
     crate::tools::CLI_LIST,
+    crate::tools::CHANNEL_LIST,
+    crate::tools::CHANNEL_DRAFT,
+    crate::tools::CHANNEL_SEND,
+    crate::tools::PAGE_CREATE,
+    crate::tools::PAGE_UPDATE,
+    crate::tools::PAGE_LIST,
+    crate::tools::MEDIA_GENERATE_IMAGE,
     crate::tools::CHART_CREATE,
     crate::tools::SCREEN_CAPTURE,
 ];
@@ -264,6 +274,13 @@ const LEAD_ALLOWED: &[&str] = &[
     crate::tools::CLI_STATUS,
     crate::tools::CLI_STOP,
     crate::tools::CLI_LIST,
+    crate::tools::CHANNEL_LIST,
+    crate::tools::CHANNEL_DRAFT,
+    crate::tools::CHANNEL_SEND,
+    crate::tools::PAGE_CREATE,
+    crate::tools::PAGE_UPDATE,
+    crate::tools::PAGE_LIST,
+    crate::tools::MEDIA_GENERATE_IMAGE,
     crate::tools::CHART_CREATE,
     crate::tools::SCREEN_CAPTURE,
 ];
@@ -317,12 +334,13 @@ pub(crate) fn role_tools(id: &str) -> Option<(Vec<String>, Vec<&'static str>)> {
 
 /// Build 27 gives every built-in role the base shell/browser/workspace kit;
 /// build 28 introduces team-board coordination, build 29 lets non-Leads hold
-/// delegation for peer orchestration inside group rounds, and build 30
-/// introduces coding-CLI orchestration in the base Marble host kit. Older
+/// delegation for peer orchestration inside group rounds, build 30 introduces
+/// coding-CLI orchestration in the base Marble host kit, and build 31 adds
+/// durable channels, Pages, and provider-backed image generation. Older
 /// built-in role cards receive capabilities that were impossible when those
 /// cards were written; additive host features still follow the role-shape
 /// comparison so capabilities an owner removed are not resurrected.
-const TOOLS_VERSION: u8 = 30;
+const TOOLS_VERSION: u8 = 31;
 const CUSTOM_TOOLS_VERSION: u8 = 20;
 
 const BUILD24_HOST_TOOLS: &[&str] = &[
@@ -359,12 +377,6 @@ fn feature_host_tool(name: &str) -> bool {
         || BUILD28_HOST_TOOLS.contains(&name)
 }
 
-fn sorted_tool_names(tools: &[String]) -> Vec<&str> {
-    let mut names: Vec<&str> = tools.iter().map(String::as_str).collect();
-    names.sort_unstable();
-    names
-}
-
 const BUILD30_HOST_TOOLS: &[&str] = &[
     crate::tools::CLI_START,
     crate::tools::CLI_SEND,
@@ -373,6 +385,21 @@ const BUILD30_HOST_TOOLS: &[&str] = &[
     crate::tools::CLI_STOP,
     crate::tools::CLI_LIST,
 ];
+const BUILD31_HOST_TOOLS: &[&str] = &[
+    crate::tools::CHANNEL_LIST,
+    crate::tools::CHANNEL_DRAFT,
+    crate::tools::CHANNEL_SEND,
+    crate::tools::PAGE_CREATE,
+    crate::tools::PAGE_UPDATE,
+    crate::tools::PAGE_LIST,
+    crate::tools::MEDIA_GENERATE_IMAGE,
+];
+
+fn sorted_tool_names(tools: &[String]) -> Vec<&str> {
+    let mut names: Vec<&str> = tools.iter().map(String::as_str).collect();
+    names.sort_unstable();
+    names
+}
 
 /// Tool access exactly as build 26 granted it. The migration compares against
 /// this frozen shape so an owner-edited card is never mistaken for an old
@@ -763,6 +790,36 @@ impl PrismState {
                     for tool in BUILD30_HOST_TOOLS {
                         if !card.tools.allowed.iter().any(|existing| existing == tool) {
                             card.tools.allowed.push((*tool).into());
+                        }
+                    }
+                }
+                // Channels, Pages, and provider-backed image generation did
+                // not exist in the role templates before build 31. Grant them
+                // only when the post-migration card still exactly matches its
+                // built-in role shape, so an owner-customized roster is not
+                // given external output or provider-spend capabilities.
+                if starting_version < 31 {
+                    let expected_before_build31: Vec<String> = allowed
+                        .iter()
+                        .filter(|tool| !BUILD31_HOST_TOOLS.contains(tool))
+                        .map(|tool| (*tool).to_string())
+                        .collect();
+                    let current_before_build31: Vec<String> = card
+                        .tools
+                        .allowed
+                        .iter()
+                        .filter(|tool| !BUILD31_HOST_TOOLS.contains(&tool.as_str()))
+                        .cloned()
+                        .collect();
+                    if sorted_tool_names(&current_before_build31)
+                        == sorted_tool_names(&expected_before_build31)
+                    {
+                        for tool in BUILD31_HOST_TOOLS {
+                            if allowed.contains(tool)
+                                && !card.tools.allowed.iter().any(|existing| existing == tool)
+                            {
+                                card.tools.allowed.push((*tool).into());
+                            }
                         }
                     }
                 }
@@ -1492,6 +1549,9 @@ impl PrismDispatch {
 pub struct PrismPoolParts {
     /// Recipe for one engine process, built fresh per marble.
     pub factory: Arc<dyn Fn() -> Command + Send + Sync>,
+    /// Core binary used for bounded host operations that must keep provider
+    /// credentials inside Core, such as image generation.
+    pub core_binary: Option<PathBuf>,
     /// Host workspace; a marble's own workspace is resolved inside it.
     pub cwd: PathBuf,
     /// Root for per-marble engine session directories.
@@ -1908,6 +1968,7 @@ fn select_round_wave(
 /// Owns one engine process and one conversation per marble.
 pub struct PrismPool {
     factory: Arc<dyn Fn() -> Command + Send + Sync>,
+    pub(crate) core_binary: Option<PathBuf>,
     cwd: PathBuf,
     sessions: PathBuf,
     state: Arc<Mutex<ProductState>>,
@@ -2142,6 +2203,7 @@ impl PrismPool {
             .attach_replies(&mut parts.state.lock().unwrap_or_else(|e| e.into_inner()));
         Self {
             factory: parts.factory,
+            core_binary: parts.core_binary,
             cwd: parts.cwd,
             sessions: parts.sessions,
             state: parts.state,
@@ -4637,6 +4699,51 @@ mod tests {
     }
 
     #[test]
+    fn build31_grants_wave3_output_tools_to_builtin_roles() {
+        let mut state = PrismState::default();
+        assert!(state.install_template());
+        for marble in &mut state.marbles {
+            if let Some(card) = marble.card.as_mut() {
+                card.tools
+                    .allowed
+                    .retain(|tool| !BUILD31_HOST_TOOLS.contains(&tool.as_str()));
+            }
+        }
+        if let Some(card) = state.default_card.as_mut() {
+            card.tools
+                .allowed
+                .retain(|tool| !BUILD31_HOST_TOOLS.contains(&tool.as_str()));
+        }
+        state.tools_version = 30;
+
+        assert!(state.upgrade_tools());
+        let default_card = state.default_card.as_ref().unwrap();
+        for tool in [
+            crate::tools::CHANNEL_DRAFT,
+            crate::tools::CHANNEL_SEND,
+            crate::tools::PAGE_CREATE,
+            crate::tools::MEDIA_GENERATE_IMAGE,
+        ] {
+            assert!(
+                default_card.tools.allows(tool),
+                "default Marble holds {tool}"
+            );
+        }
+        let researcher = state
+            .marbles
+            .iter()
+            .find(|marble| marble.id == "researcher")
+            .unwrap()
+            .card
+            .as_ref()
+            .unwrap();
+        assert!(researcher.tools.allows(crate::tools::PAGE_CREATE));
+        assert!(researcher.tools.allows(crate::tools::PAGE_LIST));
+        assert!(!researcher.tools.allows(crate::tools::CHANNEL_SEND));
+        assert!(!researcher.tools.allows(crate::tools::MEDIA_GENERATE_IMAGE));
+    }
+
+    #[test]
     fn build29_grants_group_delegation_to_nonleads_without_restoring_lead_removals() {
         let mut state = PrismState::default();
         assert!(state.install_template());
@@ -4772,7 +4879,7 @@ mod tests {
     fn post30_cli_tool_removal_is_not_resurrected() {
         let mut state = PrismState::default();
         assert!(state.install_template());
-        assert_eq!(state.tools_version, 30);
+        state.tools_version = 30;
         state
             .marbles
             .iter_mut()
@@ -4785,7 +4892,7 @@ mod tests {
             .allowed
             .retain(|tool| tool != crate::tools::CLI_START);
 
-        assert!(!state.upgrade_tools());
+        assert!(state.upgrade_tools());
         let researcher = state
             .marbles
             .iter()
@@ -5468,6 +5575,7 @@ mod tests {
         let root = std::env::temp_dir();
         let pool = Arc::new(PrismPool::new(PrismPoolParts {
             factory: Arc::new(|| panic!("a rejected candidate cannot start an engine")),
+            core_binary: None,
             cwd: root.clone(),
             sessions: root.clone(),
             state: Arc::new(Mutex::new(state)),

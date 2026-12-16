@@ -61,6 +61,7 @@ mod jobs;
 mod live;
 mod loop_detect;
 mod loops;
+mod media;
 mod mermaid;
 mod modal;
 mod mods;

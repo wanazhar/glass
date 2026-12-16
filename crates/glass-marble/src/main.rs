@@ -630,6 +630,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     let prism_factory: Arc<dyn Fn() -> Command + Send + Sync> = Arc::new(runtime_factory(cli));
     let mut prism_pool = PrismPool::new(glass_marble::prism::PrismPoolParts {
         factory: prism_factory,
+        core_binary: Some(binary.clone()),
         cwd: cwd.to_path_buf(),
         sessions: sessions_dir(data_dir).join("prism"),
         state: Arc::clone(&state),

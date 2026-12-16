@@ -32,6 +32,7 @@ str0m = { version = "0.24.1", default-features = false, features = ["aws-lc-rs",
 local-ip-address = "0.6.15"
 portable-pty = "0.9"
 sha1 = "0.10"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

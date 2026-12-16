@@ -2357,6 +2357,14 @@ pub fn serve(cfg: config::Config) -> Result<(), String> {
                     model_list(selected, p)
                 }
             }
+            "media/generate_image" => {
+                let selected = if let Some(sid) = p.get("sessionId").and_then(Value::as_str) {
+                    &conversations.get(sid).ok_or("unknown open session")?.cfg
+                } else {
+                    &cfg
+                };
+                crate::media::generate_image(selected, p)
+            }
             "commands/list" if p.get("sessionId").is_none() => Ok(runtime_command_catalogue()),
             "commands/execute" if p.get("sessionId").is_none() => global_command(&cfg, p),
             "session/close" => {

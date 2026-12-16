@@ -963,6 +963,32 @@ private transcript or credential material, is marked `no-store`, and the token
 is redacted from request logs. The token itself is not a provider credential,
 but it is still never written to diagnostics.
 
+## Media generation
+
+`glass.media.generate_image` creates real image bytes through Core's configured
+provider connection; it never invents a local placeholder. Anthropic returns a
+truthful unsupported-provider error. OpenAI-compatible endpoints require an
+explicit `image_model` in Core configuration, except the real OpenAI API
+endpoint where `gpt-image-1` is the bounded default. The chat model is never
+reused blindly, and the provider key stays inside Core rather than entering
+Marble, tool arguments, transcripts, or logs.
+
+The host-internal `media/generate_image` Core call writes only to a unique
+create-new file under the transient hidden `.marble-media` workspace directory
+and returns metadata alone because runtime frames are bounded at 1 MiB. Marble
+then independently rejects symlinks, non-files, wrong magic bytes, files over
+the 8 MiB image limit, invalid or mismatched dimensions, and wrong media types
+before copying the bytes into the attachment store and attaching them to the
+reply. Provider responses that offer only a remote image URL are rejected as
+unsupported rather than turning the host into an SSRF client; base64 image
+bytes are required.
+
+Image generation is a write/expensive action and is removed in read-only
+posture. The tool result returns the durable attachment `id`, `/api/attachments/…`
+URL, actual dimensions, media type, and provider-reported token/cost fields.
+When a provider does not report authoritative image cost, `costMicros` remains
+zero and `costUnknown` is true rather than pretending the generation was free.
+
 ## Reaching you
 
 Two channels, both optional, both configured from the WebUI or the API. Every

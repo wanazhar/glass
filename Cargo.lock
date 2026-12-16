@@ -1877,6 +1877,7 @@ dependencies = [
  "clap",
  "glass-redaction",
  "glass-runtime-client",
+ "image",
  "libc",
  "local-ip-address",
  "portable-pty",

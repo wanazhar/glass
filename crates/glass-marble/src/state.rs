@@ -842,6 +842,15 @@ pub struct ProductState {
     /// Per-Marble MCP connector metadata, grants, and cached tool inventory.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connectors: Vec<crate::connectors::Connector>,
+    /// Durable Slack/email-style channel metadata. Credential bytes stay in the
+    /// host vault or managed OAuth connector store.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<crate::channels::Channel>,
+    /// Exact outbound channel messages awaiting owner confirmation or already
+    /// settled. Credential-shaped material is scrubbed while ordinary exact
+    /// content survives so the approved bytes are the bytes sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channel_drafts: Vec<crate::channels::ChannelDraft>,
     /// Persistent browser profiles owned by Marbles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub browser_profiles: Vec<crate::accounts::BrowserProfileRecord>,

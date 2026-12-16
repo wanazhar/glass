@@ -826,6 +826,35 @@ resumes the owning Marble's lane in the same conversation with a digest of what
 finished, and the digest is claimed once: re-observing the same completion does
 not double-post it, but a new run of the same prompt is a new completion.
 
+## Channels
+
+A channel is durable outbound routing metadata owned by one Marble. The email
+channel implementation uses the existing host-managed Gmail OAuth connector; it
+does not add a second sender or store provider tokens in the channel object.
+`POST /api/channels/{id}/test` checks that connector access without sending a
+message.
+
+Nothing is sent by `glass.channel.draft` or `glass.channel.send`. Both tools
+create durable drafts; `glass.channel.send` also creates a `sendConfirmation`
+inline human action for the exact draft. Unattended posture does not approve
+that action. The owner reviews the target, subject, and body and approves or
+discards the draft through the channel routes or the inline card. Approval is
+the authorization for that exact content: the host then sends through Gmail,
+marks the draft `sent` or `failed`, and resolves the row `approved`; owner
+discard resolves it `denied`. Editing a draft returns it to `draft` and
+invalidates a stale pending confirmation, so changed content needs a fresh
+owner decision. Sent history cannot be discarded as if it had never happened.
+
+Channel bodies and recipients must remain exact so the owner can review and the
+host can send what was approved. Credential-shaped material is still scrubbed
+before a draft enters product state; ordinary recipient addresses are routing
+metadata, not secrets. Transcript display text continues to use the stricter
+privacy redaction used by every other chat row.
+
+Inbound email provider webhooks are intentionally rejected in this slice rather
+than exposed as a dead switch; the Slack/provider inbound endpoint arrives with
+the Slack channel slice.
+
 ## Reaching you
 
 Two channels, both optional, both configured from the WebUI or the API. Every
@@ -955,6 +984,10 @@ recognition rather than falling back to a network service.
 | `/api/triggers?routineId=…` | GET | List durable triggers, optionally for one routine |
 | `/api/triggers/{id}/update` `/delete` `/rotate-secret` | POST | Update or delete a trigger, or rotate a webhook trigger's vault-backed secret |
 | `/api/trigger-events/{pathToken}` | POST | Unauthenticated inbound webhook receiver; requires `X-Marble-Trigger-Secret` when the trigger requires it and accepts at most 64 KiB |
+| `/api/channels` | GET/POST | List channels, or create one durable email channel (`marbleId`, `kind`, `name`, optional `connectorId`, `inbound`, `outbound`) |
+| `/api/channels/{id}/{action}` | POST | `update`, `delete`, or `test` one channel |
+| `/api/channels/drafts` | GET/POST | List drafts (`status` or `channelId` filters), or create one owner draft (`channelId`, optional `target`/`subject`, required `body`) |
+| `/api/channels/drafts/{id}/{action}` | POST | `approve`, `edit`, or `discard` one exact draft; approval is the owner authorization that sends through Gmail |
 | `/api/notifications` | GET/POST | Read or update notification settings; webhook URLs are write-only and read back only as masked display values |
 | `/api/notifications/test` | POST | Deliver a test notification and report each channel |
 | `/api/diagnostics/ios` | POST | Accept a bounded batch of redacted iOS diagnostic records for the host's private journal |

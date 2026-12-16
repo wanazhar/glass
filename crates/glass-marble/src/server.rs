@@ -25,7 +25,7 @@ use crate::terminal::{
 use crate::voice;
 use crate::worker::{CancelRegistry, SteerSink, TurnCommand, TurnRequest, TurnSender, now_millis};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -535,9 +535,24 @@ impl LoginThrottle {
     }
 }
 
+struct ChannelSendPermit<'a> {
+    sends: &'a Mutex<BTreeSet<String>>,
+    id: String,
+}
+
+impl Drop for ChannelSendPermit<'_> {
+    fn drop(&mut self) {
+        self.sends
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.id);
+    }
+}
+
 /// Local server owning product state, events, and explicit host decisions.
 pub struct MarbleServer {
     client_send_lock: Mutex<()>,
+    channel_sends: Mutex<BTreeSet<String>>,
     listener: TcpListener,
     state: Arc<Mutex<ProductState>>,
     state_cache: Arc<RwLock<(u64, Arc<ProductState>)>>,
@@ -827,6 +842,7 @@ impl MarbleServer {
         };
         Self {
             client_send_lock: Mutex::new(()),
+            channel_sends: Mutex::new(BTreeSet::new()),
             listener: parts.listener,
             state: parts.state,
             state_cache: Arc::new(RwLock::new((initial_revision, initial_snapshot))),
@@ -1586,6 +1602,44 @@ impl MarbleServer {
                 "update" => return self.update_credential(&id, body),
                 "delete" => return self.delete_credential(&id),
                 "rotate" => return self.rotate_credential(&id, body),
+                _ => {}
+            }
+        }
+        if head.method == "GET" && path == "/api/channels" {
+            return self.channels_response();
+        }
+        if head.method == "POST" && path == "/api/channels" {
+            return self.create_channel(body);
+        }
+        if path == "/api/channels/drafts" {
+            if head.method == "GET" {
+                return self.channel_drafts_response(head);
+            }
+            if head.method == "POST" {
+                return self.create_channel_draft(body);
+            }
+        }
+        if head.method == "POST"
+            && let Some(rest) = path.strip_prefix("/api/channels/drafts/")
+            && let Some((id, action)) = rest.split_once('/')
+        {
+            let id = decode_path_segment(id);
+            match action {
+                "approve" => return self.approve_channel_draft(&id),
+                "edit" => return self.edit_channel_draft(&id, body),
+                "discard" => return self.discard_channel_draft(&id),
+                _ => {}
+            }
+        }
+        if head.method == "POST"
+            && let Some(rest) = path.strip_prefix("/api/channels/")
+            && let Some((id, action)) = rest.split_once('/')
+        {
+            let id = decode_path_segment(id);
+            match action {
+                "update" => return self.update_channel(&id, body),
+                "delete" => return self.delete_channel(&id),
+                "test" => return self.test_channel(&id),
                 _ => {}
             }
         }
@@ -2859,6 +2913,801 @@ impl MarbleServer {
         Response::json(200, json!({"ok":true,"connector":outcome}))
     }
 
+    fn channel_bool_field(
+        object: &serde_json::Map<String, Value>,
+        key: &str,
+        default: bool,
+    ) -> Result<bool, String> {
+        match object.get(key) {
+            None | Some(Value::Null) => Ok(default),
+            Some(Value::Bool(value)) => Ok(*value),
+            Some(_) => Err(format!("{key} must be a boolean")),
+        }
+    }
+
+    fn channels_response(&self) -> Response {
+        let state = self.lock_state();
+        let channels: Vec<Value> = state
+            .channels
+            .iter()
+            .map(crate::channels::Channel::document)
+            .collect();
+        Response::json(200, json!({"channels":channels}))
+    }
+
+    /// `POST /api/channels` — create one durable email channel. Inbound is
+    /// rejected in this slice rather than left as a dead switch; outbound
+    /// draft-and-confirm is fully usable on its own.
+    fn create_channel(&self, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let Some(object) = parsed.as_object() else {
+            return Response::error(400, "invalid_channel");
+        };
+        let kind = match object.get("kind") {
+            Some(Value::String(kind)) => kind.trim().to_ascii_lowercase(),
+            _ => return Response::json(400, json!({"error":"invalid_channel_kind"})),
+        };
+        if kind != crate::channels::CHANNEL_KIND_EMAIL {
+            return Response::json(
+                400,
+                json!({"error":"unsupported_channel_kind","message":"this build supports email channels here"}),
+            );
+        }
+        let marble_id = match object.get("marbleId") {
+            None | Some(Value::Null) => "marble".to_string(),
+            Some(Value::String(id)) if !id.trim().is_empty() => id.trim().to_string(),
+            _ => return Response::json(400, json!({"error":"invalid_channel_marble"})),
+        };
+        let enabled = match object.get("enabled") {
+            None | Some(Value::Null) => true,
+            Some(Value::Bool(enabled)) => *enabled,
+            Some(_) => return Response::json(400, json!({"error":"invalid_channel_enabled"})),
+        };
+        let name = match object.get("name").and_then(Value::as_str) {
+            Some(name) => match crate::channels::validate_channel_name(name) {
+                Ok(name) => name,
+                Err(message) => {
+                    return Response::json(
+                        400,
+                        json!({"error":"invalid_channel_name","message":message}),
+                    );
+                }
+            },
+            None => return Response::json(400, json!({"error":"invalid_channel_name"})),
+        };
+        let connector_id = match object.get("connectorId") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(id)) if !id.trim().is_empty() => Some(id.trim().to_string()),
+            Some(Value::String(_)) => None,
+            Some(_) => return Response::json(400, json!({"error":"invalid_channel_connector"})),
+        };
+        if object
+            .get("inbound")
+            .is_some_and(|value| !value.is_object() && !value.is_null())
+        {
+            return Response::json(400, json!({"error":"invalid_channel_inbound"}));
+        }
+        if object
+            .get("outbound")
+            .is_some_and(|value| !value.is_object() && !value.is_null())
+        {
+            return Response::json(400, json!({"error":"invalid_channel_outbound"}));
+        }
+        let empty_object = serde_json::Map::new();
+        let inbound_map = object
+            .get("inbound")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty_object);
+        let outbound_map = object
+            .get("outbound")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty_object);
+        let inbound_enabled = match Self::channel_bool_field(inbound_map, "enabled", false) {
+            Ok(enabled) => enabled,
+            Err(message) => {
+                return Response::json(
+                    400,
+                    json!({"error":"invalid_channel_inbound","message":message}),
+                );
+            }
+        };
+        if inbound_enabled {
+            return Response::json(
+                400,
+                json!({"error":"channel_inbound_unavailable","message":"email inbound arrives with the provider-webhook channel slice"}),
+            );
+        }
+        let inbound_address = match inbound_map.get("addressOrChannel") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(address)) => {
+                match crate::channels::validate_optional_address(address) {
+                    Ok(address) => address,
+                    Err(message) => {
+                        return Response::json(
+                            400,
+                            json!({"error":"invalid_channel_inbound_address","message":message}),
+                        );
+                    }
+                }
+            }
+            Some(_) => {
+                return Response::json(400, json!({"error":"invalid_channel_inbound_address"}));
+            }
+        };
+        let outbound_target = match outbound_map.get("defaultTarget") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(target)) => {
+                match crate::channels::validate_optional_email_target(target) {
+                    Ok(target) => target,
+                    Err(message) => {
+                        return Response::json(
+                            400,
+                            json!({"error":"invalid_channel_target","message":message}),
+                        );
+                    }
+                }
+            }
+            Some(_) => return Response::json(400, json!({"error":"invalid_channel_target"})),
+        };
+        let send_as_user = match Self::channel_bool_field(outbound_map, "sendAsUser", false) {
+            Ok(value) => value,
+            Err(message) => {
+                return Response::json(
+                    400,
+                    json!({"error":"invalid_channel_outbound","message":message}),
+                );
+            }
+        };
+        let channel = {
+            let mut guard = self.lock_state();
+            if guard.channels.len() >= crate::channels::MAX_CHANNELS {
+                return Response::json(409, json!({"error":"channel_limit"}));
+            }
+            if !crate::channels::valid_marble_id(&guard, &marble_id) {
+                return Response::error(404, "unknown_marble");
+            }
+            if let Some(connector_id) = connector_id.as_deref()
+                && let Err(message) =
+                    crate::channels::validate_email_connector(&guard, &marble_id, connector_id)
+            {
+                return Response::json(
+                    400,
+                    json!({"error":"invalid_channel_connector","message":message}),
+                );
+            }
+            let now = now_millis();
+            let channel = crate::channels::Channel {
+                id: format!("channel-{}", crate::next_request_id()),
+                marble_id,
+                kind,
+                name,
+                enabled,
+                connector_id,
+                inbound: crate::channels::ChannelInbound {
+                    enabled: false,
+                    address_or_channel: inbound_address,
+                    webhook_path: None,
+                },
+                outbound: crate::channels::ChannelOutbound {
+                    default_target: outbound_target,
+                    send_as_user,
+                },
+                created_at: now,
+                updated_at: now,
+                last_error: String::new(),
+            };
+            guard.channels.push(channel.clone());
+            guard.bump();
+            channel
+        };
+        self.save_state();
+        self.events.publish(
+            "",
+            "",
+            "channel.created",
+            json!({"channel":channel.document()}),
+        );
+        Response::json(202, json!({"ok":true,"channel":channel.document()}))
+    }
+
+    /// `POST /api/channels/{id}/update` — patch channel routing metadata.
+    fn update_channel(&self, id: &str, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let Some(object) = parsed.as_object() else {
+            return Response::error(400, "invalid_channel");
+        };
+        let outcome = {
+            let mut guard = self.lock_state();
+            let Some(index) = guard.channels.iter().position(|channel| channel.id == id) else {
+                return Response::error(404, "unknown_channel");
+            };
+            let mut channel = guard.channels[index].clone();
+            if let Some(value) = object.get("name") {
+                match value.as_str().map(crate::channels::validate_channel_name) {
+                    Some(Ok(name)) => channel.name = name,
+                    Some(Err(message)) => {
+                        return Response::json(
+                            400,
+                            json!({"error":"invalid_channel_name","message":message}),
+                        );
+                    }
+                    None => return Response::json(400, json!({"error":"invalid_channel_name"})),
+                }
+            }
+            if let Some(value) = object.get("enabled") {
+                let Some(enabled) = value.as_bool() else {
+                    return Response::json(400, json!({"error":"invalid_channel_enabled"}));
+                };
+                channel.enabled = enabled;
+            }
+            if let Some(value) = object.get("marbleId") {
+                let Some(marble_id) = value.as_str().map(str::trim).filter(|id| !id.is_empty())
+                else {
+                    return Response::json(400, json!({"error":"invalid_channel_marble"}));
+                };
+                if !crate::channels::valid_marble_id(&guard, marble_id) {
+                    return Response::json(404, json!({"error":"unknown_marble"}));
+                }
+                channel.marble_id = marble_id.to_string();
+            }
+            if let Some(value) = object.get("connectorId") {
+                if value.is_null() {
+                    channel.connector_id = None;
+                } else if let Some(connector_id) = value.as_str().map(str::trim) {
+                    if connector_id.is_empty() {
+                        channel.connector_id = None;
+                    } else {
+                        if let Err(message) = crate::channels::validate_email_connector(
+                            &guard,
+                            &channel.marble_id,
+                            connector_id,
+                        ) {
+                            return Response::json(
+                                400,
+                                json!({"error":"invalid_channel_connector","message":message}),
+                            );
+                        }
+                        channel.connector_id = Some(connector_id.to_string());
+                    }
+                } else {
+                    return Response::json(400, json!({"error":"invalid_channel_connector"}));
+                }
+            }
+            if let Some(inbound) = object.get("inbound") {
+                let Some(inbound) = inbound.as_object() else {
+                    return Response::json(400, json!({"error":"invalid_channel_inbound"}));
+                };
+                match Self::channel_bool_field(inbound, "enabled", channel.inbound.enabled) {
+                    Ok(false) => channel.inbound.enabled = false,
+                    Ok(true) => {
+                        return Response::json(
+                            400,
+                            json!({"error":"channel_inbound_unavailable","message":"email inbound arrives with the provider-webhook channel slice"}),
+                        );
+                    }
+                    Err(message) => {
+                        return Response::json(
+                            400,
+                            json!({"error":"invalid_channel_inbound","message":message}),
+                        );
+                    }
+                }
+                if let Some(address) = inbound.get("addressOrChannel") {
+                    let Some(address) = address.as_str() else {
+                        return Response::json(
+                            400,
+                            json!({"error":"invalid_channel_inbound_address"}),
+                        );
+                    };
+                    channel.inbound.address_or_channel =
+                        crate::channels::validate_optional_address(address).unwrap_or_default();
+                }
+            }
+            if let Some(outbound) = object.get("outbound") {
+                let Some(outbound) = outbound.as_object() else {
+                    return Response::json(400, json!({"error":"invalid_channel_outbound"}));
+                };
+                if let Some(target) = outbound.get("defaultTarget") {
+                    let Some(target) = target.as_str() else {
+                        return Response::json(400, json!({"error":"invalid_channel_target"}));
+                    };
+                    match crate::channels::validate_optional_email_target(target) {
+                        Ok(target) => channel.outbound.default_target = target,
+                        Err(message) => {
+                            return Response::json(
+                                400,
+                                json!({"error":"invalid_channel_target","message":message}),
+                            );
+                        }
+                    }
+                }
+                match Self::channel_bool_field(
+                    outbound,
+                    "sendAsUser",
+                    channel.outbound.send_as_user,
+                ) {
+                    Ok(value) => channel.outbound.send_as_user = value,
+                    Err(message) => {
+                        return Response::json(
+                            400,
+                            json!({"error":"invalid_channel_outbound","message":message}),
+                        );
+                    }
+                }
+            }
+            if let Some(connector_id) = channel.connector_id.as_deref()
+                && let Err(message) = crate::channels::validate_email_connector(
+                    &guard,
+                    &channel.marble_id,
+                    connector_id,
+                )
+            {
+                return Response::json(
+                    400,
+                    json!({"error":"invalid_channel_connector","message":message}),
+                );
+            }
+            channel.updated_at = now_millis();
+            channel.inbound.webhook_path = None;
+            let marble_changed = guard.channels[index].marble_id != channel.marble_id;
+            guard.channels[index] = channel.clone();
+            if marble_changed {
+                for draft in guard
+                    .channel_drafts
+                    .iter_mut()
+                    .filter(|draft| draft.channel_id == id)
+                {
+                    draft.marble_id = channel.marble_id.clone();
+                    draft.updated_at = channel.updated_at;
+                }
+            }
+            guard.bump();
+            channel
+        };
+        self.save_state();
+        self.events.publish(
+            "",
+            "",
+            "channel.updated",
+            json!({"channel":outcome.document()}),
+        );
+        Response::json(200, json!({"ok":true,"channel":outcome.document()}))
+    }
+
+    /// `POST /api/channels/{id}/delete` — remove the channel but keep settled
+    /// drafts as history. Unsent drafts are discarded and their inline cards close.
+    fn delete_channel(&self, id: &str) -> Response {
+        let removed = {
+            let mut guard = self.lock_state();
+            let Some(index) = guard.channels.iter().position(|channel| channel.id == id) else {
+                return Response::error(404, "unknown_channel");
+            };
+            let channel = guard.channels.remove(index);
+            let now = now_millis();
+            let draft_ids: Vec<String> = guard
+                .channel_drafts
+                .iter_mut()
+                .filter(|draft| draft.channel_id == id)
+                .map(|draft| {
+                    if draft.status == "draft" {
+                        draft.status = "discarded".into();
+                        draft.updated_at = now;
+                    }
+                    draft.id.clone()
+                })
+                .collect();
+            for draft_id in draft_ids {
+                crate::channels::resolve_pending_confirmations(&mut guard, &draft_id, "cancelled");
+            }
+            guard.bump();
+            channel
+        };
+        self.save_state();
+        self.events.publish(
+            "",
+            "",
+            "channel.deleted",
+            json!({"channelId":removed.id,"deleted":true}),
+        );
+        Response::json(200, json!({"ok":true,"deleted":true}))
+    }
+
+    /// `POST /api/channels/{id}/test` — verify vault-backed Gmail connectivity
+    /// without sending a message.
+    fn test_channel(&self, id: &str) -> Response {
+        let Some(channel) = self
+            .lock_state()
+            .channels
+            .iter()
+            .find(|channel| channel.id == id)
+            .cloned()
+        else {
+            return Response::error(404, "unknown_channel");
+        };
+        let Some(store) = self.store.as_deref() else {
+            return Response::json(503, json!({"error":"connector_storage_unavailable"}));
+        };
+        let state = self.lock_state().clone();
+        let result = crate::channels::test_email_channel(store, &state, &channel);
+        let error = result["error"].as_str().unwrap_or_default().to_string();
+        {
+            let mut guard = self.lock_state();
+            if let Some(stored) = guard.channels.iter_mut().find(|stored| stored.id == id) {
+                stored.last_error = error.clone();
+                stored.updated_at = now_millis();
+                guard.bump();
+            }
+        }
+        self.save_state();
+        self.events.publish(
+            "",
+            "",
+            "channel.tested",
+            json!({"channelId":id,"ok":result["ok"].as_bool().unwrap_or(false)}),
+        );
+        Response::json(200, result)
+    }
+
+    fn channel_drafts_response(&self, head: &RequestHead) -> Response {
+        let state = self.lock_state();
+        let channel_id = head.query_param("channelId");
+        let status = head.query_param("status");
+        let mut drafts: Vec<&crate::channels::ChannelDraft> = state
+            .channel_drafts
+            .iter()
+            .filter(|draft| {
+                channel_id
+                    .as_deref()
+                    .is_none_or(|id| draft.channel_id == id)
+                    && status
+                        .as_deref()
+                        .is_none_or(|wanted| draft.status == wanted)
+            })
+            .collect();
+        drafts.sort_by_key(|draft| std::cmp::Reverse(draft.updated_at));
+        let drafts: Vec<Value> = drafts
+            .into_iter()
+            .map(crate::channels::draft_document)
+            .collect();
+        Response::json(200, json!({"drafts":drafts}))
+    }
+
+    /// `POST /api/channels/drafts` — owner-created draft. Creating a draft never
+    /// sends it, regardless of who created it.
+    fn create_channel_draft(&self, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let Some(object) = parsed.as_object() else {
+            return Response::error(400, "invalid_draft");
+        };
+        let Some(channel_id) = object
+            .get("channelId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            return Response::json(400, json!({"error":"invalid_channel_id"}));
+        };
+        let target_input = match object.get("target") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(target)) => Some(target.as_str()),
+            Some(_) => return Response::json(400, json!({"error":"invalid_draft_target"})),
+        };
+        let subject_input = match object.get("subject") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(subject)) => Some(subject.as_str()),
+            Some(_) => return Response::json(400, json!({"error":"invalid_draft_subject"})),
+        };
+        let body_input = match object.get("body") {
+            Some(Value::String(body)) => body.as_str(),
+            _ => return Response::json(400, json!({"error":"invalid_draft_body"})),
+        };
+        let outcome = {
+            let mut guard = self.lock_state();
+            let Some(channel) = guard
+                .channels
+                .iter()
+                .find(|channel| channel.id == channel_id)
+                .cloned()
+            else {
+                return Response::error(404, "unknown_channel");
+            };
+            let draft = match crate::channels::build_draft(
+                &guard,
+                &channel,
+                "owner",
+                target_input,
+                subject_input,
+                body_input,
+            ) {
+                Ok(draft) => draft,
+                Err(message) => {
+                    return Response::json(400, json!({"error":"invalid_draft","message":message}));
+                }
+            };
+            guard.channel_drafts.push(draft.clone());
+            crate::channels::prune_channel_drafts(&mut guard);
+            guard.bump();
+            draft
+        };
+        self.save_state();
+        self.events.publish(
+            "",
+            "",
+            "channel.draft.created",
+            json!({"draft":crate::channels::draft_document(&outcome)}),
+        );
+        Response::json(
+            202,
+            json!({"ok":true,"draft":crate::channels::draft_document(&outcome)}),
+        )
+    }
+
+    /// `POST /api/channels/drafts/{id}/edit` — edit only an unsent draft. Any
+    /// pending confirmation for the prior exact content is cancelled.
+    fn edit_channel_draft(&self, id: &str, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let Some(object) = parsed.as_object() else {
+            return Response::error(400, "invalid_draft");
+        };
+        let outcome = {
+            let mut guard = self.lock_state();
+            let Some(index) = guard.channel_drafts.iter().position(|draft| draft.id == id) else {
+                return Response::error(404, "unknown_draft");
+            };
+            let mut draft = guard.channel_drafts[index].clone();
+            if !draft.editable() {
+                return Response::json(
+                    409,
+                    json!({"error":"draft_not_editable","draft":crate::channels::draft_document(&draft)}),
+                );
+            }
+            let original = draft.clone();
+            if let Some(value) = object.get("target") {
+                let Some(target) = value.as_str() else {
+                    return Response::json(400, json!({"error":"invalid_draft_target"}));
+                };
+                match crate::channels::validate_email_target(target) {
+                    Ok(target) => draft.target = target,
+                    Err(message) => {
+                        return Response::json(
+                            400,
+                            json!({"error":"invalid_draft_target","message":message}),
+                        );
+                    }
+                }
+            }
+            if let Some(value) = object.get("subject") {
+                if value.is_null() {
+                    draft.subject = None;
+                } else if let Some(subject) = value.as_str() {
+                    match crate::channels::validate_email_subject(Some(subject)) {
+                        Ok(subject) => draft.subject = subject,
+                        Err(message) => {
+                            return Response::json(
+                                400,
+                                json!({"error":"invalid_draft_subject","message":message}),
+                            );
+                        }
+                    }
+                } else {
+                    return Response::json(400, json!({"error":"invalid_draft_subject"}));
+                }
+            }
+            if let Some(value) = object.get("body") {
+                let Some(body) = value.as_str() else {
+                    return Response::json(400, json!({"error":"invalid_draft_body"}));
+                };
+                match crate::channels::validate_draft_body(body) {
+                    Ok(body) => draft.body = body,
+                    Err(message) => {
+                        return Response::json(
+                            400,
+                            json!({"error":"invalid_draft_body","message":message}),
+                        );
+                    }
+                }
+            }
+            if draft != original {
+                draft.status = "draft".into();
+                draft.error.clear();
+                draft.sent_at = 0;
+                draft.updated_at = now_millis();
+                guard.channel_drafts[index] = draft.clone();
+                crate::channels::resolve_pending_confirmations(&mut guard, id, "cancelled");
+                guard.bump();
+            }
+            draft
+        };
+        self.save_state();
+        self.events.publish(
+            "",
+            "",
+            "channel.draft.updated",
+            json!({"draft":crate::channels::draft_document(&outcome)}),
+        );
+        Response::json(
+            200,
+            json!({"ok":true,"draft":crate::channels::draft_document(&outcome)}),
+        )
+    }
+
+    /// `POST /api/channels/drafts/{id}/discard` — close an unsent or failed
+    /// draft without sending it.
+    fn discard_channel_draft(&self, id: &str) -> Response {
+        let outcome = {
+            let mut guard = self.lock_state();
+            let Some(index) = guard.channel_drafts.iter().position(|draft| draft.id == id) else {
+                return Response::error(404, "unknown_draft");
+            };
+            let mut draft = guard.channel_drafts[index].clone();
+            if draft.status == "approved" {
+                return Response::json(
+                    409,
+                    json!({"error":"draft_send_in_progress","draft":crate::channels::draft_document(&draft)}),
+                );
+            }
+            if draft.status == "sent" {
+                return Response::json(
+                    409,
+                    json!({"error":"draft_already_sent","draft":crate::channels::draft_document(&draft)}),
+                );
+            }
+            if draft.status != "discarded" {
+                draft.status = "discarded".into();
+                draft.updated_at = now_millis();
+                guard.channel_drafts[index] = draft.clone();
+                crate::channels::resolve_pending_confirmations(&mut guard, id, "denied");
+                guard.bump();
+            }
+            draft
+        };
+        self.save_state();
+        self.events.publish(
+            "",
+            "",
+            "channel.draft.discarded",
+            json!({"draft":crate::channels::draft_document(&outcome)}),
+        );
+        Response::json(
+            200,
+            json!({"ok":true,"draft":crate::channels::draft_document(&outcome)}),
+        )
+    }
+
+    /// `POST /api/channels/drafts/{id}/approve` — the owner authorization for
+    /// this exact durable target/subject/body, then the Gmail send itself.
+    fn approve_channel_draft(&self, id: &str) -> Response {
+        let Some(store) = self.store.as_deref() else {
+            return Response::json(503, json!({"error":"connector_storage_unavailable"}));
+        };
+        let (channel, approved_draft, _permit) = {
+            let mut sends = self
+                .channel_sends
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let mut guard = self.lock_state();
+            let Some(index) = guard.channel_drafts.iter().position(|draft| draft.id == id) else {
+                return Response::error(404, "unknown_draft");
+            };
+            let existing = guard.channel_drafts[index].clone();
+            if existing.status == "sent" {
+                return Response::json(
+                    200,
+                    json!({"ok":true,"draft":crate::channels::draft_document(&existing)}),
+                );
+            }
+            if existing.status != "approved" && !existing.approvable() {
+                return Response::json(
+                    409,
+                    json!({"error":"draft_not_approvable","draft":crate::channels::draft_document(&existing)}),
+                );
+            }
+            let Some(channel) = guard
+                .channels
+                .iter()
+                .find(|channel| channel.id == existing.channel_id)
+                .cloned()
+            else {
+                return Response::error(404, "unknown_channel");
+            };
+            if !channel.enabled {
+                return Response::json(
+                    409,
+                    json!({"error":"channel_disabled","draft":crate::channels::draft_document(&existing)}),
+                );
+            }
+            if !sends.insert(id.to_string()) {
+                return Response::json(
+                    409,
+                    json!({"error":"draft_send_in_progress","draft":crate::channels::draft_document(&existing)}),
+                );
+            }
+            let permit = ChannelSendPermit {
+                sends: &self.channel_sends,
+                id: id.to_string(),
+            };
+            let draft = if existing.status == "approved" {
+                existing
+            } else {
+                let mut draft = existing;
+                draft.status = "approved".into();
+                draft.error.clear();
+                draft.updated_at = now_millis();
+                guard.channel_drafts[index] = draft.clone();
+                crate::channels::resolve_pending_confirmations(&mut guard, id, "approved");
+                guard.bump();
+                draft
+            };
+            (channel, draft, permit)
+        };
+        self.save_state();
+        let state = self.lock_state().clone();
+        let send_result =
+            crate::channels::send_email_draft(store, &state, &channel, &approved_draft).map_err(
+                |error| {
+                    let safe = glass_redaction::redact_text(&error);
+                    safe.chars().take(500).collect::<String>()
+                },
+            );
+        let final_draft = {
+            let mut guard = self.lock_state();
+            let Some(index) = guard.channel_drafts.iter().position(|draft| draft.id == id) else {
+                return Response::error(404, "unknown_draft");
+            };
+            let draft = &mut guard.channel_drafts[index];
+            match send_result {
+                Ok(()) => {
+                    draft.status = "sent".into();
+                    draft.sent_at = now_millis();
+                    draft.error.clear();
+                }
+                Err(error) => {
+                    draft.status = "failed".into();
+                    draft.error = error;
+                }
+            }
+            draft.updated_at = now_millis();
+            let draft = draft.clone();
+            if let Some(channel_index) = guard
+                .channels
+                .iter()
+                .position(|channel| channel.id == draft.channel_id)
+            {
+                guard.channels[channel_index].last_error = draft.error.clone();
+                guard.channels[channel_index].updated_at = draft.updated_at;
+            }
+            guard.bump();
+            draft
+        };
+        self.save_state();
+        self.events.publish(
+            "",
+            "",
+            if final_draft.status == "sent" {
+                "channel.draft.sent"
+            } else {
+                "channel.draft.failed"
+            },
+            json!({"draft":crate::channels::draft_document(&final_draft)}),
+        );
+        Response::json(
+            200,
+            json!({"ok":final_draft.status == "sent","draft":crate::channels::draft_document(&final_draft)}),
+        )
+    }
+
     fn delete_connector(&self, id: &str) -> Response {
         let marble_id = {
             let mut guard = self.lock_state();
@@ -2877,7 +3726,11 @@ impl MarbleServer {
                         .and_then(crate::connectors::credential_id_from_ref)
                         == Some(oauth_credential_id.as_str())
             });
-            if trigger_uses {
+            let channel_uses = guard
+                .channels
+                .iter()
+                .any(|channel| channel.connector_id.as_deref() == Some(id));
+            if trigger_uses || channel_uses {
                 return Response::json(409, json!({"error":"connector_in_use","connectorId":id}));
             }
             let before = guard.clone();
@@ -3279,6 +4132,38 @@ impl MarbleServer {
                         .as_ref()
                         .is_none_or(|routine| !removed_routines.contains(routine))
                 });
+            }
+            let mut remaining_channels = Vec::new();
+            let mut removed_channel_ids = Vec::new();
+            for channel in guard.channels.drain(..) {
+                if channel.marble_id == id {
+                    removed_channel_ids.push(channel.id.clone());
+                } else {
+                    remaining_channels.push(channel);
+                }
+            }
+            guard.channels = remaining_channels;
+            if !removed_channel_ids.is_empty() {
+                let now = now_millis();
+                let draft_ids: Vec<String> = guard
+                    .channel_drafts
+                    .iter_mut()
+                    .filter(|draft| removed_channel_ids.contains(&draft.channel_id))
+                    .map(|draft| {
+                        if draft.status == "draft" {
+                            draft.status = "discarded".into();
+                            draft.updated_at = now;
+                        }
+                        draft.id.clone()
+                    })
+                    .collect();
+                for draft_id in draft_ids {
+                    crate::channels::resolve_pending_confirmations(
+                        &mut guard,
+                        &draft_id,
+                        "cancelled",
+                    );
+                }
             }
             let routine_tasks = guard
                 .tasks
@@ -11949,6 +12834,253 @@ mod tests {
                 .with_header("authorization", "Bearer owner-token");
         let (status, _) = server.handle_request(&delete_head, "").into_parts();
         assert_eq!(status, 409);
+        assert!(
+            server
+                .lock_state()
+                .connectors
+                .iter()
+                .any(|connector| connector.id == connector_id)
+        );
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn email_channel_drafts_require_exact_owner_approval() {
+        let unique = format!(
+            "glass-marble-channel-test-{}-{}",
+            std::process::id(),
+            now_millis()
+        );
+        let data_dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let server = test_server_with_store_and_policy(&data_dir, Some("owner-token"));
+        let auth = || {
+            RequestHead::new("POST", "/api/channels")
+                .with_header("authorization", "Bearer owner-token")
+        };
+
+        let (status, body) = server
+            .handle_request(
+                &auth(),
+                &json!({
+                    "marbleId":"marble",
+                    "kind":"email",
+                    "name":"Owner mail",
+                    "inbound":{"enabled":true,"addressOrChannel":"owner@example.com"},
+                    "outbound":{"defaultTarget":"owner@example.com","sendAsUser":true}
+                })
+                .to_string(),
+            )
+            .into_parts();
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains("channel_inbound_unavailable"), "{body}");
+
+        let (status, body) = server
+            .handle_request(
+                &auth(),
+                &json!({
+                    "marbleId":"marble",
+                    "kind":"email",
+                    "name":"Owner mail",
+                    "inbound":{"enabled":false,"addressOrChannel":"owner@example.com"},
+                    "outbound":{"defaultTarget":"owner@example.com","sendAsUser":true}
+                })
+                .to_string(),
+            )
+            .into_parts();
+        assert_eq!(status, 202, "{body}");
+        let created: Value = serde_json::from_str(&body).unwrap();
+        let channel = &created["channel"];
+        let channel_id = channel["id"].as_str().unwrap().to_string();
+        assert_eq!(channel["kind"], "email");
+        assert_eq!(channel["inbound"]["enabled"], false);
+        assert!(channel.get("processedEvents").is_none());
+
+        let drafts_head = RequestHead::new("POST", "/api/channels/drafts")
+            .with_header("authorization", "Bearer owner-token");
+        let (status, body) = server
+            .handle_request(
+                &drafts_head,
+                &json!({"channelId":channel_id,"body":"First exact body"}).to_string(),
+            )
+            .into_parts();
+        assert_eq!(status, 202, "{body}");
+        let created_draft: Value = serde_json::from_str(&body).unwrap();
+        let draft = &created_draft["draft"];
+        let draft_id = draft["id"].as_str().unwrap().to_string();
+        assert_eq!(draft["target"], "owner@example.com");
+        assert_eq!(draft["status"], "draft");
+        assert_eq!(draft["createdBy"], "owner");
+
+        let edit_head = RequestHead::new("POST", &format!("/api/channels/drafts/{draft_id}/edit"))
+            .with_header("authorization", "Bearer owner-token");
+        let (status, body) = server
+            .handle_request(
+                &edit_head,
+                &json!({"target":"other@example.com","subject":"Exact subject","body":"Second exact body"}).to_string(),
+            )
+            .into_parts();
+        assert_eq!(status, 200, "{body}");
+        let edited: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(edited["draft"]["target"], "other@example.com");
+        assert_eq!(edited["draft"]["subject"], "Exact subject");
+        assert_eq!(edited["draft"]["body"], "Second exact body");
+        assert_eq!(edited["draft"]["status"], "draft");
+
+        {
+            let mut state = server.lock_state();
+            state.push_human_action(
+                "sendConfirmation",
+                "Confirm email",
+                "Review the exact draft.",
+                "chat-1",
+                "task-1",
+                json!({"draftId":draft_id,"channelDraftId":draft_id}),
+            );
+            state.bump();
+        }
+        let discard_head =
+            RequestHead::new("POST", &format!("/api/channels/drafts/{draft_id}/discard"))
+                .with_header("authorization", "Bearer owner-token");
+        let (status, body) = server.handle_request(&discard_head, "").into_parts();
+        assert_eq!(status, 200, "{body}");
+        let discarded: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(discarded["draft"]["status"], "discarded");
+        assert!(
+            server
+                .lock_state()
+                .transcript
+                .iter()
+                .any(|entry| entry.kind == "sendConfirmation"
+                    && entry.status.as_deref() == Some("denied"))
+        );
+
+        let (status, body) = server
+            .handle_request(
+                &drafts_head,
+                &json!({"channelId":channel_id,"target":"owner@example.com","body":"Send me exactly"}).to_string(),
+            )
+            .into_parts();
+        assert_eq!(status, 202, "{body}");
+        let second: Value = serde_json::from_str(&body).unwrap();
+        let second_id = second["draft"]["id"].as_str().unwrap().to_string();
+        {
+            let mut state = server.lock_state();
+            state.push_human_action(
+                "sendConfirmation",
+                "Confirm email",
+                "Review the exact draft.",
+                "chat-1",
+                "task-2",
+                json!({"draftId":second_id,"channelDraftId":second_id,"channelId":channel_id,"target":"owner@example.com"}),
+            );
+            state.bump();
+        }
+        let approve_head =
+            RequestHead::new("POST", &format!("/api/channels/drafts/{second_id}/approve"))
+                .with_header("authorization", "Bearer owner-token");
+        let (status, body) = server.handle_request(&approve_head, "").into_parts();
+        assert_eq!(status, 200, "{body}");
+        let approved: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(approved["ok"], false);
+        assert_eq!(approved["draft"]["status"], "failed");
+        assert_eq!(approved["draft"]["target"], "owner@example.com");
+        assert_eq!(approved["draft"]["body"], "Send me exactly");
+        assert!(
+            approved["draft"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("no outbound connector"),
+            "{body}"
+        );
+        assert!(
+            server
+                .lock_state()
+                .transcript
+                .iter()
+                .any(|entry| entry.kind == "sendConfirmation"
+                    && entry.payload["draftId"].as_str() == Some(second_id.as_str())
+                    && entry.status.as_deref() == Some("approved"))
+        );
+
+        let (status, body) = server
+            .handle_request(
+                &RequestHead::new("POST", &format!("/api/channels/drafts/{second_id}/edit"))
+                    .with_header("authorization", "Bearer owner-token"),
+                &json!({"body":"Edited after failure"}).to_string(),
+            )
+            .into_parts();
+        assert_eq!(status, 200, "{body}");
+        let edited: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(edited["draft"]["status"], "draft");
+        assert_eq!(edited["draft"]["body"], "Edited after failure");
+        assert!(
+            server
+                .lock_state()
+                .transcript
+                .iter()
+                .any(|entry| entry.kind == "sendConfirmation"
+                    && entry.payload["draftId"].as_str() == Some(second_id.as_str())
+                    && entry.status.as_deref() == Some("approved")),
+            "editing after the send failure must not rewrite the owner's prior approval"
+        );
+
+        let delete_head = RequestHead::new("POST", &format!("/api/channels/{channel_id}/delete"))
+            .with_header("authorization", "Bearer owner-token");
+        let (status, body) = server.handle_request(&delete_head, "").into_parts();
+        assert_eq!(status, 200, "{body}");
+        assert!(server.lock_state().channels.is_empty());
+        assert!(
+            server
+                .lock_state()
+                .channel_drafts
+                .iter()
+                .all(|draft| draft.status != "draft")
+        );
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn connector_used_by_a_channel_cannot_be_deleted() {
+        let unique = format!(
+            "glass-marble-channel-connector-test-{}-{}",
+            std::process::id(),
+            now_millis()
+        );
+        let data_dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let server = test_server_with_store_and_policy(&data_dir, Some("owner-token"));
+        let connector = crate::connectors::new_connector(
+            "marble",
+            "gmail",
+            "Gmail",
+            crate::oauth::default_transport(),
+            None,
+            None,
+        );
+        let connector_id = connector.id.clone();
+        server.lock_state().connectors.push(connector);
+        let create_head = RequestHead::new("POST", "/api/channels")
+            .with_header("authorization", "Bearer owner-token");
+        let (status, body) = server
+            .handle_request(
+                &create_head,
+                &json!({
+                    "marbleId":"marble",
+                    "kind":"email",
+                    "name":"Owner mail",
+                    "connectorId":connector_id,
+                    "outbound":{"defaultTarget":"owner@example.com"}
+                })
+                .to_string(),
+            )
+            .into_parts();
+        assert_eq!(status, 202, "{body}");
+        let delete_head =
+            RequestHead::new("POST", &format!("/api/connectors/{connector_id}/delete"))
+                .with_header("authorization", "Bearer owner-token");
+        let (status, body) = server.handle_request(&delete_head, "").into_parts();
+        assert_eq!(status, 409, "{body}");
         assert!(
             server
                 .lock_state()

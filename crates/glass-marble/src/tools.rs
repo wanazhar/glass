@@ -60,6 +60,12 @@ pub const SKILL_RUN: &str = "glass.skill.run";
 pub const CONNECTOR_LIST: &str = "glass.connector.list";
 /// Call one tool on a connector this Marble is explicitly granted to use.
 pub const CONNECTOR_CALL: &str = "glass.connector.call";
+/// List this Marble's durable communication channels.
+pub const CHANNEL_LIST: &str = "glass.channel.list";
+/// Create an exact outbound channel draft without sending it.
+pub const CHANNEL_DRAFT: &str = "glass.channel.draft";
+/// Ask the owner to approve one exact channel draft for sending.
+pub const CHANNEL_SEND: &str = "glass.channel.send";
 /// Recall durable memories relevant to one query.
 pub const MEMORY_RECALL: &str = "glass.memory.recall";
 /// Save one durable memory explicitly.
@@ -104,6 +110,9 @@ pub const MARBLE_TOOLS: &[&str] = &[
     SKILL_RUN,
     CONNECTOR_LIST,
     CONNECTOR_CALL,
+    CHANNEL_LIST,
+    CHANNEL_DRAFT,
+    CHANNEL_SEND,
     CONNECTOR_OAUTH_START,
     BROWSER_SIGN_IN_HANDOFF,
     MEMORY_RECALL,
@@ -307,6 +316,8 @@ pub fn is_write_tool(name: &str) -> bool {
                 | SKILL_RUN
                 | CONNECTOR_CALL
                 | CONNECTOR_OAUTH_START
+                | CHANNEL_DRAFT
+                | CHANNEL_SEND
                 | MEMORY_REMEMBER
                 | TASK_CREATE
                 | TASK_UPDATE
@@ -1088,6 +1099,48 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
                 },
                 "required": ["connector", "tool"],
                 "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: CHANNEL_LIST.into(),
+            description: "List this Marble's durable Slack/email channels, their enabled state, connector, inbound and outbound routing metadata. Channel metadata never includes credentials."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{},
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: CHANNEL_DRAFT.into(),
+            description: "Create one exact outbound channel draft. This never sends anything. Use glass.channel.send with the returned draft id when the message is ready for owner confirmation."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "channel":{"type":"string","maxLength":200,"description":"Channel id or exact name."},
+                    "target":{"type":"string","maxLength":2048,"description":"Recipient or channel target; omitted uses the channel default."},
+                    "subject":{"type":"string","maxLength":4096,"description":"Optional email subject."},
+                    "body":{"type":"string","maxLength":131072,"description":"Exact message body to send after approval."}
+                },
+                "required":["channel","body"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: CHANNEL_SEND.into(),
+            description: "Create a durable sendConfirmation for one exact channel draft, or first create that draft when channel/target/body are supplied. This tool still sends nothing itself; the owner must approve the inline confirmation before the host sends. Unattended mode cannot approve it."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "draftId":{"type":"string","maxLength":200,"description":"Existing draft id to confirm."},
+                    "channel":{"type":"string","maxLength":200,"description":"Channel id or exact name when creating a draft first."},
+                    "target":{"type":"string","maxLength":2048},
+                    "subject":{"type":"string","maxLength":4096},
+                    "body":{"type":"string","maxLength":131072}
+                },
+                "additionalProperties":false
             }),
         },
         ToolDefinition {

@@ -709,6 +709,70 @@ fn redact_exact(text: &str) -> String {
     redacted
 }
 
+fn credential_replacements() -> &'static [(regex::Regex, &'static str)] {
+    static PATTERNS: OnceLock<Vec<(regex::Regex, &'static str)>> = OnceLock::new();
+    PATTERNS.get_or_init(|| {
+        [
+            (r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}", "$1[redacted]"),
+            (
+                r"([a-zA-Z][a-zA-Z0-9+.-]*://[^\s/@:]+:)[^\s/@]+@",
+                "$1[redacted]@",
+            ),
+            (r"(^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{12,}", "$1[redacted]"),
+            (r"ghp_[A-Za-z0-9_]{12,}", REDACTED),
+            (r"github_pat_[A-Za-z0-9_]{12,}", REDACTED),
+            (r"xox[baprs]-[A-Za-z0-9-]{10,}", REDACTED),
+            (r"glpat-[A-Za-z0-9_-]{20,}", REDACTED),
+            (r"hf_[A-Za-z0-9]{20,}", REDACTED),
+            (r"AIza[0-9A-Za-z_-]{35}", REDACTED),
+            (r"AKIA[0-9A-Z]{16}", REDACTED),
+            (r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", REDACTED),
+            (
+                r#"(?i)((?:api[-_ ]?key|access[-_ ]?token|auth[-_ ]?token|refresh[-_ ]?token|secret|password|passwd|credential|pairing[-_ ]?code|owner[-_ ]?code|authorization|cookie)["']?\s*[:=]\s*["']?)[^\s,"'}]{4,}"#,
+                "$1[redacted]",
+            ),
+            (
+                r#"(?i)((?:pairing|owner)[-_ ]?code["']?\s+(?:is\s+)?["']?)[A-Za-z0-9-]{4,}"#,
+                "$1[redacted]",
+            ),
+            (
+                r"(?i)((?:x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|x-goog-token|signature|sig|token|access_token|code|password|passwd|secret|key)=)[^&\s]{4,}",
+                "$1[redacted]",
+            ),
+            (
+                r"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s:]+(?::[^/@\s]*)?@",
+                "$1[redacted-auth]@",
+            ),
+            (
+                r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+                "[redacted-private-key]",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(pattern, replacement)| {
+            regex::Regex::new(pattern).ok().map(|regex| (regex, replacement))
+        })
+        .collect()
+    })
+}
+
+/// Redact credential-shaped material while preserving ordinary personal data
+/// that a product object must keep exactly, such as an email draft's recipient
+/// or body. Use `redact_text` for display/log/transcript surfaces; use this
+/// only where the exact owner-approved content is itself the contract.
+pub fn redact_credential_text(text: &str) -> String {
+    let mut redacted = redact_exact(text);
+    for (pattern, replacement) in credential_replacements() {
+        redacted = pattern.replace_all(&redacted, *replacement).into_owned();
+    }
+    for secret in sensitive_environment_values() {
+        if !secret.is_empty() && redacted.contains(secret) {
+            redacted = redacted.replace(secret, REDACTED);
+        }
+    }
+    redacted
+}
+
 /// Redact credentials, owner/pairing codes, presigned URL secrets, auth
 /// headers, and common personal identifiers from free text.
 pub fn redact_text(text: &str) -> String {
@@ -858,6 +922,15 @@ mod tests {
         register_exact_secret(&unique);
         register_exact_secret("ab");
         assert_eq!(redact_text("ab stays"), "ab stays");
+    }
+
+    #[test]
+    fn credential_only_redaction_preserves_exact_addresses_and_bodies() {
+        let text = "To: owner@example.com\ntoken is ghp_0123456789abcdefghijklmnop";
+        let redacted = redact_credential_text(text);
+        assert!(redacted.contains("owner@example.com"), "{redacted}");
+        assert!(!redacted.contains("ghp_0123456789abcdefghijklmnop"));
+        assert!(redact_text(text).contains("[redacted-email]"));
     }
 
     #[test]

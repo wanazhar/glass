@@ -13,10 +13,11 @@ use crate::toolbook;
 use crate::tools::{
     BOARD_UPDATE, BROWSER_SIGN_IN_HANDOFF, CHANNEL_DRAFT, CHANNEL_LIST, CHANNEL_SEND, CHART_CREATE,
     CONNECTOR_CALL, CONNECTOR_LIST, CONNECTOR_OAUTH_START, MARBLE_ASK, MARBLE_DELEGATE,
-    MARBLE_HANDOFF, MARBLE_LIST, MEMORY_RECALL, MEMORY_REMEMBER, REPLY_ATTACH, ROUTINE_CREATE,
-    ROUTINE_DELETE, ROUTINE_LIST, ROUTINE_UPDATE, SCREEN_CAPTURE, SKILL_RUN, SKILL_SAVE,
-    TASK_CREATE, TASK_LIST, TASK_UPDATE, TOOLS_DESCRIBE, TOOLS_LIST, TOOLS_TIP, TRANSCRIPT_SEARCH,
-    ToolOutcome, ToolScope, WORKER_LIST, WORKER_STEER, WORKER_STOP,
+    MARBLE_HANDOFF, MARBLE_LIST, MEMORY_RECALL, MEMORY_REMEMBER, PAGE_CREATE, PAGE_LIST,
+    PAGE_UPDATE, REPLY_ATTACH, ROUTINE_CREATE, ROUTINE_DELETE, ROUTINE_LIST, ROUTINE_UPDATE,
+    SCREEN_CAPTURE, SKILL_RUN, SKILL_SAVE, TASK_CREATE, TASK_LIST, TASK_UPDATE, TOOLS_DESCRIBE,
+    TOOLS_LIST, TOOLS_TIP, TRANSCRIPT_SEARCH, ToolOutcome, ToolScope, WORKER_LIST, WORKER_STEER,
+    WORKER_STOP,
 };
 use crate::worker::now_millis;
 use serde_json::{Value, json};
@@ -511,6 +512,9 @@ impl PrismPool {
             CHANNEL_LIST => self.channel_list(&marble),
             CHANNEL_DRAFT => self.channel_draft(&marble, arguments),
             CHANNEL_SEND => self.channel_send(&marble, scope, arguments),
+            PAGE_CREATE => self.page_create(&marble, scope, arguments),
+            PAGE_UPDATE => self.page_update(&marble, arguments),
+            PAGE_LIST => self.page_list(&marble),
             CONNECTOR_OAUTH_START => self.connector_oauth_start(&marble, scope, arguments),
             BROWSER_SIGN_IN_HANDOFF => {
                 self.browser_sign_in_handoff(&marble, root, scope, arguments)
@@ -2531,6 +2535,153 @@ Task:
         )
     }
 
+    /// Create one durable Page in the caller Marble's current conversation.
+    /// The tool is synchronous because a Page is local product content; sharing
+    /// only creates the opaque public-link capability in the same document.
+    fn page_create(
+        &self,
+        marble: &PrismMarble,
+        scope: &ToolScope,
+        arguments: &Value,
+    ) -> ToolOutcome {
+        let Some(title) = arguments["title"].as_str() else {
+            return ToolOutcome::error("title is required");
+        };
+        let Some(kind) = arguments["kind"].as_str() else {
+            return ToolOutcome::error("kind is required");
+        };
+        let blocks = match crate::pages::parse_blocks(arguments.get("blocks")) {
+            Ok(blocks) => blocks,
+            Err(error) => return ToolOutcome::error(error),
+        };
+        let visibility = match arguments.get("visibility") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(visibility)) => Some(visibility.as_str()),
+            Some(_) => return ToolOutcome::error("visibility must be private or shared"),
+        };
+        let (page, snapshot) = {
+            let mut state = self.lock_state();
+            if state.pages.len() >= crate::pages::MAX_PAGES {
+                return ToolOutcome::error(format!(
+                    "the host keeps at most {} Pages; update or delete one first",
+                    crate::pages::MAX_PAGES
+                ));
+            }
+            let conversation_id = if scope.conversation_id.is_empty() {
+                scope_conversation_fallback(&state, &marble.id)
+            } else {
+                scope.conversation_id.clone()
+            };
+            let page = match crate::pages::build_page(
+                &marble.id,
+                &conversation_id,
+                title,
+                kind,
+                blocks,
+                visibility,
+            ) {
+                Ok(page) => page,
+                Err(error) => return ToolOutcome::error(error),
+            };
+            state.pages.push(page.clone());
+            state.bump();
+            (page, state.clone())
+        };
+        self.persist(&snapshot);
+        self.events
+            .publish("", "", "page.created", json!({"page":page.document()}));
+        ToolOutcome::ok(json!({"ok":true,"page":page.document()}).to_string())
+    }
+
+    /// Revision-checked Page update. A Marble may update only its own Pages;
+    /// the owner HTTP route remains the cross-roster management surface.
+    fn page_update(&self, marble: &PrismMarble, arguments: &Value) -> ToolOutcome {
+        let id = arguments["id"].as_str().unwrap_or_default().trim();
+        if id.is_empty() {
+            return ToolOutcome::error("id is required");
+        }
+        let Some(revision) = arguments["revision"].as_u64() else {
+            return ToolOutcome::error("revision is required");
+        };
+        let title = match arguments.get("title") {
+            None => None,
+            Some(Value::Null) => None,
+            Some(Value::String(title)) => Some(title.as_str()),
+            Some(_) => return ToolOutcome::error("title must be a string"),
+        };
+        let blocks = match arguments.get("blocks") {
+            None => None,
+            Some(value) => match crate::pages::parse_blocks(Some(value)) {
+                Ok(blocks) => Some(blocks),
+                Err(error) => return ToolOutcome::error(error),
+            },
+        };
+        let visibility = match arguments.get("visibility") {
+            None => None,
+            Some(Value::Null) => None,
+            Some(Value::String(visibility)) => Some(visibility.as_str()),
+            Some(_) => return ToolOutcome::error("visibility must be private or shared"),
+        };
+        let (page, snapshot, changed) = {
+            let mut state = self.lock_state();
+            let Some(index) = state.pages.iter().position(|page| page.id == id) else {
+                return ToolOutcome::error("unknown Page");
+            };
+            if state.pages[index].marble_id != marble.id {
+                return ToolOutcome::error("this Page belongs to another Marble");
+            }
+            if state.pages[index].revision != revision {
+                return ToolOutcome::error(
+                    "the Page changed; fetch it again and retry with the current revision",
+                );
+            }
+            let changed = match crate::pages::apply_update(
+                &mut state.pages[index],
+                title,
+                blocks,
+                visibility,
+            ) {
+                Ok(changed) => changed,
+                Err(error) => return ToolOutcome::error(error),
+            };
+            if changed {
+                state.bump();
+            }
+            (
+                state.pages[index].clone(),
+                changed.then(|| state.clone()),
+                changed,
+            )
+        };
+        if let Some(snapshot) = snapshot {
+            self.persist(&snapshot);
+            self.events
+                .publish("", "", "page.updated", json!({"page":page.document()}));
+        }
+        ToolOutcome::ok(json!({"ok":true,"changed":changed,"page":page.document()}).to_string())
+    }
+
+    fn page_list(&self, marble: &PrismMarble) -> ToolOutcome {
+        let state = self.lock_state();
+        let mut pages: Vec<Value> = state
+            .pages
+            .iter()
+            .filter(|page| page.marble_id == marble.id)
+            .map(crate::pages::Page::summary)
+            .collect();
+        pages.sort_by(|left, right| {
+            (
+                right["updatedAt"].as_u64().unwrap_or_default(),
+                right["createdAt"].as_u64().unwrap_or_default(),
+            )
+                .cmp(&(
+                    left["updatedAt"].as_u64().unwrap_or_default(),
+                    left["createdAt"].as_u64().unwrap_or_default(),
+                ))
+        });
+        ToolOutcome::ok(json!({"pages":pages}).to_string())
+    }
+
     fn connector_list(&self, marble: &PrismMarble) -> ToolOutcome {
         let state = self.lock_state();
         let connectors: Vec<&crate::connectors::Connector> = state
@@ -4417,6 +4568,67 @@ mod tests {
                 .iter()
                 .all(|entry| entry.kind != "sendConfirmation")
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn page_tools_create_list_and_revision_checked_update() {
+        let root = std::env::temp_dir().join(format!("marble-pages-{}", crate::next_request_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let pool = test_pool(&root);
+        let scope = ToolScope::new("chat-pages", "task-pages");
+        let outcome = pool.marble_tool(
+            "marble",
+            &root,
+            &scope,
+            PAGE_CREATE,
+            &json!({
+                "title":"Weekly report",
+                "kind":"report",
+                "visibility":"shared",
+                "blocks":[{"id":"intro","type":"markdown","data":{"text":" exact text\n"}}]
+            }),
+        );
+        assert!(!outcome.is_error, "page.create failed: {outcome:?}");
+        let created: Value = serde_json::from_str(&outcome.text).unwrap();
+        let page_id = created["page"]["id"].as_str().unwrap().to_string();
+        assert_eq!(created["page"]["conversationId"], "chat-pages");
+        assert_eq!(created["page"]["revision"], 1);
+        assert!(created["page"]["shareToken"].as_str().is_some());
+        assert_eq!(
+            pool.lock_state().pages[0].blocks[0].data["text"],
+            " exact text\n"
+        );
+
+        let list = pool.marble_tool("marble", &root, &scope, PAGE_LIST, &json!({}));
+        assert!(!list.is_error, "page.list failed: {list:?}");
+        let list: Value = serde_json::from_str(&list.text).unwrap();
+        assert_eq!(list["pages"].as_array().unwrap().len(), 1);
+        assert!(list["pages"][0].get("blocks").is_none());
+        assert_eq!(list["pages"][0]["blockCount"], 1);
+
+        let stale = pool.marble_tool(
+            "marble",
+            &root,
+            &scope,
+            PAGE_UPDATE,
+            &json!({"id":page_id,"revision":99,"visibility":"private"}),
+        );
+        assert!(stale.is_error);
+        assert!(stale.text.contains("current revision"));
+
+        let update = pool.marble_tool(
+            "marble",
+            &root,
+            &scope,
+            PAGE_UPDATE,
+            &json!({"id":page_id,"revision":1,"visibility":"private"}),
+        );
+        assert!(!update.is_error, "page.update failed: {update:?}");
+        let updated: Value = serde_json::from_str(&update.text).unwrap();
+        assert_eq!(updated["changed"], true);
+        assert_eq!(updated["page"]["revision"], 2);
+        assert!(updated["page"].get("shareToken").is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 

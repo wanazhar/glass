@@ -6,8 +6,8 @@
 
 use crate::tools::{
     AgentTools, CHART_CREATE, CORE_TOOLS, LEAD_TOOLS, MARBLE_ASK, MARBLE_DELEGATE, MARBLE_HANDOFF,
-    MARBLE_LIST, MARBLE_TOOLS, REPLY_ATTACH, SCREEN_CAPTURE, TOOLS_DESCRIBE, TOOLS_LIST, TOOLS_TIP,
-    ToolRouter,
+    MARBLE_LIST, MARBLE_TOOLS, PAGE_CREATE, PAGE_LIST, PAGE_UPDATE, REPLY_ATTACH, SCREEN_CAPTURE,
+    TOOLS_DESCRIBE, TOOLS_LIST, TOOLS_TIP, ToolRouter,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -490,6 +490,30 @@ pub fn describe(name: &str) -> Option<ToolInfo> {
             "\"Make a chart\", or when numbers compare better visually.",
             json!({"kind": "bar", "title": "Spend by month", "series": [{"name": "Spend", "points": [{"x": "Jan", "y": 120}, {"x": "Feb", "y": 95}]}]}),
             "The chart renders natively in your reply; describe its takeaway in one line.",
+        ),
+        PAGE_CREATE => info(
+            name,
+            "Create Page",
+            "Create a durable report or dashboard Page with markdown, chart, metric, table and image blocks.",
+            "When the person asks for a report, dashboard, canvas or shareable page rather than a one-off chat answer.",
+            json!({"title":"Weekly report","kind":"report","visibility":"private","blocks":[{"id":"summary","type":"markdown","data":{"text":"## Summary\n"}}]}),
+            "Returns the Page including its revision and, when shared, its public link token. Tell the person it is in Pages.",
+        ),
+        PAGE_UPDATE => info(
+            name,
+            "Update Page",
+            "Update one of your Pages after checking its current revision.",
+            "When revising a Page you created; fetch or list it first so the revision is current.",
+            json!({"id":"page-…","revision":1,"blocks":[{"id":"summary","type":"markdown","data":{"text":"## Updated\n"}}]}),
+            "Returns the updated Page. Re-sharing after unsharing rotates the public link.",
+        ),
+        PAGE_LIST => info(
+            name,
+            "List Pages",
+            "List your durable Pages and their revisions without loading every block.",
+            "Before updating a Page or answering whether one already exists.",
+            json!({}),
+            IN_REPLY,
         ),
         TOOLS_LIST => info(
             name,

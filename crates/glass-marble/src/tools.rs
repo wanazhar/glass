@@ -66,6 +66,12 @@ pub const CHANNEL_LIST: &str = "glass.channel.list";
 pub const CHANNEL_DRAFT: &str = "glass.channel.draft";
 /// Ask the owner to approve one exact channel draft for sending.
 pub const CHANNEL_SEND: &str = "glass.channel.send";
+/// Create one durable report/dashboard Page.
+pub const PAGE_CREATE: &str = "glass.page.create";
+/// Update one owned Page with a revision check.
+pub const PAGE_UPDATE: &str = "glass.page.update";
+/// List this Marble's Pages.
+pub const PAGE_LIST: &str = "glass.page.list";
 /// Recall durable memories relevant to one query.
 pub const MEMORY_RECALL: &str = "glass.memory.recall";
 /// Save one durable memory explicitly.
@@ -115,6 +121,9 @@ pub const MARBLE_TOOLS: &[&str] = &[
     CHANNEL_LIST,
     CHANNEL_DRAFT,
     CHANNEL_SEND,
+    PAGE_CREATE,
+    PAGE_UPDATE,
+    PAGE_LIST,
     CONNECTOR_OAUTH_START,
     BROWSER_SIGN_IN_HANDOFF,
     MEMORY_RECALL,
@@ -322,6 +331,8 @@ pub fn is_write_tool(name: &str) -> bool {
                 | CONNECTOR_OAUTH_START
                 | CHANNEL_DRAFT
                 | CHANNEL_SEND
+                | PAGE_CREATE
+                | PAGE_UPDATE
                 | MEMORY_REMEMBER
                 | TASK_CREATE
                 | TASK_UPDATE
@@ -1184,6 +1195,49 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
                     "subject":{"type":"string","maxLength":4096},
                     "body":{"type":"string","maxLength":131072}
                 },
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: PAGE_CREATE.into(),
+            description: "Create one durable shareable report or dashboard Page. Blocks are typed markdown/chart/metric/table/image objects; private Pages stay visible only to the owner, shared Pages receive an opaque public link token."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "title":{"type":"string","maxLength":200},
+                    "kind":{"type":"string","enum":["report","dashboard"]},
+                    "blocks":{"type":"array","maxItems":64,"items":{"type":"object"}},
+                    "visibility":{"type":"string","enum":["private","shared"]}
+                },
+                "required":["title","kind","blocks"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: PAGE_UPDATE.into(),
+            description: "Update one Page owned by this Marble. The current revision is required so a stale edit cannot overwrite a newer page; changing visibility back to shared rotates the public link token."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "id":{"type":"string","maxLength":200},
+                    "revision":{"type":"integer","minimum":1},
+                    "title":{"type":"string","maxLength":200},
+                    "blocks":{"type":"array","maxItems":64,"items":{"type":"object"}},
+                    "visibility":{"type":"string","enum":["private","shared"]}
+                },
+                "required":["id","revision"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: PAGE_LIST.into(),
+            description: "List summaries of this Marble's durable Pages, newest metadata first. Open a page by id before updating it so the revision is current."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{},
                 "additionalProperties":false
             }),
         },

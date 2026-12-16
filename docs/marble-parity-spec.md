@@ -1140,12 +1140,13 @@ marked `{"independent":true}` or `{"intent":"new"}` is recorded at once,
 returns `queued:true` with `queuedBehind:"round"`, and starts as a follow-on
 round after the current lane exits. Only an explicit stop cancels the
 round. Sending a correction into an engine lane is only an offer: it is complete
-after that lane writes `turn/steer` to Core, or after a later wave boundary
-carries it into a turn that replies. Otherwise it remains queued as the next
-follow-on. Group-round lanes are memory-only across host restart; interrupted
-rounds do not treat memory-only corrections as applied, so the owner must resend
-a still-needed correction after restart. Every council is rendered as one
-inline card with collapsed proposals, vote tally, decision and dissent.
+after Core accepts the correlated `turn/steer` response, or after a later wave
+boundary carries it into a successful, non-cancelled turn reply. Otherwise it
+remains queued as the next follow-on. Group-round lanes are memory-only across
+host restart; interrupted rounds do not treat memory-only corrections as
+applied, so the owner must resend a still-needed correction after restart.
+Every council is rendered as one inline card with collapsed proposals, vote
+tally, decision and dissent.
 
 ## Learning, outcomes, and affect
 

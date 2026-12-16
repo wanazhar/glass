@@ -2177,6 +2177,13 @@ fn apply_steering_route(
     }
 }
 
+/// Only a successful, non-cancelled member reply proves the boundary wave
+/// actually carried the correction forward. Failed or cancelled turns keep the
+/// fallback queue intact.
+fn boundary_reply_delivered(replies: &[Option<crate::MarbleReply>]) -> bool {
+    replies.iter().flatten().any(|reply| !reply.cancelled)
+}
+
 /// Corrections whose next boundary actually carried them into a started wave,
 /// plus corrections already acknowledged by an active engine. If no turn in
 /// the wave produced a reply, unacknowledged corrections stay queued so the
@@ -3280,7 +3287,7 @@ impl PrismPool {
                     .collect::<Vec<_>>()
             });
 
-            let boundary_delivered = results.iter().any(Option::is_some);
+            let boundary_delivered = boundary_reply_delivered(&results);
             lane.consume_steering(&consumed_boundary_entries(&steering, boundary_delivered));
 
             if everyone {
@@ -6423,6 +6430,26 @@ mod tests {
                 "entry-unacknowledged".to_string()
             ])
         );
+    }
+
+    #[test]
+    fn cancelled_boundary_replies_do_not_consume_unacknowledged_steering() {
+        let reply = |cancelled: bool| crate::MarbleReply {
+            conversation_id: "conversation".into(),
+            task_id: "task".into(),
+            text: "reply".into(),
+            reasoning: String::new(),
+            usage: None,
+            cancelled,
+            group_action: None,
+            knowledge_action: None,
+        };
+
+        assert!(!boundary_reply_delivered(&[Some(reply(true))]));
+        assert!(boundary_reply_delivered(&[
+            Some(reply(true)),
+            Some(reply(false))
+        ]));
     }
 
     #[test]

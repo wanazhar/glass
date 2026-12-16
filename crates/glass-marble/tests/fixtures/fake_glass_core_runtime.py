@@ -708,7 +708,7 @@ def main():
         elif method == "turn/steer":
             note_steer(message)
             note_order("steer")
-            reply(identifier, {"steered": True})
+            reply(identifier, {"accepted": True, "applies": "before_next_request_or_tool"})
             if (WAIT_FOR_STEER or (PAUSE_FOR_HUMAN and PARKED_RUN.get("human_answered"))) and (running := PARKED_RUN.pop("id", None)):
                 event("turn-1", "text", {"text": " With your correction in mind: " + params["text"]})
                 event("turn-1", "settled", {"reason": "completed"})

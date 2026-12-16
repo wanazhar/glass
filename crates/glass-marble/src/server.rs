@@ -13234,18 +13234,30 @@ This turn retries stopped work. Use every captured teammate result below instead
             let head = parse_head(&head_text);
             if !self.host_allowlist.request_host_allowed(&head) {
                 self.log_request(peer, head_bytes.len(), &head, 421, started, tls);
-                return write_response(&mut conn, Response::error(421, "invalid_host"), false);
+                return write_response(
+                    &mut conn,
+                    confidential_response(Response::error(421, "invalid_host")),
+                    false,
+                );
             }
             if !self.policy.requires_token() && !is_loopback_peer(peer) {
                 self.log_request(peer, head_bytes.len(), &head, 403, started, tls);
-                return write_response(&mut conn, Response::error(403, "loopback_only"), false);
+                return write_response(
+                    &mut conn,
+                    confidential_response(Response::error(403, "loopback_only")),
+                    false,
+                );
             }
             if head.method == "POST"
                 && head.path() == "/api/attachments"
                 && !self.policy.authorize(&head)
             {
                 self.log_request(peer, head_bytes.len(), &head, 401, started, tls);
-                return write_response(&mut conn, Response::error(401, "unauthorized"), false);
+                return write_response(
+                    &mut conn,
+                    confidential_response(Response::error(401, "unauthorized")),
+                    false,
+                );
             }
             let max_body = if head.method == "POST" && head.path() == "/api/attachments" {
                 MAX_ATTACHMENT_BODY_BYTES
@@ -13263,7 +13275,7 @@ This turn retries stopped work. Use every captured teammate result below instead
                     self.log_request(peer, head_bytes.len(), &head, 413, started, tls);
                     return write_response(
                         &mut conn,
-                        Response::error(413, "body_too_large"),
+                        confidential_response(Response::error(413, "body_too_large")),
                         false,
                     );
                 }
@@ -13297,7 +13309,7 @@ This turn retries stopped work. Use every captured teammate result below instead
             let response = if head.method == "GET" && head.path() == "/api/tls-proof" {
                 self.tls_proof(&head, tls)
             } else if !tls && carries_secret(&head, &body) {
-                Response::error(403, "secret_needs_https")
+                confidential_response(Response::error(403, "secret_needs_https"))
             } else {
                 self.handle_request_from_bytes(&head, &body, Some(&raw_body), peer, tls)
             };

@@ -307,18 +307,21 @@ impl CdpBrowserSession {
                 .await
                 .insert(new_session.clone());
         }
-        if let Err(error) = self
-            .cdp
-            .send_to_session(
-                &new_session,
-                "Target.setAutoAttach",
-                Some(serde_json::json!({
-                    "autoAttach": true,
-                    "waitForDebuggerOnStart": self.policy.requires_network_interception(),
-                    "flatten": true
-                })),
-            )
-            .await
+        // Shared-browser lanes select released targets explicitly. They must
+        // not become a second auto-attacher ahead of the control owner.
+        if !self.policy.isolate_attached_target()
+            && let Err(error) = self
+                .cdp
+                .send_to_session(
+                    &new_session,
+                    "Target.setAutoAttach",
+                    Some(serde_json::json!({
+                        "autoAttach": true,
+                        "waitForDebuggerOnStart": self.policy.requires_network_interception(),
+                        "flatten": true
+                    })),
+                )
+                .await
         {
             let _ = self
                 .cdp

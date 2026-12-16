@@ -41,6 +41,14 @@ struct ControlState {
     targets: HashMap<String, ControlledTarget>,
 }
 
+struct LaneRegistrationUndo {
+    lane_existed: bool,
+    previous_policy: Option<BrowserPolicy>,
+    root_in_roots: bool,
+    previous_root_lane: Option<String>,
+    scan_assigned: Vec<String>,
+}
+
 #[derive(Clone)]
 struct ControlPlaneHandle {
     cdp: CdpClient,
@@ -99,11 +107,30 @@ impl BrowserControlPlane {
         validate_topology_id(root_target_id).map_err(|error| error.to_string())?;
         let policy_initial_url = policy_input.initial_url.clone();
         let policy = control_lane_policy(policy_input, workspace_root)?;
-        {
+        let undo = {
             let mut state = self.handle.state.lock().await;
-            if !state.lanes.contains_key(lane_id) && state.lanes.len() >= CONTROL_MAX_LANES {
+            let lane_existed = state.lanes.contains_key(lane_id);
+            if !lane_existed && state.lanes.len() >= CONTROL_MAX_LANES {
                 return Err("browser control plane lane limit exceeded".into());
             }
+            if state
+                .target_lanes
+                .get(root_target_id)
+                .is_some_and(|owner| owner != lane_id)
+            {
+                return Err("browser control plane root target belongs to another lane".into());
+            }
+            if state.target_lanes.len() >= CONTROL_MAX_TARGETS
+                && !state.target_lanes.contains_key(root_target_id)
+            {
+                return Err("browser control plane target limit exceeded".into());
+            }
+            let previous_policy = state.lanes.get(lane_id).map(|lane| lane.policy.clone());
+            let root_in_roots = state
+                .lanes
+                .get(lane_id)
+                .is_some_and(|lane| lane.roots.contains(root_target_id));
+            let previous_root_lane = state.target_lanes.get(root_target_id).cloned();
             let lane = state
                 .lanes
                 .entry(lane_id.to_owned())
@@ -113,14 +140,10 @@ impl BrowserControlPlane {
                 });
             lane.policy = policy;
             lane.roots.insert(root_target_id.to_owned());
-            if state.target_lanes.len() >= CONTROL_MAX_TARGETS
-                && !state.target_lanes.contains_key(root_target_id)
-            {
-                return Err("browser control plane target limit exceeded".into());
-            }
             state
                 .target_lanes
                 .insert(root_target_id.to_owned(), lane_id.to_owned());
+            let mut scan_assigned = Vec::new();
             let target_ids = state.targets.keys().cloned().collect::<Vec<_>>();
             for target_id in target_ids {
                 if state
@@ -128,18 +151,30 @@ impl BrowserControlPlane {
                     .get(&target_id)
                     .is_some_and(|target| target.lane_id.is_none())
                     && let Some(owner) = resolve_control_lane(&mut state, &target_id)
-                    && let Some(target) = state.targets.get_mut(&target_id)
                 {
-                    target.lane_id = Some(owner);
+                    if owner == lane_id {
+                        scan_assigned.push(target_id.clone());
+                    }
+                    if let Some(target) = state.targets.get_mut(&target_id) {
+                        target.lane_id = Some(owner);
+                    }
                 }
             }
-        }
+            LaneRegistrationUndo {
+                lane_existed,
+                previous_policy,
+                root_in_roots,
+                previous_root_lane,
+                scan_assigned,
+            }
+        };
 
         // Lane startup must not proceed until the root's auto-attached paused
         // session exists and has been armed/released. The event normally wins
         // this race, but registration is synchronous so there is no startup
         // window in which a lane can act on an unowned paused root.
         let deadline = tokio::time::Instant::now() + CONTROL_REGISTER_TIMEOUT;
+        let mut observed = false;
         loop {
             let known = self
                 .handle
@@ -149,19 +184,32 @@ impl BrowserControlPlane {
                 .targets
                 .contains_key(root_target_id);
             if known {
+                observed = true;
                 break;
             }
             if tokio::time::Instant::now() >= deadline {
-                fail_closed_target(&self.handle, root_target_id).await;
-                return Err("browser control plane did not observe the lane root target".into());
+                break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        release_control_target(&self.handle, root_target_id, policy_initial_url.as_deref())
-            .await
-            .map_err(|error| {
-                format!("browser control plane could not release the lane root: {error}")
-            })
+        let result = if observed {
+            release_control_target(&self.handle, root_target_id, policy_initial_url.as_deref())
+                .await
+                .map_err(|error| {
+                    format!("browser control plane could not release the lane root: {error}")
+                })
+        } else {
+            Err("browser control plane did not observe the lane root target".into())
+        };
+        if let Err(error) = result {
+            {
+                let mut state = self.handle.state.lock().await;
+                rollback_lane_registration(&mut state, lane_id, root_target_id, undo);
+            }
+            fail_closed_target(&self.handle, root_target_id).await;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(crate) async fn unregister_lane(&self, lane_id: &str) -> Result<usize, String> {
@@ -225,6 +273,63 @@ impl BrowserControlPlane {
 impl CdpBrowserSession {
     pub(crate) fn control_plane(&self) -> Option<&BrowserControlPlane> {
         self.control_plane.as_ref()
+    }
+}
+
+fn rollback_lane_registration(
+    state: &mut ControlState,
+    lane_id: &str,
+    root_target_id: &str,
+    undo: LaneRegistrationUndo,
+) {
+    if undo.lane_existed {
+        if let Some(lane) = state.lanes.get_mut(lane_id) {
+            if let Some(policy) = undo.previous_policy {
+                lane.policy = policy;
+            }
+            if !undo.root_in_roots {
+                lane.roots.remove(root_target_id);
+            }
+        }
+    } else {
+        state.lanes.remove(lane_id);
+    }
+    if let Some(owner) = undo.previous_root_lane {
+        state.target_lanes.insert(root_target_id.to_owned(), owner);
+    } else {
+        state.target_lanes.remove(root_target_id);
+    }
+    for target_id in undo.scan_assigned {
+        if state
+            .target_lanes
+            .get(&target_id)
+            .is_some_and(|owner| owner == lane_id)
+        {
+            state.target_lanes.remove(&target_id);
+        }
+        if let Some(target) = state.targets.get_mut(&target_id)
+            && target.lane_id.as_deref() == Some(lane_id)
+        {
+            target.lane_id = None;
+        }
+    }
+    if !undo.lane_existed {
+        // A lane created only by the failed registration has no legitimate
+        // prior children. Drop any assignments control events resolved while
+        // the failed root was visible so they fail closed as unowned work.
+        let assigned = state
+            .target_lanes
+            .iter()
+            .filter_map(|(target, owner)| (owner == lane_id).then_some(target.clone()))
+            .collect::<Vec<_>>();
+        for target_id in assigned {
+            state.target_lanes.remove(&target_id);
+            if let Some(target) = state.targets.get_mut(&target_id)
+                && target.lane_id.as_deref() == Some(lane_id)
+            {
+                target.lane_id = None;
+            }
+        }
     }
 }
 
@@ -647,4 +752,95 @@ async fn fail_closed_target(handle: &ControlPlaneHandle, target_id: &str) {
         }
     }
     let _ = close_control_target(&handle.cdp, target_id).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy() -> BrowserPolicy {
+        BrowserPolicy::development(std::env::temp_dir()).unwrap()
+    }
+
+    fn target(lane_id: Option<&str>) -> ControlledTarget {
+        ControlledTarget {
+            session_id: "session".into(),
+            lane_id: lane_id.map(str::to_owned),
+            status: ControlTargetStatus::Paused,
+        }
+    }
+
+    #[test]
+    fn failed_new_lane_registration_rolls_back_lane_and_assignments() {
+        let mut state = ControlState::default();
+        state.lanes.insert(
+            "lane".into(),
+            ControlledLane {
+                roots: HashSet::from(["root".into()]),
+                policy: policy(),
+            },
+        );
+        state.target_lanes.insert("root".into(), "lane".into());
+        state.target_lanes.insert("child".into(), "lane".into());
+        state.targets.insert("child".into(), target(Some("lane")));
+
+        rollback_lane_registration(
+            &mut state,
+            "lane",
+            "root",
+            LaneRegistrationUndo {
+                lane_existed: false,
+                previous_policy: None,
+                root_in_roots: false,
+                previous_root_lane: None,
+                scan_assigned: vec!["child".into()],
+            },
+        );
+
+        assert!(!state.lanes.contains_key("lane"));
+        assert!(!state.target_lanes.contains_key("root"));
+        assert!(!state.target_lanes.contains_key("child"));
+        assert_eq!(state.targets["child"].lane_id, None);
+    }
+
+    #[test]
+    fn failed_added_root_registration_preserves_existing_lane() {
+        let previous_policy = policy()
+            .with_host_rules(["allowed.test".into()], [])
+            .unwrap();
+        let mut state = ControlState::default();
+        state.lanes.insert(
+            "lane".into(),
+            ControlledLane {
+                roots: HashSet::from(["old-root".into(), "new-root".into()]),
+                policy: policy(),
+            },
+        );
+        state.target_lanes.insert("old-root".into(), "lane".into());
+        state.target_lanes.insert("new-root".into(), "lane".into());
+        state.target_lanes.insert("child".into(), "lane".into());
+        state.targets.insert("child".into(), target(Some("lane")));
+
+        rollback_lane_registration(
+            &mut state,
+            "lane",
+            "new-root",
+            LaneRegistrationUndo {
+                lane_existed: true,
+                previous_policy: Some(previous_policy),
+                root_in_roots: false,
+                previous_root_lane: None,
+                scan_assigned: vec!["child".into()],
+            },
+        );
+
+        let lane = &state.lanes["lane"];
+        assert!(lane.roots.contains("old-root"));
+        assert!(!lane.roots.contains("new-root"));
+        assert!(lane.policy.requires_network_interception());
+        assert_eq!(state.target_lanes["old-root"], "lane");
+        assert!(!state.target_lanes.contains_key("new-root"));
+        assert!(!state.target_lanes.contains_key("child"));
+        assert_eq!(state.targets["child"].lane_id, None);
+    }
 }

@@ -1802,6 +1802,7 @@ dependencies = [
  "fs2",
  "futures-lite",
  "glass-mod-api",
+ "glass-net-policy",
  "glass-redaction",
  "glass-tui",
  "httpdate",
@@ -1875,6 +1876,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "clap",
+ "glass-net-policy",
  "glass-redaction",
  "glass-runtime-client",
  "image",
@@ -1900,6 +1902,10 @@ dependencies = [
 
 [[package]]
 name = "glass-mod-api"
+version = "0.3.14"
+
+[[package]]
+name = "glass-net-policy"
 version = "0.3.14"
 
 [[package]]

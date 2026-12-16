@@ -6,7 +6,16 @@
 
 use serde_json::{Value, json};
 use std::collections::HashSet;
+use std::fmt;
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
 use std::time::{Duration, Instant};
+use std::vec::IntoIter;
+use ureq::unversioned::{
+    resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
+    transport::{DefaultConnector, NextTimeout},
+};
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -217,7 +226,7 @@ pub fn fetch(arguments: &Value) -> Result<String, String> {
     let mut final_url = url;
     let mut response = None;
     for _ in 0..=5 {
-        let current = agent_with_timeout(remaining(deadline)?)
+        let current = pinned_agent_with_timeout(remaining(deadline)?)
             .get(final_url.as_str())
             .header("User-Agent", "glass-core/1.0 (web fetch)")
             .header(
@@ -227,6 +236,9 @@ pub fn fetch(arguments: &Value) -> Result<String, String> {
             .call();
         let current = match current {
             Ok(current) => current,
+            Err(error) if is_non_public_address_error(&error) => {
+                return Err(DISALLOWED_ADDRESS.into());
+            }
             Err(error) => {
                 return Ok(format!(
                     "URL: {final_url}\nThe site could not be reached ({error}). Use another source rather than retrying this URL."
@@ -625,6 +637,131 @@ fn agent_with_timeout(timeout: Duration) -> ureq::Agent {
         .into()
 }
 
+const DISALLOWED_ADDRESS: &str = "the destination address is not allowed";
+const MAX_RESOLVED_SOCKET_ADDRS: usize = 16;
+
+#[derive(Debug)]
+struct NonPublicAddress;
+
+impl fmt::Display for NonPublicAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(DISALLOWED_ADDRESS)
+    }
+}
+
+impl std::error::Error for NonPublicAddress {}
+
+fn non_public_address_error() -> ureq::Error {
+    ureq::Error::Other(Box::new(NonPublicAddress))
+}
+
+fn is_non_public_address_error(error: &ureq::Error) -> bool {
+    matches!(error, ureq::Error::Other(inner) if inner.is::<NonPublicAddress>())
+}
+
+#[cfg(test)]
+static FIXTURE_RESOLUTIONS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, Vec<SocketAddr>>>,
+> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+fn fixture_resolution(addr: &str) -> Option<Vec<SocketAddr>> {
+    FIXTURE_RESOLUTIONS
+        .get_or_init(Default::default)
+        .lock()
+        .ok()?
+        .get(addr)
+        .cloned()
+}
+
+#[cfg(test)]
+fn register_fixture_resolution(addr: String, addresses: Vec<SocketAddr>) {
+    if let Ok(mut fixtures) = FIXTURE_RESOLUTIONS.get_or_init(Default::default).lock() {
+        fixtures.insert(addr, addresses);
+    }
+}
+
+#[derive(Debug, Default)]
+struct PublicInternetResolver;
+
+impl Resolver for PublicInternetResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        _config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let Some(scheme) = uri.scheme() else {
+            return Err(ureq::Error::BadUri("URL is missing a scheme".into()));
+        };
+        let Some(authority) = uri.authority() else {
+            return Err(ureq::Error::BadUri("URL is missing a host".into()));
+        };
+        let addr = DefaultResolver::host_and_port(scheme, authority)
+            .ok_or_else(|| ureq::Error::BadUri("URL is missing a host or port".into()))?;
+
+        #[cfg(test)]
+        if let Some(addresses) = fixture_resolution(&addr) {
+            let mut result = self.empty();
+            for address in addresses.into_iter().take(MAX_RESOLVED_SOCKET_ADDRS) {
+                result.push(address);
+            }
+            return if result.is_empty() {
+                Err(ureq::Error::HostNotFound)
+            } else {
+                Ok(result)
+            };
+        }
+
+        let iter = if timeout.after.is_not_happening() {
+            addr.to_socket_addrs()?
+        } else {
+            resolve_with_timeout(addr, timeout)?
+        };
+
+        let mut result = self.empty();
+        for address in iter {
+            if !glass_net_policy::is_public_ip(address.ip()) {
+                return Err(non_public_address_error());
+            }
+            if result.len() < MAX_RESOLVED_SOCKET_ADDRS {
+                result.push(address);
+            }
+        }
+
+        if result.is_empty() {
+            Err(ureq::Error::HostNotFound)
+        } else {
+            Ok(result)
+        }
+    }
+}
+
+fn resolve_with_timeout(
+    addr: String,
+    timeout: NextTimeout,
+) -> Result<IntoIter<SocketAddr>, ureq::Error> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::spawn(move || tx.send(addr.to_socket_addrs()).ok());
+
+    match rx.recv_timeout(*timeout.after) {
+        Ok(value) => Ok(value?),
+        Err(RecvTimeoutError::Timeout) => Err(ureq::Error::Timeout(timeout.reason)),
+        Err(RecvTimeoutError::Disconnected) => Err(ureq::Error::HostNotFound),
+    }
+}
+
+fn pinned_agent_with_timeout(timeout: Duration) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .http_status_as_error(false)
+        .proxy(None)
+        .build();
+    ureq::Agent::with_parts(config, DefaultConnector::default(), PublicInternetResolver)
+}
+
 fn search_config() -> Result<(Url, Option<String>), String> {
     let configured = std::env::var_os("GC_WEB_CONFIG")
         .map(std::path::PathBuf::from)
@@ -874,8 +1011,14 @@ mod tests {
         assert!(parse_secret_request(&oversized).is_err());
     }
     use std::io::{Read, Write};
-    use std::net::{TcpListener, TcpStream};
+    use std::net::{SocketAddr, TcpListener, TcpStream};
     use std::thread;
+
+    fn fixture_base(address: SocketAddr) -> String {
+        let host = format!("fixture-public.test:{}", address.port());
+        register_fixture_resolution(host, vec![address]);
+        format!("http://fixture-public.test:{}", address.port())
+    }
 
     fn read_request(stream: &mut TcpStream) -> (String, String) {
         stream
@@ -949,9 +1092,10 @@ mod tests {
                 html,
             );
         });
-        let output = fetch(&json!({"url":format!("http://{address}/start")})).unwrap();
+        let base = fixture_base(address);
+        let output = fetch(&json!({"url":format!("{base}/start")})).unwrap();
         server.join().unwrap();
-        assert!(output.contains(&format!("URL: http://{address}/article")));
+        assert!(output.contains(&format!("URL: {base}/article")));
         assert!(output.contains("HTTP: 200"));
         assert!(output.contains("Content-Type: text/html"));
         assert!(output.contains("Useful page"));
@@ -984,9 +1128,10 @@ mod tests {
                 "%PDF",
             );
         });
-        let missing = fetch(&json!({"url":format!("http://{address}/missing")})).unwrap();
+        let base = fixture_base(address);
+        let missing = fetch(&json!({"url":format!("{base}/missing")})).unwrap();
         assert!(missing.contains("HTTP: 404") && missing.contains("another source"));
-        let binary = fetch(&json!({"url":format!("http://{address}/report")})).unwrap();
+        let binary = fetch(&json!({"url":format!("{base}/report")})).unwrap();
         assert!(binary.contains("does not extract application/pdf"));
         server.join().unwrap();
     }
@@ -1013,9 +1158,10 @@ mod tests {
                 b"plain utf-8 text",
             );
         });
-        let legacy = fetch(&json!({"url":format!("http://{address}/legacy")})).unwrap();
+        let base = fixture_base(address);
+        let legacy = fetch(&json!({"url":format!("{base}/legacy")})).unwrap();
         assert!(legacy.contains("café"), "{legacy}");
-        let unknown = fetch(&json!({"url":format!("http://{address}/unknown")})).unwrap();
+        let unknown = fetch(&json!({"url":format!("{base}/unknown")})).unwrap();
         assert!(unknown.contains("plain utf-8 text"), "{unknown}");
         assert!(unknown.contains("unknown declared charset x-no-such-charset"));
         server.join().unwrap();
@@ -1035,7 +1181,8 @@ mod tests {
                 &vec![b'x'; MAX_FETCH_BYTES as usize + 1],
             );
         });
-        let page = fetch(&json!({"url":format!("http://{address}/large")})).unwrap();
+        let base = fixture_base(address);
+        let page = fetch(&json!({"url":format!("{base}/large")})).unwrap();
         server.join().unwrap();
         assert!(page.contains("read the first part only"), "{page}");
         assert!(page.len() < MAX_FETCH_BYTES as usize + 1024);
@@ -1055,7 +1202,8 @@ mod tests {
                 "",
             );
         });
-        let error = fetch(&json!({"url":format!("http://{address}/start")})).unwrap_err();
+        let base = fixture_base(address);
+        let error = fetch(&json!({"url":format!("{base}/start")})).unwrap_err();
         server.join().unwrap();
         assert!(error.contains("without embedded credentials"));
     }

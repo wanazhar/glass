@@ -51,8 +51,6 @@ fn test_session(cdp: CdpClient) -> CdpBrowserSession {
             ..TopologyRegistry::default()
         })),
         popup_click_scope: Mutex::new(()),
-        file_chooser_interception: AtomicBool::new(false),
-        file_choosers: Arc::new(Mutex::new(HashMap::new())),
         upload_root: std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap(),
         policy: BrowserPolicy::development(std::env::current_dir().unwrap()).unwrap(),
         policy_interception: None,

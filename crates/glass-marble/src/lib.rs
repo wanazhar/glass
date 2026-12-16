@@ -12,6 +12,7 @@ pub mod accounts;
 pub mod activity;
 pub mod attachments;
 pub mod browser;
+pub(crate) mod browser_handoff;
 pub mod build_info;
 pub mod capture;
 pub mod chart;

@@ -216,3 +216,135 @@ pub fn new_sign_in_handoff(
 pub fn handoff_open(status: &str) -> bool {
     matches!(status, "pending" | "active")
 }
+
+/// Fail one pending OAuth flow with a safe owner-visible cause. Returns the
+/// vault pending-credential state key and connector id so the caller can clear
+/// vault material and publish resolution after releasing the state lock.
+pub(crate) fn fail_oauth_flow_record(
+    state: &mut crate::state::ProductState,
+    flow_id: &str,
+    message: &str,
+    now: u64,
+) -> Option<(String, String)> {
+    let (flow_state, connector_id) = {
+        let flow = state
+            .oauth_flows
+            .iter_mut()
+            .find(|flow| flow.id == flow_id && flow.status == "pending")?;
+        flow.status = "failed".into();
+        flow.resolved_at = now;
+        flow.error = message.to_string();
+        (flow.state.clone(), flow.connector_id.clone())
+    };
+    if let Some(connector) = state
+        .connectors
+        .iter_mut()
+        .find(|connector| connector.id == connector_id)
+    {
+        connector.auth.status = "error".into();
+        connector.auth.message = message.to_string();
+        connector.last_error = message.to_string();
+        connector.updated_at = now;
+    }
+    state.resolve_human_actions("connectorOAuth", "oauthId", flow_id, "denied");
+    Some((flow_state, connector_id))
+}
+
+/// Safe owner-visible cause when the governed browser cannot launch.
+pub(crate) const BROWSER_LAUNCH_FAILED_MESSAGE: &str =
+    "The host browser could not open the sign-in page.";
+
+/// Durable rows closed by one failed browser launch. The OAuth flow id is
+/// already known by the caller; the string inside `oauth` is the vault state
+/// key whose pending verifier must be deleted outside the state lock.
+#[derive(Default)]
+pub(crate) struct BrowserLaunchFailure {
+    pub oauth: Option<(String, crate::connectors::Connector)>,
+    pub handoff: Option<SignInHandoffRecord>,
+}
+
+/// Close whichever pending browser handoff a failed launch belonged to. The
+/// mutation is centralized so HTTP-created and agent-created handoffs resolve
+/// inline cards, connector state, and handoff state identically.
+pub(crate) fn fail_browser_launch_records(
+    state: &mut crate::state::ProductState,
+    oauth_flow_id: Option<&str>,
+    sign_in_handoff_id: Option<&str>,
+    now: u64,
+) -> BrowserLaunchFailure {
+    let oauth = oauth_flow_id.and_then(|flow_id| {
+        fail_oauth_flow_record(state, flow_id, BROWSER_LAUNCH_FAILED_MESSAGE, now).and_then(
+            |(flow_state, connector_id)| {
+                state
+                    .connectors
+                    .iter()
+                    .find(|connector| connector.id == connector_id)
+                    .cloned()
+                    .map(|connector| (flow_state, connector))
+            },
+        )
+    });
+    let handoff = sign_in_handoff_id.and_then(|id| {
+        let handoff = state
+            .sign_in_handoffs
+            .iter_mut()
+            .find(|handoff| handoff.id == id && handoff_open(&handoff.status))?;
+        handoff.status = "cancelled".into();
+        handoff.resolved_at = now;
+        let handoff = handoff.clone();
+        state.resolve_human_actions("signInHandoff", "signInHandoffId", id, "cancelled");
+        Some(handoff)
+    });
+    if oauth.is_some() || handoff.is_some() {
+        state.bump();
+    }
+    BrowserLaunchFailure { oauth, handoff }
+}
+
+/// Mark every due OAuth flow expired in product state. The vault secret is
+/// deliberately cleared by the caller because account state code does not own
+/// the store lifecycle.
+pub(crate) fn expire_oauth_flow_records(
+    state: &mut crate::state::ProductState,
+    now: u64,
+) -> Vec<(String, String, String)> {
+    let expired = state
+        .oauth_flows
+        .iter()
+        .filter(|flow| flow.status == "pending" && flow.expires_at <= now)
+        .map(|flow| {
+            (
+                flow.id.clone(),
+                flow.state.clone(),
+                flow.connector_id.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    if expired.is_empty() {
+        return expired;
+    }
+    for flow in state
+        .oauth_flows
+        .iter_mut()
+        .filter(|flow| expired.iter().any(|(id, _, _)| id == &flow.id))
+    {
+        flow.status = "expired".into();
+        flow.resolved_at = now;
+        flow.error = "sign-in expired".into();
+    }
+    for (flow_id, _, connector_id) in &expired {
+        if let Some(connector) = state
+            .connectors
+            .iter_mut()
+            .find(|connector| connector.id == *connector_id)
+            .filter(|connector| connector.auth.status == "pending")
+        {
+            connector.auth.status = "required".into();
+            connector.auth.message = "Sign-in expired. Start it again.".into();
+            connector.updated_at = now;
+        }
+        state.resolve_human_actions("connectorOAuth", "oauthId", flow_id, "expired");
+    }
+    state.bump();
+    expired
+}

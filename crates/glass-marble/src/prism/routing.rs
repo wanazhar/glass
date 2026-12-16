@@ -13,12 +13,12 @@ use crate::toolbook;
 use crate::tools::{
     BOARD_UPDATE, BROWSER_SIGN_IN_HANDOFF, CHANNEL_DRAFT, CHANNEL_LIST, CHANNEL_SEND, CHART_CREATE,
     CLI_LIST, CLI_READ, CLI_SEND, CLI_START, CLI_STATUS, CLI_STOP, CONNECTOR_CALL, CONNECTOR_LIST,
-    CONNECTOR_OAUTH_START, MARBLE_ASK, MARBLE_DELEGATE, MARBLE_HANDOFF, MARBLE_LIST,
-    MEDIA_GENERATE_IMAGE, MEDIA_UPLOAD_DRIVE, MEMORY_RECALL, MEMORY_REMEMBER, PAGE_CREATE,
-    PAGE_LIST, PAGE_UPDATE, REPLY_ATTACH, ROUTINE_CREATE, ROUTINE_DELETE, ROUTINE_LIST,
-    ROUTINE_UPDATE, SCREEN_CAPTURE, SKILL_RUN, SKILL_SAVE, TASK_CREATE, TASK_LIST, TASK_UPDATE,
-    TOOLS_DESCRIBE, TOOLS_LIST, TOOLS_TIP, TRANSCRIPT_SEARCH, ToolOutcome, ToolScope, WORKER_LIST,
-    WORKER_STEER, WORKER_STOP,
+    CONNECTOR_OAUTH_START, COUNCIL_CONVENE, COUNCIL_CRITIQUE, COUNCIL_DECIDE, COUNCIL_PROPOSE,
+    COUNCIL_VOTE, MARBLE_ASK, MARBLE_DELEGATE, MARBLE_HANDOFF, MARBLE_LIST, MEDIA_GENERATE_IMAGE,
+    MEDIA_UPLOAD_DRIVE, MEMORY_RECALL, MEMORY_REMEMBER, PAGE_CREATE, PAGE_LIST, PAGE_UPDATE,
+    REPLY_ATTACH, ROUTINE_CREATE, ROUTINE_DELETE, ROUTINE_LIST, ROUTINE_UPDATE, SCREEN_CAPTURE,
+    SKILL_RUN, SKILL_SAVE, TASK_CREATE, TASK_LIST, TASK_UPDATE, TOOLS_DESCRIBE, TOOLS_LIST,
+    TOOLS_TIP, TRANSCRIPT_SEARCH, ToolOutcome, ToolScope, WORKER_LIST, WORKER_STEER, WORKER_STOP,
 };
 use crate::worker::now_millis;
 use serde_json::{Value, json};
@@ -559,7 +559,18 @@ impl PrismPool {
             return ToolOutcome::error("this Marble was removed from the roster");
         };
         let group_round = crate::everyone::is_group_round_session(&scope.conversation_id);
-        let held = self.held_tools(&marble, group_round);
+        let mut held = self.held_tools(&marble, group_round);
+        if crate::everyone::is_council_session(&scope.conversation_id) {
+            held.retain(|tool| {
+                !matches!(
+                    tool.name.as_str(),
+                    MARBLE_ASK | MARBLE_HANDOFF | MARBLE_DELEGATE
+                )
+            });
+        }
+        if crate::everyone::is_cheap_council_session(&scope.conversation_id) {
+            held.retain(|tool| matches!(tool.name.as_str(), COUNCIL_CRITIQUE | COUNCIL_VOTE));
+        }
         if !held.iter().any(|tool| tool.name == name) {
             return ToolOutcome::error(format!(
                 "you do not hold {name}. Call glass.tools.list to see your tools{}",
@@ -617,6 +628,8 @@ impl PrismPool {
             WORKER_STEER => self.worker_control(&marble, arguments, false),
             WORKER_STOP => self.worker_control(&marble, arguments, true),
             BOARD_UPDATE => self.team_board_update(&marble, arguments),
+            COUNCIL_CONVENE | COUNCIL_PROPOSE | COUNCIL_CRITIQUE | COUNCIL_VOTE
+            | COUNCIL_DECIDE => self.council_tool(&marble, scope, name, arguments),
             CLI_START => self.cli_start(&marble, scope, arguments),
             CLI_SEND => self.cli_send(arguments),
             CLI_READ => self.cli_read(arguments),

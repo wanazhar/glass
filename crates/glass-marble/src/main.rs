@@ -782,6 +782,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     .with_core_binary(core_binary(cli));
     server.recover_cli_sessions();
     prism.resume_held();
+    prism.resume_councils();
     let server = match (tls_cert, tls_key) {
         (Some(cert), Some(key)) => {
             let identity =

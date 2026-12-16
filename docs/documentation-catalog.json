@@ -5223,6 +5223,11 @@
           "anchor": "team-boards-and-peer-coordination"
         },
         {
+          "level": "3",
+          "title": "Councils",
+          "anchor": "councils"
+        },
+        {
           "level": "2",
           "title": "Tooling",
           "anchor": "tooling"

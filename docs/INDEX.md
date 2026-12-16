@@ -158,8 +158,8 @@ page, section, anchor, and body-only changes against a base commit.
 - [Marble browser and desktop control](marble.md#browser-and-desktop-control) —
   host-owned browser tools, Linux desktop proxy, approvals, and safe attachments.
 - [Marble team boards and peer coordination](marble.md#team-boards-and-peer-coordination) —
-  durable per-task slices, structured handoffs, and guarded peer asks or
-  delegation inside group rounds.
+  durable per-task slices, structured handoffs, guarded peer asks or
+  delegation, parallel/steered rounds, and bounded inline councils.
 
 ## Orchestration, recovery, and review
 

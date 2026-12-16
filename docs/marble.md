@@ -205,6 +205,7 @@ code disagree, so this table cannot drift.
 | Commands | `commands/list`, `commands/execute` | `GET /api/commands`, `POST /api/commands/execute` | Chat options → Commands sheet, or type an offered command such as `/stats` in the composer |
 | Asking the person a question or for a secret | answers `human/input/request`, honours `human/input/cancel`; every Marble keeps Core's `ask_user_question` whatever its native tool list | Holds the request in memory, publishes `human_input` and `human_input_closed`, `GET`/`POST /api/human-input`; the secret is never saved or published; when served with `--tls-cert` it tells Core `secureTransport` and refuses a secret answer that arrives over plain HTTP | Native question sheet with the Marble's choices and a free-text answer, with Send and Skip; native masked prompt naming the purpose and destination host, with Send and Decline |
 | Marble-to-Marble routing | — | `glass.marble.ask` for every Marble; `glass.marble.delegate` for every Marble inside group rounds and for Lead outside them; `glass.marble.handoff` for Lead outside group rounds; depth, cycle, count and busy guards | Plain routing lines in the transcript |
+| Council judgment rounds | — | `glass.council.convene` is Lead-only; structured proposal, critique, vote and chair-decision tools are scoped to the exact hidden council session; the owner can cancel or overrule through authenticated host routes | One inline council card with collapsed artifacts, tally, decision, dissent and owner controls |
 | Pebbles (Core subagents) | — | Core's `subagent` tool, limited per agent card (default 3 at once, no pebbles of pebbles); pebbles inherit the parent's tools and prompt | Attributed to the parent Marble |
 | Inline FIM completion | — | Not used in chat | — |
 
@@ -361,6 +362,93 @@ A genuinely independent message can be marked with `{"independent":true}` or
 round after the active lane exits instead of mixing it into the correction
 context. Steering and queued follow-ons reuse the existing round turn budget and
 four-at-a-time wave cap, and never duplicate a member inside one parallel wave.
+
+### Councils
+
+A council is the bounded team shape for a judgment call rather than another
+free-form chat. The owner can convene one in Everyone by beginning a message
+with `@council` or `debate this`; Lead can also call `glass.council.convene`
+when a judgment call appears inside its work. Every council is durable, tied to
+one visible thread and one task, survives restart, and renders as exactly one
+inline card in that thread.
+
+```json
+{
+  "id":"council-…",
+  "threadId":"thread-…",
+  "taskId":"task-…",
+  "question":"safe question",
+  "chair":"lead",
+  "members":["lead","researcher","reviewer"],
+  "phase":"propose|critique|revise|vote|synthesize|done|cancelled",
+  "budget":{"maxTurns":12,"maxTokens":200000,"deadlineMs":900000},
+  "spent":{"inputTokens":0,"outputTokens":0,"cachedInputTokens":0,"reasoningTokens":0,"totalTokens":0,"costMicros":0,"turns":0},
+  "proposals":[{"marble":"researcher","text":"safe proposal","evidenceRefs":["entry-…"]}],
+  "critiques":[{"marble":"reviewer","targetProposal":0,"text":"safe critique","severity":"medium"}],
+  "votes":[{"marble":"lead","option":0,"confidence":0.8,"rationale":"safe rationale"}],
+  "decision":{"text":"safe decision","dissent":[{"marble":"reviewer","text":"safe dissent"}]},
+  "createdAt":0,
+  "updatedAt":0,
+  "finishedAt":0
+}
+```
+
+Membership is explicit and bounded to eight Marbles. The default panel is Lead,
+Researcher, and Reviewer when those built-ins are on the roster; otherwise it is
+the first available roster members. Lead is the chair, but the chair is not
+implicitly inserted into a custom member list. A council needs at least two
+valid members.
+
+The host, not the model, owns phase order and validation:
+
+1. every member proposes in parallel waves of at most four, reusing the Prism
+   engine pool rather than spawning unbounded work;
+2. Reviewer critiques when it is a member, otherwise the chair critiques;
+3. each original proposer may revise once or pass;
+4. every member casts exactly one structured vote;
+5. the chair records the decision and dissent, then continues the decided work
+   in the same turn only when no owner confirmation is required.
+
+Money movement, send-as-owner actions, and destructive deletes never become
+owner authorization merely because a council chose them: they still pass through
+the normal mandatory approval layer. Structured artifact calls are accepted only
+from the exact hidden session for that council, so a Marble that merely learns a
+council id cannot write another council's artifacts. Voting and critique turns
+use a separate cheap hidden lane on the host default model instead of
+member-specific premium models, with tightened output, reasoning, and image
+limits. Proposals and synthesis use the relevant member or chair's effective
+main model.
+
+`maxTurns` bounds member engine turns, `maxTokens` bounds accumulated input,
+output, and reasoning tokens, and `deadlineMs` bounds wall-clock time. Token or
+turn exhaustion is a hard cap and cancels the council rather than spending more
+to invent an ending. Cancellation is explicit and stops subsequent phases; in-flight member
+turns observe the same cancellation flag. After restart, active councils resume
+at their durable phase and artifact validation prevents duplicate proposals or
+votes from being recorded twice.
+
+The authenticated routes are:
+
+```text
+GET  /api/councils?threadId=…
+POST /api/councils                          {"question":"…","members":["lead","researcher"],"taskId":"task-…","budget":{"maxTurns":12}}
+GET  /api/councils/{id}
+POST /api/councils/{id}/cancel
+POST /api/councils/{id}/overrule            {"decision":"owner decision"}
+```
+
+Creation returns `202 {"ok":true,"council":…}`. `members` and `budget` are
+optional. The owner-only overrule replaces the decision, preserves dissent,
+marks the decision as overruled, finishes the council, and updates the same
+inline card. Unknown threads, tasks, councils, or members return `404`;
+malformed questions, member lists, and budgets return `400`.
+
+The inline card shows the question, phase, budget spend, collapsed proposals
+and critiques, the vote tally and rationales, the decision, dissent, and owner
+Cancel/Overrule controls. It is a normal transcript entry of kind `council`
+whose payload carries the complete council object, so web clients do not need
+to reconstruct state from model text and iOS can merge the same object into its
+timeline.
 
 ## Tooling
 
@@ -895,8 +983,9 @@ applies on top, so an Observe host denies any connector call outright.
 ## Models and reasoning
 
 Each Marble carries its own model choice (`GET /api/models` reads the roster,
-`POST /api/prism/marbles/{id}/model` sets one Marble's model, `POST /api/model`
-sets the default new conversations use), and reasoning effort adapts to the
+`POST /api/prism/marbles/{id}/model` sets one Marble's `model`,
+`POST /api/model` sets the default new conversations use), and
+reasoning effort adapts to the
 turn instead of pinning one effort forever.
 
 ## Background jobs
@@ -1151,6 +1240,10 @@ recognition rather than falling back to a network service.
 | `/api/tasks/{id}/board` | GET | Read the task's durable team board, creating the compatibility backfill for an older task |
 | `/api/tasks/{id}/board/items` | POST | Add one owned team-board item (`ownerMarbleId`, `title`) and return `{"board":…}` |
 | `/api/tasks/{id}/board/items/{itemId}/update` | POST | Update one item's owner, title, status, blocked reason, or structured handoff note and return `{"board":…}` |
+| `/api/councils` | GET / POST | List councils (`threadId` filter), or convene one (`question`, optional `members`, `taskId`, `budget`) and return `202` |
+| `/api/councils/{id}` | GET | Read one council object |
+| `/api/councils/{id}/cancel` | POST | Stop subsequent council phases and finish it as cancelled |
+| `/api/councils/{id}/overrule` | POST | Replace the decision with the owner's decision (`decision`) and finish the council |
 | `/api/approvals/{id}/allow` and `/deny` | POST | Answer one pending governed tool; `{"remember":true}` records a standing grant and `{"remember":"session","expiresInMs":…}` records a bounded session grant |
 | `/api/control` | GET | Control document: posture, pause, grants, denied paths, ledger, queue, and the workspace crate map (`null` outside a Rust workspace) |
 | `/api/control/profile` | POST | Select `observe`, `workspace`, or `unattended` |
@@ -1160,6 +1253,7 @@ recognition rather than falling back to a network service.
 | `/api/control/grants/{id}/revoke` | POST | Revoke one grant |
 | `/api/control/cli-tools` | POST | Set the CLIs allowed to keep their own credentials when confinement is on (`{"cliTools":["gh"]}`) |
 | `/api/models` | GET | Read the per-Marble model roster |
+| `/api/prism/marbles/{id}/model` | POST | Set one Marble's `model` |
 | `/api/knowledge/{id}/files` | POST | Upload one file onto a skill |
 | `/api/knowledge/{id}/files/{path}` | GET / DELETE | Read or remove one skill file |
 | `/api/knowledge/{id}/{action}` | POST | `update`, `delete`, or `restore` one skill; deleted skills restore with their files inside the retention window |

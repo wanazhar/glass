@@ -1090,7 +1090,7 @@ Routes:
   "members":["lead","researcher"],
   "phase":"propose|critique|revise|vote|synthesize|done|cancelled",
   "budget":{"maxTurns":12,"maxTokens":200000,"deadlineMs":900000},
-  "spent":{"inputTokens":0,"outputTokens":0,"cachedInputTokens":0,"reasoningTokens":0,"totalTokens":0,"costMicros":0},
+  "spent":{"inputTokens":0,"outputTokens":0,"cachedInputTokens":0,"reasoningTokens":0,"totalTokens":0,"costMicros":0,"turns":0},
   "proposals":[{"marble":"researcher","text":"safe proposal","evidenceRefs":["entry-…"]}],
   "critiques":[{"marble":"reviewer","targetProposal":0,"text":"safe critique","severity":"low|medium|high"}],
   "votes":[{"marble":"finance","option":0,"confidence":0.8,"rationale":"safe rationale"}],
@@ -1117,6 +1117,13 @@ Agent tools:
 - `glass.council.vote` accepts `{council,option,confidence,rationale}`.
 - `glass.council.decide` is chair-only and accepts `{council,decision,dissent?}`.
 - `glass.board.update` accepts `{task,item?,owner?,title?,status?,handoffNote?}`.
+
+Council `spent.turns` counts member engine turns. Token and turn ceilings are
+hard caps: exhaustion cancels the council instead of paying for more synthesis.
+Votes and critiques use a separate cheap hidden lane on the host default model
+instead of member-specific premium models, with tightened output/reasoning
+limits, while proposals and synthesis use the relevant member or chair's
+effective main model.
 
 Group rounds may run member proposals in parallel up to the engine pool limit.
 `marble.ask` and `marble.delegate` are valid inside group rounds, subject to

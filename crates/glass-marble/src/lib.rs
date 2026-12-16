@@ -24,6 +24,7 @@ pub mod connectors;
 pub mod control;
 pub mod conversation;
 pub mod core_ops;
+pub mod council;
 pub mod crates;
 pub mod desktop;
 pub mod desktop_webrtc;

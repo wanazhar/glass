@@ -196,15 +196,22 @@ pub fn validate_connector_shape(
     }
     let transport: ConnectorTransport = serde_json::from_value(input["transport"].clone())
         .map_err(|_| "connector transport is invalid".to_string())?;
-    if transport.kind != "stdio" && transport.kind != "streamable-http" {
-        return Err("connector transport type must be stdio or streamable-http".into());
+    if !matches!(
+        transport.kind.as_str(),
+        "stdio" | "streamable-http" | "oauth"
+    ) {
+        return Err("connector transport type must be stdio, streamable-http, or oauth".into());
     }
     let url = input["url"]
         .as_str()
         .map(str::trim)
         .filter(|url| !url.is_empty())
         .map(str::to_owned);
-    if transport.kind == "stdio" {
+    if transport.kind == "oauth" {
+        if transport.command.is_some() || !transport.args.is_empty() || url.is_some() {
+            return Err("managed OAuth connectors do not take a command or URL".into());
+        }
+    } else if transport.kind == "stdio" {
         let command = transport.command.as_deref().unwrap_or_default().trim();
         if command.is_empty() || command.len() > 1024 || command.bytes().any(|byte| byte < 32) {
             return Err("stdio connectors require a valid command".into());
@@ -425,7 +432,11 @@ pub fn refresh_connector_config(
     let connectors: Vec<&Connector> = state
         .connectors
         .iter()
-        .filter(|connector| connector.marble_id == marble_id && connector.enabled)
+        .filter(|connector| {
+            connector.marble_id == marble_id
+                && connector.enabled
+                && connector.transport.kind != "oauth"
+        })
         .collect();
     let path = config_path(store, marble_id);
     if connectors.is_empty() {

@@ -26,6 +26,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::time::Duration;
 
+mod accounts;
+mod tasks;
+
 pub const STATIC_HTML: &str = include_str!("static/index.html");
 const STATIC_CSS: &str = include_str!("static/app.css");
 const STATIC_JS: &str = include_str!("static/app.js");
@@ -521,6 +524,7 @@ pub struct MarbleServer {
     login: LoginThrottle,
     /// The Prism roster and its engines, when the host serves one.
     prism: Option<Arc<PrismPool>>,
+    browser: Option<Arc<crate::browser::BrowserPool>>,
     desktop: Option<Arc<DesktopProxy>>,
     desktop_webrtc: DesktopWebRtcHub,
     desktop_control_published: Mutex<Option<Value>>,
@@ -781,6 +785,7 @@ impl MarbleServer {
             stopped_resume: Mutex::new(()),
             login: LoginThrottle::default(),
             prism: None,
+            browser: None,
             desktop: None,
             desktop_webrtc: DesktopWebRtcHub::new(),
             desktop_control_published: Mutex::new(None),
@@ -800,6 +805,11 @@ impl MarbleServer {
     /// Attach the Prism pool. Sessions that never swarm keep the roster read-only.
     pub fn with_prism(mut self, prism: Arc<PrismPool>) -> Self {
         self.prism = Some(prism);
+        self
+    }
+
+    pub fn with_browser_pool(mut self, browser: Option<Arc<crate::browser::BrowserPool>>) -> Self {
+        self.browser = browser;
         self
     }
 
@@ -1044,6 +1054,9 @@ impl MarbleServer {
                 "Set-Cookie",
                 "marble_token=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0",
             );
+        }
+        if head.method == "GET" && path == "/api/oauth/callback" {
+            return self.oauth_callback(head);
         }
         if !self.policy.authorize(head) {
             return Response::error(401, "unauthorized");
@@ -1321,6 +1334,9 @@ impl MarbleServer {
         if head.method == "GET" && path == "/api/models" {
             return self.models_response();
         }
+        if let Some(response) = self.accounts_route(head, path, body) {
+            return response;
+        }
         if head.method == "GET" && path == "/api/credentials" {
             return self.credentials_response();
         }
@@ -1513,6 +1529,9 @@ impl MarbleServer {
         if head.method == "GET" && path == "/api/memory" {
             return self.memory_response();
         }
+        if head.method == "GET" && path == "/api/memory/search" {
+            return self.search_memory(head);
+        }
         if head.method == "POST" && path == "/api/memory" {
             return self.remember_route(body);
         }
@@ -1634,6 +1653,13 @@ impl MarbleServer {
         }
         if head.method == "POST" && path == "/api/voice/speak" {
             return self.speak(body);
+        }
+        if path == "/api/tasks"
+            || path == "/api/workers"
+            || path.starts_with("/api/tasks/")
+            || path.starts_with("/api/workers/")
+        {
+            return self.tasks_route(head, path, body);
         }
         if head.method == "POST"
             && let Some(rest) = path.strip_prefix("/api/tasks/")
@@ -2255,13 +2281,10 @@ impl MarbleServer {
     }
 
     fn default_connector_transport(kind: &str) -> Option<crate::connectors::ConnectorTransport> {
-        (kind == "github").then(|| crate::connectors::ConnectorTransport {
-            kind: "stdio".into(),
-            command: Some("npx".into()),
-            args: vec!["-y".into(), "@modelcontextprotocol/server-github".into()],
-            env: Default::default(),
-            headers: Default::default(),
-        })
+        if crate::oauth::OAuthProvider::for_connector_kind(kind).is_some() {
+            return Some(crate::oauth::default_transport());
+        }
+        None
     }
 
     fn parse_connector_input(
@@ -2568,6 +2591,9 @@ impl MarbleServer {
             }
             connector.marble_id
         };
+        if let Some(store) = self.store.as_deref() {
+            crate::oauth::clear_connection_secret(store, id);
+        }
         self.restart_connector_marble(&marble_id);
         self.save_state();
         self.events
@@ -2588,7 +2614,11 @@ impl MarbleServer {
                 json!({"error":"connector_config_failed","message":error}),
             );
         }
-        let result = crate::connectors::list_bridge_tools(store, &connector.marble_id, &connector);
+        let result = if crate::oauth::OAuthProvider::for_connector_kind(&connector.kind).is_some() {
+            crate::oauth::test_connection(store, &connector)
+        } else {
+            crate::connectors::list_bridge_tools(store, &connector.marble_id, &connector)
+        };
         let snapshot = {
             let mut guard = self.lock_state();
             if let Some(stored) = guard.connectors.iter_mut().find(|stored| stored.id == id) {
@@ -5722,6 +5752,32 @@ impl MarbleServer {
         Response::json(200, json!({"ok":true,"memory":document}))
     }
 
+    /// `GET /api/memory/search?q=…` — bounded recall across durable memory.
+    fn search_memory(&self, head: &RequestHead) -> Response {
+        let query = head.query_param("q").unwrap_or_default();
+        let limit = head
+            .query_param("limit")
+            .and_then(|raw| raw.parse::<usize>().ok())
+            .unwrap_or(20);
+        let kinds = head
+            .query_param("kind")
+            .map(|kind| {
+                kind.split(',')
+                    .map(str::trim)
+                    .filter(|kind| !kind.is_empty())
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let owner = head.query_param("owner");
+        let thread = head.query_param("threadId");
+        let guard = self.cached_state();
+        let hits = guard
+            .memory
+            .search(&query, &kinds, owner.as_deref(), limit, thread.as_deref());
+        Response::json(200, json!({"query": query, "hits": hits}))
+    }
+
     /// `POST /api/memory` — remember one statement explicitly.
     fn remember_route(&self, body: &str) -> Response {
         let parsed: Value = match serde_json::from_str(body) {
@@ -5750,7 +5806,14 @@ impl MarbleServer {
                 );
             }
         }
-        self.remember_text(text, kind, "", true, parsed.get("owner").map(|_| owner))
+        self.remember_text(
+            text,
+            kind,
+            "",
+            true,
+            parsed.get("owner").map(|_| owner),
+            parsed.get("metadata").cloned(),
+        )
     }
 
     fn memory_owner(&self, conversation_id: &str, owner: Option<&str>) -> String {
@@ -5770,15 +5833,21 @@ impl MarbleServer {
         conversation_id: &str,
         explicit: bool,
         owner: Option<&str>,
+        metadata: Option<Value>,
     ) -> Response {
         // The owner of a remembered statement is the marble whose chat taught
         // it, unless the caller named an owner explicitly.
         let owner = self.memory_owner(conversation_id, owner);
         let outcome = {
             let mut guard = self.lock_state();
-            let outcome = guard
-                .memory
-                .remember(text, kind, conversation_id, explicit, &owner);
+            let outcome = guard.memory.remember_with_metadata(
+                text,
+                kind,
+                conversation_id,
+                explicit,
+                &owner,
+                metadata,
+            );
             if outcome.is_ok() {
                 guard.bump();
             }
@@ -7642,6 +7711,7 @@ impl MarbleServer {
                     conversation_id.as_deref().unwrap_or_default(),
                     true,
                     marble.as_ref().map(|marble| marble.id.as_str()),
+                    None,
                 );
             }
             Some(MemoryCommand::Forget { text: query }) => {

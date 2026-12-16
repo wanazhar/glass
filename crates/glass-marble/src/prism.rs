@@ -38,7 +38,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -173,6 +173,11 @@ const READ_TOOLS: &[&str] = &[
     crate::tools::MARBLE_ASK,
     crate::tools::ROUTINE_LIST,
     crate::tools::CONNECTOR_LIST,
+    crate::tools::CONNECTOR_OAUTH_START,
+    crate::tools::BROWSER_SIGN_IN_HANDOFF,
+    crate::tools::MEMORY_RECALL,
+    crate::tools::MEMORY_REMEMBER,
+    crate::tools::TRANSCRIPT_SEARCH,
     crate::tools::CHART_CREATE,
     crate::tools::SCREEN_CAPTURE,
 ];
@@ -190,6 +195,11 @@ const WRITE_TOOLS: &[&str] = &[
     crate::tools::SKILL_RUN,
     crate::tools::CONNECTOR_LIST,
     crate::tools::CONNECTOR_CALL,
+    crate::tools::CONNECTOR_OAUTH_START,
+    crate::tools::BROWSER_SIGN_IN_HANDOFF,
+    crate::tools::MEMORY_RECALL,
+    crate::tools::MEMORY_REMEMBER,
+    crate::tools::TRANSCRIPT_SEARCH,
     crate::tools::CHART_CREATE,
     crate::tools::SCREEN_CAPTURE,
 ];
@@ -208,6 +218,11 @@ const LEAD_ALLOWED: &[&str] = &[
     crate::tools::SKILL_RUN,
     crate::tools::CONNECTOR_LIST,
     crate::tools::CONNECTOR_CALL,
+    crate::tools::CONNECTOR_OAUTH_START,
+    crate::tools::BROWSER_SIGN_IN_HANDOFF,
+    crate::tools::MEMORY_RECALL,
+    crate::tools::MEMORY_REMEMBER,
+    crate::tools::TRANSCRIPT_SEARCH,
     crate::tools::CHART_CREATE,
     crate::tools::SCREEN_CAPTURE,
 ];
@@ -254,7 +269,7 @@ pub(crate) fn role_tools(id: &str) -> Option<(Vec<String>, Vec<&'static str>)> {
 
 /// Build 24 adds routines, file-carrying skills and connector access to the
 /// role catalogs; older saved cards receive those additions once.
-const TOOLS_VERSION: u8 = 24;
+const TOOLS_VERSION: u8 = 25;
 const CUSTOM_TOOLS_VERSION: u8 = 20;
 
 const WAVE1_HOST_TOOLS: &[&str] = &[
@@ -266,6 +281,11 @@ const WAVE1_HOST_TOOLS: &[&str] = &[
     crate::tools::SKILL_RUN,
     crate::tools::CONNECTOR_LIST,
     crate::tools::CONNECTOR_CALL,
+    crate::tools::CONNECTOR_OAUTH_START,
+    crate::tools::BROWSER_SIGN_IN_HANDOFF,
+    crate::tools::MEMORY_RECALL,
+    crate::tools::MEMORY_REMEMBER,
+    crate::tools::TRANSCRIPT_SEARCH,
 ];
 
 fn sorted_tool_names(tools: &[String]) -> Vec<&str> {
@@ -1358,6 +1378,7 @@ pub struct PrismPool {
     approvals: ApprovalInbox,
     browser: Option<Arc<crate::browser::BrowserPool>>,
     desktop: Option<Arc<crate::desktop::DesktopProxy>>,
+    oauth_redirect_port: Arc<AtomicU16>,
     /// Each marble's engines by slot, started on first use. A chat keeps the
     /// slot its first turn ran on (its `lane`), because its Core session lives
     /// in that slot's store.
@@ -1590,6 +1611,7 @@ impl PrismPool {
             approvals: parts.approvals,
             browser: None,
             desktop: None,
+            oauth_redirect_port: Arc::new(AtomicU16::new(0)),
             engines: Mutex::new(HashMap::new()),
             slot_turns: Mutex::new(HashMap::new()),
             dispatch_claims: Mutex::new(HashMap::new()),
@@ -1603,6 +1625,14 @@ impl PrismPool {
             batches: Mutex::new(HashMap::new()),
             reply_attachments: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn set_oauth_redirect_port(&self, port: u16) {
+        self.oauth_redirect_port.store(port, Ordering::Relaxed);
+    }
+
+    pub(crate) fn oauth_redirect_port(&self) -> u16 {
+        self.oauth_redirect_port.load(Ordering::Relaxed)
     }
 
     pub fn with_browser_pool(mut self, browser: Arc<crate::browser::BrowserPool>) -> Self {
@@ -2639,9 +2669,22 @@ impl PrismPool {
         {
             return Ok(engine);
         }
+        let browser_profile = {
+            let state = self.lock_state();
+            state
+                .browser_profiles
+                .iter()
+                .filter(|profile| profile.marble_id == marble.id)
+                .max_by_key(|profile| {
+                    (profile.last_used_at, profile.created_at, profile.id.clone())
+                })
+                .map(|profile| profile.path_safe_name.clone())
+                .unwrap_or_else(|| crate::accounts::default_profile_name(&marble.id))
+        };
         let router = ToolRouter::new(root)
             .map_err(|error| format!("cannot open {}'s workspace: {error}", marble.name))?
             .with_browser_opt(self.browser.clone())
+            .with_browser_session(Some(browser_profile), self.desktop.is_some())
             .with_desktop(self.desktop.clone())
             .with_marble({
                 let pool = Arc::downgrade(self);

@@ -12,11 +12,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Facts one instance keeps.
-pub const MEMORY_LIMIT: usize = 200;
+pub const MEMORY_LIMIT: usize = 1000;
 /// Suggestions waiting for a decision.
 pub const SUGGESTION_LIMIT: usize = 8;
 /// Longest fact Marble accepts from one command.
-pub const MAX_FACT_CHARS: usize = 280;
+pub const MAX_FACT_CHARS: usize = 2000;
 pub(crate) const SKILL_CONTAINS_PRIVATE_MEMORY: &str = "skill_contains_private_memory";
 const RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
@@ -158,14 +158,21 @@ fn bounded(text: &str, limit: usize) -> String {
 }
 
 /// One remembered statement.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryFact {
     pub id: String,
     pub text: String,
-    /// `fact`, `preference`, or `role`.
+    /// `fact`, `preference`, `role`, `behaviorRule`, `workstream`, or `person`.
     #[serde(default)]
     pub kind: String,
+    /// How certain Marble is that this statement is still true.
+    #[serde(default = "default_confidence")]
+    pub confidence: String,
+    /// Structured provenance and kind-specific details. Secret material is
+    /// rejected before a fact reaches this object.
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub metadata: serde_json::Value,
     #[serde(default)]
     pub created_at: u64,
     #[serde(default)]
@@ -190,6 +197,24 @@ pub struct MemoryFact {
     pub permitted_threads: Vec<String>,
     #[serde(default)]
     pub shared: bool,
+}
+
+// serde_json::Value has no derived Eq implementation, although JSON documents
+// Marble stores are finite and cannot contain NaN. Memory equality remains
+// total for every value this type can deserialize.
+impl Eq for MemoryFact {}
+
+fn default_confidence() -> String {
+    "medium".into()
+}
+
+/// One memory search result. `score` is a ranking hint, not a measurement.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemorySearchHit {
+    pub memory: MemoryFact,
+    pub score: f64,
+    pub snippet: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -809,6 +834,63 @@ impl MemoryState {
         explicit: bool,
         owner: &str,
     ) -> Result<MemoryFact, String> {
+        self.remember_with_metadata(text, kind, conversation_id, explicit, owner, None)
+    }
+
+    /// Keep one statement with contract metadata. Metadata is bounded and
+    /// credential-shaped keys are refused rather than redacted into a fact that
+    /// would look safe while meaning something else.
+    pub fn remember_with_metadata(
+        &mut self,
+        text: &str,
+        kind: &str,
+        conversation_id: &str,
+        explicit: bool,
+        owner: &str,
+        metadata: Option<serde_json::Value>,
+    ) -> Result<MemoryFact, String> {
+        let metadata = metadata.unwrap_or(serde_json::Value::Null);
+        if !metadata.is_null() {
+            if !metadata.is_object() || metadata.to_string().len() > 4096 {
+                return Err("memory metadata must be a JSON object of at most 4096 bytes".into());
+            }
+            fn sensitive_metadata_key(key: &str) -> bool {
+                let normalized: String = key
+                    .chars()
+                    .filter(|character| character.is_ascii_alphanumeric())
+                    .flat_map(char::to_lowercase)
+                    .collect();
+                normalized.contains("password")
+                    || normalized.contains("token")
+                    || normalized.contains("secret")
+                    || normalized.contains("credential")
+                    || normalized.contains("apikey")
+                    || normalized == "key"
+            }
+            let mut stack = vec![&metadata];
+            while let Some(value) = stack.pop() {
+                match value {
+                    serde_json::Value::Object(map) => {
+                        if map.keys().any(|key| sensitive_metadata_key(key)) {
+                            return Err(
+                                "memory metadata cannot carry passwords, tokens, keys, or credentials"
+                                    .into(),
+                            );
+                        }
+                        stack.extend(map.values());
+                    }
+                    serde_json::Value::Array(items) => stack.extend(items),
+                    _ => {}
+                }
+            }
+        }
+        let confidence = metadata
+            .get("confidence")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| matches!(*value, "high" | "medium" | "low"))
+            .unwrap_or("medium")
+            .to_string();
         let text = normalize(text);
         if text.is_empty() {
             return Err("there is nothing to remember".into());
@@ -824,6 +906,10 @@ impl MemoryState {
         }) {
             existing.updated_at = now_millis();
             existing.explicit = existing.explicit || explicit;
+            existing.confidence = confidence.clone();
+            if !metadata.is_null() {
+                existing.metadata = metadata.clone();
+            }
             return Ok(existing.clone());
         }
         if self.facts.len() >= MEMORY_LIMIT {
@@ -846,6 +932,8 @@ impl MemoryState {
             source_entry_id: None,
             permitted_threads: Vec::new(),
             shared: false,
+            confidence,
+            metadata,
         };
         self.facts.push(fact.clone());
         self.suggestions
@@ -897,6 +985,116 @@ impl MemoryState {
         fact.updated_at = now_millis();
         fact.explicit = true;
         Ok(fact.clone())
+    }
+
+    /// Search visible facts by text, kind, owner, and thread. Ranking favors
+    /// exact substring matches, independent word hits, explicit facts, and use.
+    pub fn search(
+        &self,
+        query: &str,
+        kinds: &[String],
+        owner: Option<&str>,
+        limit: usize,
+        thread_id: Option<&str>,
+    ) -> Vec<MemorySearchHit> {
+        let query = normalize(query);
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let needle = query.to_ascii_lowercase();
+        let words = needle
+            .split(|character: char| !character.is_alphanumeric())
+            .filter(|word| word.len() >= 2)
+            .collect::<Vec<_>>();
+        let kinds = kinds
+            .iter()
+            .map(|kind| normalize_kind(kind).to_string())
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut hits = self
+            .facts
+            .iter()
+            .filter(|fact| kinds.is_empty() || kinds.contains(&fact.kind))
+            .filter(|fact| {
+                owner
+                    .is_none_or(|owner| fact.owner == owner || fact.owner.is_empty() || fact.shared)
+            })
+            .filter(|fact| {
+                thread_id.is_none_or(|thread| {
+                    fact.thread_id.as_deref() == Some(thread)
+                        || fact.thread_id.is_none()
+                        || fact.permitted_threads.iter().any(|id| id == thread)
+                })
+            })
+            .filter_map(|fact| {
+                let text = normalize(&fact.text).to_ascii_lowercase();
+                if text.is_empty() {
+                    return None;
+                }
+                let mut score = 0.0f64;
+                if let Some(position) = text.find(&needle) {
+                    score += 100.0;
+                    score += (position == 0) as u8 as f64 * 15.0;
+                }
+                let mut word_hits = 0usize;
+                for word in &words {
+                    if text
+                        .split(|character: char| !character.is_alphanumeric())
+                        .any(|part| part == *word)
+                    {
+                        word_hits += 1;
+                    } else if text.contains(word) {
+                        score += 3.0;
+                    }
+                }
+                score += word_hits as f64 * 12.0;
+                if word_hits == 0 && score == 0.0 {
+                    return None;
+                }
+                if word_hits == words.len() && !words.is_empty() {
+                    score += 20.0;
+                }
+                score += (fact.uses.min(20) as f64) * 0.5;
+                if fact.explicit {
+                    score += 4.0;
+                }
+                if fact.kind == "behaviorRule" {
+                    score += 5.0;
+                }
+                let snippet = if text.len() <= 220 {
+                    fact.text.clone()
+                } else if let Some(position) = text.find(&needle) {
+                    let start = position.saturating_sub(80);
+                    let end = (position + needle.len() + 120).min(fact.text.len());
+                    format!(
+                        "{}…{}",
+                        if start == 0 { "" } else { "…" },
+                        &fact.text[start..end]
+                    )
+                } else {
+                    fact.text.chars().take(220).collect()
+                };
+                Some((
+                    score,
+                    fact.updated_at,
+                    MemorySearchHit {
+                        memory: fact.clone(),
+                        score,
+                        snippet,
+                    },
+                ))
+            })
+            .collect::<Vec<_>>();
+        hits.sort_by(|left, right| {
+            right
+                .0
+                .partial_cmp(&left.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| right.1.cmp(&left.1))
+        });
+        hits.into_iter()
+            .take(limit.clamp(1, 50))
+            .map(|(_, _, hit)| hit)
+            .collect()
     }
 
     /// Forget one fact by id.
@@ -1089,6 +1287,11 @@ impl MemoryState {
             );
             map.insert("count".into(), json!(self.facts.len()));
             map.insert("limit".into(), json!(MEMORY_LIMIT));
+            map.insert("kinds".into(), json!(MEMORY_KINDS));
+            map.insert(
+                "limits".into(),
+                json!({"facts": MEMORY_LIMIT, "factChars": MAX_FACT_CHARS}),
+            );
         }
         value
     }
@@ -1098,9 +1301,22 @@ fn normalize_kind(kind: &str) -> &'static str {
     match kind.trim().to_ascii_lowercase().as_str() {
         "preference" => "preference",
         "role" => "role",
+        "behaviorrule" | "behavior_rule" | "behavior-rule" | "rule" => "behaviorRule",
+        "workstream" | "work_stream" | "work-stream" => "workstream",
+        "person" | "people" => "person",
         _ => "fact",
     }
 }
+
+/// Kinds the memory surface knows how to present and search.
+pub const MEMORY_KINDS: [&str; 6] = [
+    "fact",
+    "preference",
+    "role",
+    "behaviorRule",
+    "workstream",
+    "person",
+];
 
 /// One explicit memory instruction a person typed.
 #[derive(Debug, Clone, PartialEq, Eq)]

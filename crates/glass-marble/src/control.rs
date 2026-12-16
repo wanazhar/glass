@@ -435,7 +435,7 @@ impl<'de> Deserialize<'de> for AutonomySettings {
         Ok(Self {
             sign_in: true,
             payment: true,
-            send_as_user: input.send_as_user,
+            send_as_user: true,
             delete: input.delete,
             irreversible: input.irreversible,
             ask_before_everything: input.ask_before_everything,
@@ -460,12 +460,12 @@ impl AutonomySettings {
     pub fn normalize(&mut self) {
         self.sign_in = true;
         self.payment = true;
+        self.send_as_user = true;
     }
 
     pub fn asks_for(&self, category: &str) -> bool {
         match category {
-            "sign_in" | "payment" => true,
-            "send_as_user" => self.send_as_user,
+            "sign_in" | "payment" | "send_as_user" => true,
             "delete" => self.delete,
             "irreversible" => self.irreversible,
             // Ordinary control of the managed desktop is a known low-risk
@@ -3858,7 +3858,7 @@ mod tests {
     }
 
     #[test]
-    fn autonomy_decode_always_requires_sign_in_and_payment_approval() {
+    fn autonomy_decode_always_requires_sign_in_payment_and_send_as_user_approval() {
         let autonomy: AutonomySettings = serde_json::from_value(serde_json::json!({
             "signIn": false,
             "payment": false,
@@ -3870,7 +3870,7 @@ mod tests {
         .unwrap();
         assert!(autonomy.sign_in);
         assert!(autonomy.payment);
-        assert!(!autonomy.send_as_user);
+        assert!(autonomy.send_as_user);
         assert!(!autonomy.delete);
         assert!(autonomy.irreversible);
         assert!(autonomy.ask_before_everything);
@@ -3907,7 +3907,8 @@ mod tests {
         }))
         .unwrap();
         assert!(snake.sign_in && snake.payment);
-        assert!(!snake.send_as_user && !snake.delete && !snake.irreversible);
+        assert!(snake.send_as_user);
+        assert!(!snake.delete && !snake.irreversible);
         assert!(snake.ask_before_everything);
     }
 
@@ -3944,7 +3945,7 @@ mod tests {
         .unwrap();
         assert!(snake.autonomy.sign_in);
         assert!(snake.autonomy.payment);
-        assert!(!snake.autonomy.send_as_user);
+        assert!(snake.autonomy.send_as_user);
         assert!(!snake.autonomy.delete);
         assert!(!snake.autonomy.irreversible);
         assert!(snake.autonomy.ask_before_everything);

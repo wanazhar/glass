@@ -8,6 +8,7 @@
 //! own tools, and only `glass.*` integrations come back to this process for an
 //! explicit decision.
 
+pub mod accounts;
 pub mod activity;
 pub mod attachments;
 pub mod browser;
@@ -34,6 +35,7 @@ pub mod lock;
 pub mod memory;
 pub mod normalize;
 pub mod notify;
+pub mod oauth;
 pub mod presence;
 pub mod prism;
 pub mod routine;

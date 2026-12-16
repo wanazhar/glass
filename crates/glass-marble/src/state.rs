@@ -347,6 +347,56 @@ pub struct TaskRecord {
     pub routine_id: String,
 }
 
+/// Durable rich task metadata layered over the compact turn ledger. The base
+/// `TaskRecord` remains the live-execution shape; these fields make tasks a
+/// product object without rewriting every recovery path at once.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskDetails {
+    pub task_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parent_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub owner_marble_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub worker_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default)]
+    pub updated_at: u64,
+    #[serde(default)]
+    pub started_at: u64,
+    #[serde(default)]
+    pub finished_at: u64,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub progress: Value,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<Value>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+}
+
+/// Durable worker metadata. Built-in Marble lanes are derived from the roster
+/// at read time; this table also covers external/coding-cli workers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerRecord {
+    pub id: String,
+    pub marble_id: String,
+    pub kind: String,
+    pub status: String,
+    #[serde(default)]
+    pub task_ids: Vec<String>,
+    pub created_at: u64,
+    pub updated_at: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_error: String,
+}
+
 /// The user-facing chat a human-action item belongs to. Engine sessions for
 /// Everyone, group threads, and routed helper work are internal; surfaces and
 /// notifications need the chat the person is actually watching.
@@ -490,7 +540,7 @@ pub struct ObservedTool {
 }
 
 /// One durable transcript entry for a conversation.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptEntry {
     #[serde(
@@ -539,7 +589,28 @@ pub struct TranscriptEntry {
     pub tool_details: Option<ToolDetails>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<crate::attachments::AttachmentRecord>,
+    /// Durable inline human-action status. Ordinary transcript rows leave
+    /// these empty; action rows use the flattened contract shape consumed by
+    /// iOS and the web client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub payload: Value,
 }
+
+// JSON values cannot contain NaN once deserialized, so equality is total for
+// every payload this type can hold.
+impl Eq for TranscriptEntry {}
 
 /// Most tips kept per Marble; the oldest go first.
 pub const TOOL_TIP_LIMIT: usize = 20;
@@ -731,6 +802,12 @@ pub struct ProductState {
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub(crate) pending_everyone_cleanup: std::collections::BTreeSet<String>,
     pub tasks: Vec<TaskRecord>,
+    /// Rich task metadata keyed by task id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub task_details: Vec<TaskDetails>,
+    /// External and derived worker metadata.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workers: Vec<WorkerRecord>,
     pub approvals: Vec<PendingApproval>,
     pub transcript: Vec<TranscriptEntry>,
     /// Marble's own control layer: posture, pause switch, rules, grants,
@@ -760,6 +837,15 @@ pub struct ProductState {
     /// Per-Marble MCP connector metadata, grants, and cached tool inventory.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connectors: Vec<crate::connectors::Connector>,
+    /// Persistent browser profiles owned by Marbles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub browser_profiles: Vec<crate::accounts::BrowserProfileRecord>,
+    /// Owner sign-in handoffs awaiting or already settled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sign_in_handoffs: Vec<crate::accounts::SignInHandoffRecord>,
+    /// OAuth flow metadata; verifier and token bytes stay in the vault.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub oauth_flows: Vec<crate::accounts::OAuthFlowRecord>,
     /// Webhook and APNs delivery settings.
     #[serde(default)]
     pub notifications: NotificationSettings,
@@ -848,6 +934,72 @@ impl ProductState {
         surface.engine_conversation_id =
             (surface.conversation_id != conversation_id).then(|| conversation_id.to_owned());
         surface
+    }
+
+    /// Add one durable inline human-action row to the surface a person is
+    /// watching. Payloads carry routing identifiers only, never secret values.
+    pub(crate) fn push_human_action(
+        &mut self,
+        kind: &str,
+        title: &str,
+        body: &str,
+        conversation_id: &str,
+        task_id: &str,
+        payload: Value,
+    ) -> TranscriptEntry {
+        let surface = self.action_surface(conversation_id, task_id);
+        let now = now_millis();
+        let entry = TranscriptEntry {
+            id: format!("action-{}", crate::next_request_id()),
+            conversation_id: surface.conversation_id.clone(),
+            kind: kind.to_string(),
+            text: body.to_string(),
+            task_id: task_id.to_string(),
+            at: now,
+            speaker: surface.agent_id.clone().unwrap_or_default(),
+            speaker_name: surface.agent_name.clone().unwrap_or_default(),
+            thread_id: surface.thread_id.clone(),
+            status: Some("pending".into()),
+            title: Some(title.to_string()),
+            body: Some(body.to_string()),
+            created_at: Some(now),
+            turn_id: (!task_id.is_empty()).then(|| task_id.to_string()),
+            payload,
+            ..Default::default()
+        };
+        self.push_transcript(entry.clone());
+        entry
+    }
+
+    /// Resolve every matching inline human-action row. `payload_key` names the
+    /// identifier inside `payload` when the row id itself is not the public id.
+    pub(crate) fn resolve_human_actions(
+        &mut self,
+        kind: &str,
+        payload_key: &str,
+        id: &str,
+        status: &str,
+    ) -> Vec<TranscriptEntry> {
+        let now = now_millis();
+        let mut changed = Vec::new();
+        for entry in &mut self.transcript {
+            if entry.kind != kind && entry.kind != "human_action" {
+                continue;
+            }
+            let matches = entry.id == id
+                || entry
+                    .payload
+                    .get(payload_key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| value == id);
+            if !matches {
+                continue;
+            }
+            entry.status = Some(status.into());
+            entry.resolved_at = Some(now);
+            changed.push(entry.clone());
+        }
+        changed
     }
 
     pub(crate) fn retain_deleted_chat(
@@ -1232,17 +1384,84 @@ impl ProductState {
 
     /// Replace the record for one task id.
     pub fn upsert_task(&mut self, task: TaskRecord) {
+        let task_id = task.id.clone();
         self.tasks.retain(|existing| existing.id != task.id);
         self.tasks.push(task);
+        self.sync_task_details(&task_id);
     }
 
     /// Update one task's status; returns whether the task was known.
     pub fn set_task_status(&mut self, task_id: &str, status: &str) -> bool {
         if let Some(task) = self.tasks.iter_mut().find(|task| task.id == task_id) {
             task.status = status.to_string();
+            self.sync_task_details(task_id);
             return true;
         }
         false
+    }
+
+    /// Keep rich object timestamps and defaults aligned with the live ledger.
+    pub fn sync_task_details(&mut self, task_id: &str) {
+        let Some(task) = self.tasks.iter().find(|task| task.id == task_id).cloned() else {
+            return;
+        };
+        let now = now_millis();
+        let index = self
+            .task_details
+            .iter()
+            .position(|details| details.task_id == task_id);
+        let mut details = index
+            .map(|index| self.task_details[index].clone())
+            .unwrap_or_else(|| TaskDetails {
+                task_id: task.id.clone(),
+                owner_marble_id: task.marble_id.clone(),
+                worker_id: if task.marble_id.is_empty() {
+                    String::new()
+                } else {
+                    format!("worker-{}", task.marble_id)
+                },
+                kind: if task.routine_id.is_empty() {
+                    if task.marble_id.is_empty() {
+                        "turn"
+                    } else {
+                        "marble"
+                    }
+                    .into()
+                } else {
+                    "routine".into()
+                },
+                title: task.prompt.chars().take(80).collect(),
+                created_at: task.at,
+                ..Default::default()
+            });
+        if details.title.is_empty() {
+            details.title = task.prompt.chars().take(80).collect();
+        }
+        if details.owner_marble_id.is_empty() {
+            details.owner_marble_id = task.marble_id.clone();
+        }
+        if details.worker_id.is_empty() && !task.marble_id.is_empty() {
+            details.worker_id = format!("worker-{}", task.marble_id);
+        }
+        details.updated_at = now;
+        if task.status == "running" && details.started_at == 0 {
+            details.started_at = now;
+        }
+        if matches!(
+            task.status.as_str(),
+            "completed" | "cancelled" | "failed" | "interrupted"
+        ) && details.finished_at == 0
+        {
+            details.finished_at = now;
+        }
+        if !matches!(task.status.as_str(), "failed" | "cancelled" | "interrupted") {
+            details.error.clear();
+        }
+        if let Some(index) = index {
+            self.task_details[index] = details;
+        } else {
+            self.task_details.push(details);
+        }
     }
 
     /// Rename one conversation; returns whether it existed.

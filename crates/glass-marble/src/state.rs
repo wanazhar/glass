@@ -310,10 +310,14 @@ pub(crate) struct DeletedChat {
 
 const CHAT_TRASH_RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
-/// Reported token and tool usage for one settled task.
+/// Reported token and tool usage for one task.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskUsage {
+    /// Owning marble id captured when usage is recorded. Older rows may omit
+    /// this and are attributed through their surviving task record instead.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub marble_id: String,
     /// Total prompt tokens: uncached input plus cache reads and cache writes.
     #[serde(default)]
     pub input_tokens: u64,
@@ -345,6 +349,12 @@ pub struct TaskUsage {
 }
 
 impl TaskUsage {
+    pub(crate) fn note_marble(&mut self, marble_id: &str) {
+        if self.marble_id.is_empty() && !marble_id.is_empty() {
+            self.marble_id = marble_id.to_string();
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn add_usage(
         &mut self,

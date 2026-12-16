@@ -1780,8 +1780,7 @@ fn truncate_middle(text: &str, budget: usize) -> String {
         return String::new();
     }
     if budget < 16 {
-        let end = floor_char_boundary(text, budget - 1);
-        return format!("{}…", &text[..end]);
+        return tiny_truncation(text, budget);
     }
 
     let mut marker_len = truncation_marker(0).len();
@@ -1805,9 +1804,14 @@ fn truncate_middle(text: &str, budget: usize) -> String {
     if truncated.len() <= budget {
         truncated
     } else {
-        let end = floor_char_boundary(text, budget - 1);
-        format!("{}…", &text[..end])
+        tiny_truncation(text, budget)
     }
+}
+
+fn tiny_truncation(text: &str, budget: usize) -> String {
+    let marker_len = budget.min(3);
+    let end = floor_char_boundary(text, budget - marker_len);
+    format!("{}{}", &text[..end], ".".repeat(marker_len))
 }
 
 fn truncation_marker(omitted: usize) -> String {
@@ -1994,6 +1998,19 @@ mod tests {
         let mut result = json!({"content":[{"type":"text","text":"short browser result"}]});
         cap_result(&mut result, MAX_RESULT_BYTES);
         assert_eq!(result["content"][0]["text"], "short browser result");
+    }
+
+    #[test]
+    fn tiny_browser_result_budgets_stay_in_budget_at_unicode_boundaries() {
+        let text = "éééééééé";
+        for budget in 0..16 {
+            let truncated = truncate_middle(text, budget);
+            assert!(
+                truncated.len() <= budget,
+                "budget {budget} produced {} bytes",
+                truncated.len()
+            );
+        }
     }
 
     #[test]

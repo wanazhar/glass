@@ -1250,11 +1250,31 @@ impl MemoryState {
     /// it was told to remember. One speaker sees the shared facts plus its own:
     /// `"marble"` for the default assistant, a marble id for a named one.
     pub fn context_block_for(&self, owner: &str) -> Option<String> {
-        let facts: Vec<&MemoryFact> = self
+        let mut facts: Vec<(usize, &MemoryFact)> = self
             .facts
             .iter()
-            .filter(|fact| fact.shared || fact.owner.is_empty() || fact.owner == owner)
+            .enumerate()
+            .filter(|(_, fact)| fact.shared || fact.owner.is_empty() || fact.owner == owner)
             .collect();
+        // Behavior rules are active owner corrections, not background trivia.
+        // Newest rules lead the bounded block so a just-captured correction is
+        // in the very next prompt even when older ordinary memory fills the
+        // budget behind it. The insertion index breaks same-millisecond ties.
+        facts.sort_by(|(left_index, left), (right_index, right)| {
+            let left_rule = left.kind == "behaviorRule";
+            let right_rule = right.kind == "behaviorRule";
+            right_rule.cmp(&left_rule).then_with(|| {
+                if left_rule && right_rule {
+                    right
+                        .updated_at
+                        .cmp(&left.updated_at)
+                        .then_with(|| right_index.cmp(left_index))
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+        });
+        let facts: Vec<&MemoryFact> = facts.into_iter().map(|(_, fact)| fact).collect();
         if facts.is_empty() {
             return None;
         }
@@ -2444,6 +2464,33 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn behavior_rules_lead_bounded_memory_context_newest_first() {
+        let mut memory = MemoryState::default();
+        for index in 0..20 {
+            memory
+                .remember(
+                    &format!("ordinary fact {index} {}", "x".repeat(140)),
+                    "fact",
+                    "c1",
+                    true,
+                    "",
+                )
+                .unwrap();
+        }
+        memory
+            .remember("stop using tmux", "behaviorRule", "c1", true, "marble")
+            .unwrap();
+        memory
+            .remember("never fucking skim", "behaviorRule", "c1", true, "marble")
+            .unwrap();
+        let block = memory.context_block_for("marble").unwrap();
+        let tmux = block.find("stop using tmux").unwrap();
+        let skim = block.find("never fucking skim").unwrap();
+        assert!(skim < tmux, "{block}");
+        assert!(block.find("behaviorRule").unwrap() < block.find("ordinary fact 0").unwrap());
     }
 
     #[test]

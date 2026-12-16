@@ -1649,6 +1649,16 @@ fn classify_browser_batch(arguments: &Value, snapshot: Option<&str>) -> Option<B
                     )
                 })
             }
+            // Dialog handling is inert, but only the validated agent-facing
+            // shape: `accept` must be a boolean exactly as the schema and the
+            // glass-browser translation require. A malformed dialog step fails
+            // closed like any other malformed step.
+            "dialog" => {
+                if object.get("accept").and_then(Value::as_bool).is_none() {
+                    return fail_closed("a dialog step is malformed");
+                }
+                None
+            }
             "navigate" | "scroll" | "wait" | "acceptDialog" | "dismissDialog" => None,
             _ => return fail_closed("a step uses an unknown action"),
         };
@@ -5154,7 +5164,9 @@ mod tests {
                 &serde_json::json!({"steps":[
                     {"action":"navigate","url":"https://example.com"},
                     {"action":"wait","text":"Done"},
-                    {"action":"scroll","direction":"down"}
+                    {"action":"scroll","direction":"down"},
+                    {"action":"dialog","accept":true},
+                    {"action":"dialog","accept":false}
                 ]}),
                 Some(&checkout),
             )
@@ -5205,6 +5217,8 @@ mod tests {
             serde_json::json!({"steps":["click"]}),
             serde_json::json!({"steps":[{"action":"click"}]}),
             serde_json::json!({"steps":[{"action":"type","target":"r1:i1"}]}),
+            serde_json::json!({"steps":[{"action":"dialog"}]}),
+            serde_json::json!({"steps":[{"action":"dialog","accept":"yes"}]}),
         ] {
             let risk = classify_browser_action("glass.browser.batch", &arguments, Some("page"))
                 .unwrap_or_else(|| panic!("{arguments} must fail closed"));

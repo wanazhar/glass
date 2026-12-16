@@ -72,6 +72,16 @@ pub(crate) fn browser_placeholders_are_whole(arguments: &serde_json::Value) -> b
             }
         }
     }
+    if let Some(steps) = arguments.get("steps").and_then(serde_json::Value::as_array) {
+        for step in steps {
+            if step.get("action").and_then(serde_json::Value::as_str) == Some("type")
+                && let Some(text) = step.get("text").and_then(serde_json::Value::as_str)
+                && !check(text)
+            {
+                return false;
+            }
+        }
+    }
     true
 }
 
@@ -94,6 +104,15 @@ pub(crate) fn names_in_browser_arguments(arguments: &serde_json::Value) -> Vec<S
         for field in fields {
             if let Some(value) = field.get("value").and_then(serde_json::Value::as_str) {
                 push(value);
+            }
+        }
+    }
+    if let Some(steps) = arguments.get("steps").and_then(serde_json::Value::as_array) {
+        for step in steps {
+            if step.get("action").and_then(serde_json::Value::as_str) == Some("type")
+                && let Some(text) = step.get("text").and_then(serde_json::Value::as_str)
+            {
+                push(text);
             }
         }
     }
@@ -120,5 +139,30 @@ mod tests {
         ));
         assert!(!only_placeholders("x{{secret:github.password}}"));
         assert!(!only_placeholders("{{secret:github.password}} "));
+    }
+
+    #[test]
+    fn browser_batch_type_steps_are_walked_for_vault_placeholders() {
+        let batch = serde_json::json!({"steps":[
+            {"action":"type","target":"ref=a","text":"{{secret:site.password}}"},
+            {"action":"click","target":"ref=b"},
+            {"action":"type","target":"ref=c","text":"prefix-{{secret:other}}"}
+        ]});
+        assert_eq!(
+            names_in_browser_arguments(&batch),
+            ["site.password".to_owned(), "other".to_owned()]
+        );
+        assert!(!browser_placeholders_are_whole(&batch));
+        let clean = serde_json::json!({"steps":[
+            {"action":"type","target":"ref=a","text":"{{secret:site.password}}"},
+            {"action":"click","target":"ref=b"}
+        ]});
+        assert!(browser_placeholders_are_whole(&clean));
+        assert!(
+            names_in_browser_arguments(
+                &serde_json::json!({"steps":[{"action":"click","target":"x"}]})
+            )
+            .is_empty()
+        );
     }
 }

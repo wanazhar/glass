@@ -105,8 +105,8 @@ pub(crate) async fn run_with_progress(
         )
         .into());
     }
-    if matches!(mode, BatchMode::Fixed | BatchMode::Chain) && expected_revision.is_none() {
-        return Err("batch mode fixed or chain requires expectedRevision".into());
+    if matches!(mode, BatchMode::Fixed) && expected_revision.is_none() {
+        return Err("batch mode fixed requires expectedRevision".into());
     }
     progress(json!({"event":"batch_started","total":steps.len()}));
 
@@ -129,7 +129,11 @@ pub(crate) async fn run_with_progress(
     let initial_revision = session.native_observe().await?.revision;
     let mut chained_revision = match mode {
         BatchMode::Unguarded => None,
-        BatchMode::Fixed | BatchMode::Chain => expected_revision,
+        BatchMode::Fixed => expected_revision,
+        // A chained batch without a caller revision seeds from the freshly
+        // read page revision; later steps still verify against the state the
+        // previous step left behind.
+        BatchMode::Chain => Some(expected_revision.unwrap_or(initial_revision)),
     };
     let mut outcomes = Vec::with_capacity(steps.len());
     let mut completed = 0usize;
@@ -212,6 +216,16 @@ fn batch_step_error_kind(error: &(dyn std::error::Error + 'static)) -> &'static 
         return error.diagnostic_class();
     }
     "batch_step_error"
+}
+
+/// The settled page revision after a step that reports none of its own.
+/// Chained batches use it as the next step's expected revision so a wait or
+/// dialog resolution does not chain the stale pre-step revision.
+async fn settled_revision(session: &BrowserRuntimeSession) -> BrowserResult<u64> {
+    Ok(session
+        .evidence(crate::browser_backend::EvidenceLevel::Compact)
+        .await?
+        .revision)
 }
 
 async fn execute_step(
@@ -438,7 +452,11 @@ async fn execute_step(
             let result = session
                 .native_wait(condition, Duration::from_millis(*timeout_ms))
                 .await?;
-            Ok((Some(serde_json::to_vec(&result)?.len()), None, None))
+            Ok((
+                Some(serde_json::to_vec(&result)?.len()),
+                Some(settled_revision(session).await?),
+                None,
+            ))
         }
         BatchStep::Observe {
             include_dom,
@@ -487,19 +505,31 @@ async fn execute_step(
         }
         BatchStep::Evaluate { expression } => {
             let result = session.script(expression).await?;
-            Ok((Some(serde_json::to_vec(&result.value)?.len()), None, None))
+            Ok((
+                Some(serde_json::to_vec(&result.value)?.len()),
+                Some(settled_revision(session).await?),
+                None,
+            ))
         }
         BatchStep::AcceptDialog => {
             let result = session
                 .native_resolve_dialog(PromptDecision::Accept)
                 .await?;
-            Ok((Some(serde_json::to_vec(&result)?.len()), None, None))
+            Ok((
+                Some(serde_json::to_vec(&result)?.len()),
+                Some(settled_revision(session).await?),
+                None,
+            ))
         }
         BatchStep::DismissDialog => {
             let result = session
                 .native_resolve_dialog(PromptDecision::Dismiss)
                 .await?;
-            Ok((Some(serde_json::to_vec(&result)?.len()), None, None))
+            Ok((
+                Some(serde_json::to_vec(&result)?.len()),
+                Some(settled_revision(session).await?),
+                None,
+            ))
         }
     }
 }

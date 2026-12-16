@@ -4282,6 +4282,7 @@ fn blocked_group_admission(stop: bool) {
         let cancels = CancelRegistry::default();
         let pool = Arc::new(glass_marble::PrismPool::new(glass_marble::PrismPoolParts {
             factory,
+            core_binary: None,
             cwd: fixture.root.clone(),
             sessions: fixture.root.join("prism-sessions"),
             state: fixture.state.clone(),
@@ -4908,6 +4909,7 @@ fn fixture_prism_pool_with_store(
     });
     Arc::new(glass_marble::PrismPool::new(glass_marble::PrismPoolParts {
         factory,
+        core_binary: None,
         cwd: root.to_path_buf(),
         sessions: root.join("prism-sessions"),
         state: Arc::clone(state),

@@ -491,6 +491,7 @@ fn the_marble_tool_dispatch_path_enforces_and_records_connector_calls() {
     let pool = std::sync::Arc::new(glass_marble::prism::PrismPool::new(
         glass_marble::prism::PrismPoolParts {
             factory: std::sync::Arc::new(|| std::process::Command::new("true")),
+            core_binary: None,
             cwd: harness.root.clone(),
             sessions: harness.root.join("sessions"),
             state: Arc::clone(&harness.state),

@@ -104,6 +104,7 @@ fn real_core_provider_reasoning_is_private_in_named_and_everyone_transcripts() {
                         .env("DIETRICH_FIXTURE_KEY", "fixture-key");
                     command
                 }),
+                core_binary: None,
                 cwd: root.clone(),
                 sessions: root.join("sessions"),
                 state: state.clone(),

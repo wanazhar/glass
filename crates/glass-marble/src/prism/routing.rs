@@ -4029,14 +4029,14 @@ Task:
                 return ToolOutcome::refused(outside_workspace_message(path, &marble.name));
             }
         };
-        let bytes = match std::fs::read(&file) {
-            Ok(bytes) => bytes,
-            Err(error) => return ToolOutcome::error(format!("cannot read {path}: {error}")),
-        };
         let name = file
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "file".into());
+        let bytes = match read_bounded_attachment(&file, &name) {
+            Ok(bytes) => bytes,
+            Err(error) => return ToolOutcome::error(error),
+        };
         match self.keep_attachment(scope, &name, None, &bytes) {
             Ok(record) => ToolOutcome::ok(format!(
                 "Attached {} to your reply; it shows as {} in the chat. Do not repeat the path.",
@@ -4249,6 +4249,32 @@ fn outside_workspace_message(path: &str, marble: &str) -> String {
     format!("{path} is outside {marble}'s workspace")
 }
 
+/// Read a reply attachment only after proving it fits the hard outer file
+/// limit, and still cap the read so a replaced/growing file cannot allocate
+/// beyond that limit before validation chooses the stricter image bound.
+fn read_bounded_attachment(path: &Path, name: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+
+    let file = std::fs::File::open(path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let len = file
+        .metadata()
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?
+        .len();
+    let hard_limit = crate::attachments::MAX_FILE_BYTES as u64;
+    if len > hard_limit {
+        return Err(format!("{name} exceeds the 16 MiB file limit."));
+    }
+    let mut bytes = Vec::with_capacity(len.min(hard_limit) as usize);
+    file.take(hard_limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    if bytes.len() as u64 > hard_limit {
+        return Err(format!("{name} exceeds the 16 MiB file limit."));
+    }
+    Ok(bytes)
+}
+
 fn attach_target(
     chat: Option<&Path>,
     workspace: Option<&Path>,
@@ -4445,6 +4471,23 @@ mod tests {
             "steps": ["run it"],
             "files": files,
         })
+    }
+
+    #[test]
+    fn reply_attachment_read_rejects_oversize_files_before_loading() {
+        let root =
+            std::env::temp_dir().join(format!("marble-attach-bound-{}", crate::next_request_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("large.bin");
+        let handle = std::fs::File::create(&file).unwrap();
+        handle
+            .set_len(crate::attachments::MAX_FILE_BYTES as u64 + 1)
+            .unwrap();
+        drop(handle);
+
+        let error = read_bounded_attachment(&file, "large.bin").unwrap_err();
+        assert!(error.contains("16 MiB file limit"), "{error}");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     fn email_channel(id: &str) -> crate::channels::Channel {

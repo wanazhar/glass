@@ -934,6 +934,120 @@ pub fn classify_browser_action(
     })
 }
 
+/// Whether this browser action's mandatory-risk classification depends on
+/// page control evidence. Inert navigation aids such as scrolling and hovering
+/// do not need a control snapshot merely to be approved.
+pub(crate) fn browser_action_needs_control_snapshot(tool: &str, arguments: &Value) -> bool {
+    match tool {
+        "glass.browser.click"
+        | "glass.browser.click_at"
+        | "glass.browser.type"
+        | "glass.browser.fill_form"
+        | "glass.browser.select_option"
+        | "glass.browser.check"
+        | "glass.browser.drag" => true,
+        "glass.browser.press_key" => browser_submit_like_action(tool, arguments, None),
+        "glass.browser.workflow" => arguments["action"].as_str() == Some("run"),
+        _ => false,
+    }
+}
+
+/// Whether the cached snapshot contains the revisioned control this action
+/// names. Non-reference locators already carry their role/name/text evidence
+/// in the action arguments, but an opaque `r<revision>:...` reference is only
+/// classifiable when the accessibility node that issued it is still cached.
+pub(crate) fn browser_snapshot_covers_action(
+    tool: &str,
+    arguments: &Value,
+    snapshot: &str,
+) -> bool {
+    if !browser_action_needs_control_snapshot(tool, arguments) {
+        return true;
+    }
+    let mut targets = Vec::new();
+    match tool {
+        "glass.browser.drag" => {
+            for key in ["source", "destination"] {
+                if let Some(target) = arguments[key].as_str() {
+                    targets.push(target.to_ascii_lowercase());
+                }
+            }
+        }
+        "glass.browser.fill_form" => {
+            if let Some(fields) = arguments["fields"].as_array() {
+                targets.extend(fields.iter().filter_map(form_target));
+            }
+        }
+        _ => {
+            if let Some(target) = form_target(arguments) {
+                targets.push(target);
+            }
+        }
+    }
+    targets
+        .into_iter()
+        .all(|target| browser_target_reference_is_covered(snapshot, &target))
+}
+
+fn browser_target_reference_is_covered(snapshot: &str, target: &str) -> bool {
+    let segments = target.split(" | ").collect::<Vec<_>>();
+    let references = segments
+        .iter()
+        .filter(|segment| is_single_browser_reference(segment))
+        .collect::<Vec<_>>();
+    if references.is_empty() {
+        return true;
+    }
+    references
+        .into_iter()
+        .all(|reference| browser_snapshot_has_target(snapshot, reference))
+}
+
+fn is_single_browser_reference(target: &str) -> bool {
+    let target = target.trim();
+    if target.contains(" | ") {
+        return false;
+    }
+    let target = target
+        .strip_prefix("ref=")
+        .unwrap_or(target)
+        .trim_start_matches('#');
+    is_browser_reference(target)
+}
+
+fn browser_snapshot_has_target(snapshot: &str, target: &str) -> bool {
+    fn collect(value: &Value, target: &str, found: &mut bool) {
+        if *found {
+            return;
+        }
+        match value {
+            Value::Object(object) => {
+                if object.get("role").is_some_and(Value::is_string)
+                    && form_target_matches(value, target)
+                {
+                    *found = true;
+                    return;
+                }
+                for child in object.values() {
+                    collect(child, target, found);
+                }
+            }
+            Value::Array(values) => {
+                for child in values {
+                    collect(child, target, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let Ok(value) = serde_json::from_str::<Value>(snapshot) else {
+        return false;
+    };
+    let mut found = false;
+    collect(&value, target, &mut found);
+    found
+}
+
 /// Explicit charge phrases ("place order", "pay now") classify on the label
 /// alone. Bare single verbs ("purchase", "checkout", "order", "buy") classify
 /// only when the page itself shows payment evidence, because the same verbs
@@ -1541,8 +1655,9 @@ fn form_target(value: &Value) -> Option<String> {
 }
 
 /// The reference grammar the browser locator parser accepts: native
-/// `r<digits>:n<digits>` and Chromium `r<digits>:<context>:b<digits>`, where
-/// the context may contain hyphens and hex digits.
+/// `r<digits>:n<digits>` and Chromium `r<digits>:b<digits>` or
+/// `r<digits>:<context>:b<digits>`, where the context may contain hyphens and
+/// hex digits.
 fn is_browser_reference(value: &str) -> bool {
     let Some(rest) = value.strip_prefix('r') else {
         return false;
@@ -1552,7 +1667,11 @@ fn is_browser_reference(value: &str) -> bool {
         |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
     match (parts.next(), parts.next(), parts.next(), parts.next()) {
         (Some(revision), Some(node), None, None) => {
-            valid_digits(revision) && node.strip_prefix('n').is_some_and(valid_digits)
+            valid_digits(revision)
+                && node
+                    .strip_prefix('n')
+                    .or_else(|| node.strip_prefix('b'))
+                    .is_some_and(valid_digits)
         }
         (Some(revision), Some(context), Some(node), None) => {
             valid_digits(revision)
@@ -3422,6 +3541,61 @@ mod tests {
             "glass.browser.type",
             &serde_json::json!({"target":"name=Search","text":"browser tools"}),
             Some("Paragraph: enter your password to sign in."),
+        ));
+    }
+
+    #[test]
+    fn control_snapshot_coverage_tracks_only_reference_targets() {
+        let snapshot = r#"{"role":"document","regions":[{"targets":[
+            {"role":"button","name":"Save","reference":"r1:ctx-1:b2"},
+            {"role":"button","name":"Apply","reference":"r1:b4"}
+        ]}]}"#;
+        assert!(browser_snapshot_covers_action(
+            "glass.browser.click",
+            &serde_json::json!({"target":"ref=r1:ctx-1:b2"}),
+            snapshot,
+        ));
+        assert!(!browser_snapshot_covers_action(
+            "glass.browser.click",
+            &serde_json::json!({"target":"ref=r1:ctx-1:b3"}),
+            snapshot,
+        ));
+        assert!(browser_snapshot_covers_action(
+            "glass.browser.click",
+            &serde_json::json!({"target":"r1:b4"}),
+            snapshot,
+        ));
+        assert!(!browser_snapshot_covers_action(
+            "glass.browser.click",
+            &serde_json::json!({"target":"r1:b9 | r1:b4"}),
+            snapshot,
+        ));
+        assert!(!browser_snapshot_covers_action(
+            "glass.browser.click",
+            &serde_json::json!({"target":"r1:b9 | r1:b10"}),
+            snapshot,
+        ));
+        assert!(browser_snapshot_covers_action(
+            "glass.browser.click",
+            &serde_json::json!({"target":"role=button;name=Save"}),
+            snapshot,
+        ));
+        assert!(browser_snapshot_covers_action(
+            "glass.browser.scroll",
+            &serde_json::json!({"direction":"down"}),
+            "not json",
+        ));
+        assert!(!browser_action_needs_control_snapshot(
+            "glass.browser.scroll",
+            &serde_json::json!({"direction":"down"}),
+        ));
+        assert!(!browser_action_needs_control_snapshot(
+            "glass.browser.press_key",
+            &serde_json::json!({"key":"Tab"}),
+        ));
+        assert!(browser_action_needs_control_snapshot(
+            "glass.browser.press_key",
+            &serde_json::json!({"key":"Enter"}),
         ));
     }
 

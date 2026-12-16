@@ -1,7 +1,7 @@
 use base64::Engine;
 use glass_runtime_client::ToolDefinition;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -52,6 +52,7 @@ pub struct BrowserPool {
     session_options: Mutex<HashMap<PathBuf, BrowserSessionOptions>>,
     last_used: Mutex<HashMap<BrowserClientKey, Instant>>,
     snapshots: Mutex<HashMap<BrowserContextKey, String>>,
+    sensitive_snapshots: Mutex<HashSet<BrowserContextKey>>,
     origins: Mutex<HashMap<BrowserContextKey, String>>,
     page_urls: Mutex<HashMap<BrowserContextKey, String>>,
 }
@@ -83,6 +84,7 @@ impl BrowserPool {
             session_options: Mutex::new(HashMap::new()),
             last_used: Mutex::new(HashMap::new()),
             snapshots: Mutex::new(HashMap::new()),
+            sensitive_snapshots: Mutex::new(HashSet::new()),
             origins: Mutex::new(HashMap::new()),
             page_urls: Mutex::new(HashMap::new()),
         })
@@ -248,6 +250,9 @@ impl BrowserPool {
         if let Some(object) = forwarded.as_object_mut() {
             object.remove("screenshot");
         }
+        if crate::browser::is_act_tool(name) {
+            self.mark_sensitive_snapshot_stale(workspace);
+        }
         match self.call_with_options(workspace, &raw_name, forwarded, allowed_hosts, options) {
             Ok(mut result) => {
                 if wants_screenshot && result["isError"] != true {
@@ -313,11 +318,18 @@ impl BrowserPool {
                             .unwrap_or_else(|error| error.into_inner());
                         if result["isError"] != true && !snapshot.trim().is_empty() {
                             snapshots.insert(key.clone(), snapshot);
+                            self.sensitive_snapshots
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .insert(key.clone());
                         } else {
                             snapshots.remove(&key);
+                            self.invalidate_sensitive_snapshot(&key);
                         }
                     }
                 }
+                let page_context_changed = browser_result_changes_page_context(&result);
+                cap_result(&mut result, MAX_RESULT_BYTES);
                 let mut images = Vec::new();
                 for item in result["content"].as_array().into_iter().flatten() {
                     if item["type"] == "text" {
@@ -356,7 +368,8 @@ impl BrowserPool {
                 let outcome = images.into_iter().fold(outcome, |outcome, (media, bytes)| {
                     outcome.with_image(&media, &bytes)
                 });
-                if crate::browser::is_act_tool(name)
+                if (crate::browser::is_act_tool(name)
+                    && (result["isError"] == true || page_context_changed))
                     || invalidates_snapshot_before_call(&raw_name, &arguments)
                 {
                     self.invalidate_snapshot(workspace);
@@ -380,17 +393,33 @@ impl BrowserPool {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .remove(&key);
+            self.invalidate_sensitive_snapshot(&key);
         }
     }
 
-    pub(crate) fn snapshot_for_sensitive_entry(
-        &self,
-        workspace: &Path,
-        allowed_hosts: &[String],
-    ) -> Option<String> {
-        if let Some(snapshot) = self.last_snapshot(workspace) {
-            return Some(snapshot);
+    fn invalidate_sensitive_snapshot(&self, key: &BrowserContextKey) {
+        self.sensitive_snapshots
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(key);
+    }
+
+    fn mark_sensitive_snapshot_stale(&self, workspace: &Path) {
+        if let Some(key) = self.context_key(workspace) {
+            self.invalidate_sensitive_snapshot(&key);
         }
+    }
+
+    fn sensitive_snapshot_is_fresh(&self, workspace: &Path) -> bool {
+        self.context_key(workspace).is_some_and(|key| {
+            self.sensitive_snapshots
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .contains(&key)
+        })
+    }
+
+    fn refresh_snapshot(&self, workspace: &Path, allowed_hosts: &[String]) -> Option<String> {
         let result = self
             .call(workspace, "browser_snapshot", json!({}), allowed_hosts)
             .ok()?;
@@ -413,8 +442,72 @@ impl BrowserPool {
         self.snapshots
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .insert(key, snapshot.clone());
+            .insert(key.clone(), snapshot.clone());
+        self.sensitive_snapshots
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(key);
         Some(snapshot)
+    }
+
+    fn cached_snapshot_if_current(
+        &self,
+        workspace: &Path,
+        allowed_hosts: &[String],
+    ) -> Option<String> {
+        let snapshot = self.last_snapshot(workspace)?;
+        let Some(url) = snapshot_page_url(&snapshot) else {
+            self.invalidate_snapshot(workspace);
+            return None;
+        };
+        let current = self
+            .call(
+                workspace,
+                "browser_verify",
+                json!({"url": url, "timeoutMs": 100}),
+                allowed_hosts,
+            )
+            .ok()
+            .is_some_and(|result| result["isError"] != true);
+        if current {
+            Some(snapshot)
+        } else {
+            self.invalidate_snapshot(workspace);
+            None
+        }
+    }
+
+    pub(crate) fn snapshot_for_sensitive_entry(
+        &self,
+        workspace: &Path,
+        allowed_hosts: &[String],
+    ) -> Option<String> {
+        if self.sensitive_snapshot_is_fresh(workspace)
+            && let Some(snapshot) = self.cached_snapshot_if_current(workspace, allowed_hosts)
+        {
+            return Some(snapshot);
+        }
+        self.refresh_snapshot(workspace, allowed_hosts)
+    }
+
+    pub(crate) fn snapshot_for_control(
+        &self,
+        workspace: &Path,
+        tool: &str,
+        arguments: &Value,
+        allowed_hosts: &[String],
+    ) -> Option<String> {
+        if matches!(tool, "glass.browser.type" | "glass.browser.fill_form") {
+            return self.snapshot_for_sensitive_entry(workspace, allowed_hosts);
+        }
+        if let Some(snapshot) = self.cached_snapshot_if_current(workspace, allowed_hosts)
+            && crate::control::browser_snapshot_covers_action(tool, arguments, &snapshot)
+        {
+            return Some(snapshot);
+        }
+        let snapshot = self.refresh_snapshot(workspace, allowed_hosts)?;
+        crate::control::browser_snapshot_covers_action(tool, arguments, &snapshot)
+            .then_some(snapshot)
     }
 
     pub(crate) fn fill_approved_credentials(
@@ -427,6 +520,10 @@ impl BrowserPool {
         if !origin.starts_with("https://") || credentials.is_empty() {
             return Err("browser sign-in is unavailable for this page".into());
         }
+        // Credential filling uses the raw browser client so secrets never pass
+        // through the governed tool transcript. Those direct clicks and form
+        // fills bypass execute(), so control evidence must not survive them.
+        self.invalidate_snapshot(workspace);
         let result = self
             .call(workspace, "browser_snapshot", json!({}), allowed_hosts)
             .map_err(|_| "browser sign-in fields could not be refreshed")?;
@@ -809,10 +906,7 @@ impl BrowserPool {
                 .unwrap_or_else(|error| error.into_inner())
                 .insert(key.clone(), Instant::now());
         }
-        result.map(|mut result| {
-            cap_result(&mut result, MAX_RESULT_BYTES);
-            result
-        })
+        result
     }
 
     pub fn release(&self, workspace: &Path) {
@@ -838,6 +932,10 @@ impl BrowserPool {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .retain(|(root, ..), _| root != workspace);
+        self.sensitive_snapshots
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|(root, ..)| root != workspace);
         self.origins
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -901,6 +999,10 @@ impl BrowserPool {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clear();
+        self.sensitive_snapshots
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
         self.origins
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -950,6 +1052,10 @@ impl BrowserPool {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .retain(|(workspace, ..), _| !inactive_workspaces.contains(workspace));
+            self.sensitive_snapshots
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .retain(|(workspace, ..)| !inactive_workspaces.contains(workspace));
             self.origins
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -1000,6 +1106,7 @@ impl BrowserPool {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .remove(&key);
+            self.invalidate_sensitive_snapshot(&key);
         }
         let mut origins = self
             .origins
@@ -1161,6 +1268,16 @@ fn is_unstable_geometry(error: &str) -> bool {
         || error.contains("unstable_geometry")
 }
 
+fn snapshot_page_url(snapshot: &str) -> Option<String> {
+    let value = serde_json::from_str::<Value>(snapshot).ok()?;
+    value["page"]["url"]
+        .as_str()
+        .or_else(|| value["url"].as_str())
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned)
+}
+
 fn redact_sign_in_error(
     mut error: String,
     credentials: &std::collections::BTreeMap<String, String>,
@@ -1277,8 +1394,60 @@ fn invalidates_snapshot_before_call(name: &str, arguments: &Value) -> bool {
         "browser_navigate" => true,
         "browser_history" => arguments["action"] != "list",
         "browser_tabs" => arguments["action"] != "list",
+        "browser_frames" => arguments["action"] == "select",
+        "browser_handle_dialog" => true,
+        "browser_logins" => matches!(
+            arguments["action"].as_str(),
+            Some("load" | "fill" | "restore")
+        ),
+        "browser_workflow" => arguments["action"].as_str() == Some("run"),
         _ => false,
     }
+}
+
+/// Detect the structured evidence glass-browser attaches to an action whose
+/// visible page, route, or dialog state changed. Cached control evidence may
+/// survive an inert click or keystroke, but it must never survive navigation
+/// or a visible page transition merely because the URL stayed the same.
+fn browser_result_changes_page_context(result: &Value) -> bool {
+    if result["_meta"]["pageChange"]["changed"].as_bool() == Some(true) {
+        return true;
+    }
+    fn changed(value: &Value, depth: usize) -> bool {
+        if depth > 5 {
+            return false;
+        }
+        match value {
+            Value::Object(object) => {
+                if [
+                    "urlChanged",
+                    "url_changed",
+                    "titleChanged",
+                    "title_changed",
+                    "targetChanged",
+                    "target_changed",
+                    "frameChanged",
+                    "frame_changed",
+                    "dialogOpen",
+                    "dialog_open",
+                    "popupOpened",
+                    "popup_opened",
+                ]
+                .iter()
+                .any(|key| object.get(*key).and_then(Value::as_bool) == Some(true))
+                {
+                    return true;
+                }
+                object.values().any(|value| changed(value, depth + 1))
+            }
+            Value::Array(values) => values.iter().any(|value| changed(value, depth + 1)),
+            Value::String(text) => serde_json::from_str::<Value>(text)
+                .ok()
+                .is_some_and(|value| changed(&value, depth + 1)),
+            _ => false,
+        }
+    }
+    changed(result, 0)
 }
 
 fn sanitize_login_response(result: &Value, action: Option<&str>) -> String {
@@ -2065,6 +2234,72 @@ mod tests {
         assert_eq!(page_url_from_result(&json!({"url":"not a url"})), None);
     }
 
+    #[test]
+    fn context_changing_browser_reads_and_replays_invalidate_snapshots() {
+        assert!(invalidates_snapshot_before_call(
+            "browser_navigate",
+            &json!({"url":"https://example.test"})
+        ));
+        assert!(invalidates_snapshot_before_call(
+            "browser_tabs",
+            &json!({"action":"select","id":"tab-1"})
+        ));
+        assert!(!invalidates_snapshot_before_call(
+            "browser_tabs",
+            &json!({"action":"list"})
+        ));
+        assert!(invalidates_snapshot_before_call(
+            "browser_frames",
+            &json!({"action":"select","id":"frame-1"})
+        ));
+        assert!(invalidates_snapshot_before_call(
+            "browser_handle_dialog",
+            &json!({"action":"accept"})
+        ));
+        assert!(invalidates_snapshot_before_call(
+            "browser_workflow",
+            &json!({"action":"run","name":"flow"})
+        ));
+        assert!(!invalidates_snapshot_before_call(
+            "browser_workflow",
+            &json!({"action":"list"})
+        ));
+    }
+
+    #[test]
+    fn snapshot_page_url_accepts_semantic_and_compact_shapes() {
+        assert_eq!(
+            snapshot_page_url(r#"{"page":{"url":"https://example.test/semantic"}}"#).as_deref(),
+            Some("https://example.test/semantic")
+        );
+        assert_eq!(
+            snapshot_page_url(r#"{"url":"https://example.test/compact"}"#).as_deref(),
+            Some("https://example.test/compact")
+        );
+        assert_eq!(snapshot_page_url("not json"), None);
+    }
+
+    #[test]
+    fn browser_page_change_detection_uses_meta_and_verification_evidence() {
+        assert!(!browser_result_changes_page_context(&json!({
+            "content":[{"type":"text","text":"{\"status\":\"succeeded\",\"verification\":{\"urlChanged\":false}}"}],
+            "_meta":{"pageChange":{"changed":false}}
+        })));
+        assert!(browser_result_changes_page_context(&json!({
+            "content":[{"type":"text","text":"{\"status\":\"succeeded\"}"}],
+            "_meta":{"pageChange":{"changed":true}}
+        })));
+        assert!(browser_result_changes_page_context(&json!({
+            "content":[{"type":"text","text":"{\"status\":\"succeeded\",\"verification\":{\"urlChanged\":true}}"}]
+        })));
+        assert!(browser_result_changes_page_context(&json!({
+            "content":[{"type":"text","text":"{\"status\":\"succeeded\",\"verification\":{\"dialogOpen\":true}}"}]
+        })));
+        assert!(!browser_result_changes_page_context(&json!({
+            "content":[{"type":"text","text":"Clicked."}]
+        })));
+    }
+
     #[cfg(unix)]
     #[test]
     fn navigation_refreshes_the_snapshot_before_sensitive_entry_and_fails_closed() {
@@ -2093,6 +2328,7 @@ for line in sys.stdin:
     elif method == "tools/list":
         result = {{"tools":[
             {{"name":"browser_snapshot","description":"Snapshot.","inputSchema":{{"type":"object","properties":{{}}}}}},
+            {{"name":"browser_verify","description":"Verify.","inputSchema":{{"type":"object","properties":{{}}}}}},
             {{"name":"browser_navigate","description":"Navigate.","inputSchema":{{"type":"object","properties":{{}}}}}},
             {{"name":"browser_type","description":"Type.","inputSchema":{{"type":"object","properties":{{}}}}}}
         ]}}
@@ -2100,7 +2336,9 @@ for line in sys.stdin:
         name = request["params"]["name"]
         with open(calls_path, "a") as output:
             output.write(name + "\n")
-        if name == "browser_snapshot":
+        if name == "browser_verify":
+            result = {{"content":[{{"type":"text","text":"satisfied"}}]}}
+        elif name == "browser_snapshot":
             snapshots += 1
             if snapshots == 1:
                 page = {{"url":"https://example.test/search","elements":[{{"role":"textbox","name":"Search","inputType":"text"}}]}}
@@ -2158,6 +2396,282 @@ for line in sys.stdin:
         let calls = std::fs::read_to_string(&calls).unwrap();
         assert_eq!(calls.matches("browser_snapshot").count(), 3);
         assert!(calls.contains("browser_navigate"));
+        assert!(!calls.contains("browser_type"));
+        pool.release(&workspace);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inert_actions_reuse_control_evidence_but_refresh_sensitive_entry_evidence() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "marble-browser-control-cache-{}",
+            crate::next_request_id()
+        ));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let binary = root.join("glass-browser");
+        let calls = workspace.join("browser-calls.log");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+calls_path = {calls:?}
+page = {{"url":"https://example.test/form","elements":[{{"role":"textbox","name":"Search","reference":"r1:n1","inputType":"text"}}]}}
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "notifications/initialized":
+        continue
+    if method == "initialize":
+        result = {{"protocolVersion":"2024-11-05","capabilities":{{}},"serverInfo":{{"name":"fake","version":"1"}}}}
+    elif method == "tools/list":
+        result = {{"tools":[
+            {{"name":"browser_snapshot","description":"Snapshot.","inputSchema":{{"type":"object","properties":{{}}}}}},
+            {{"name":"browser_verify","description":"Verify.","inputSchema":{{"type":"object","properties":{{}}}}}},
+            {{"name":"browser_click","description":"Click.","inputSchema":{{"type":"object","properties":{{}}}}}}
+        ]}}
+    elif method == "tools/call":
+        name = request["params"]["name"]
+        with open(calls_path, "a") as output:
+            output.write(name + "\n")
+        if name == "browser_snapshot":
+            result = {{"content":[{{"type":"text","text":json.dumps(page)}}]}}
+        elif name == "browser_verify":
+            result = {{"content":[{{"type":"text","text":"satisfied"}}]}}
+        else:
+            result = {{
+                "content":[{{"type":"text","text":json.dumps({{"status":"succeeded"}})}}],
+                "_meta":{{"pageChange":{{"changed":False}}}}
+            }}
+    else:
+        continue
+    print(json.dumps({{"jsonrpc":"2.0","id":request["id"],"result":result}}), flush=True)
+"#,
+            calls = calls.to_string_lossy()
+        );
+        std::fs::write(&binary, script).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pool = BrowserPool::new(binary).unwrap();
+        let click = json!({"target":"ref=r1:n1"});
+
+        assert!(
+            !pool
+                .execute(&workspace, "glass.browser.snapshot", json!({}))
+                .is_error
+        );
+        assert!(
+            pool.snapshot_for_control(&workspace, "glass.browser.click", &click, &[])
+                .is_some()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&calls)
+                .unwrap()
+                .matches("browser_snapshot")
+                .count(),
+            1,
+            "an unchanged cached snapshot should answer control classification"
+        );
+
+        assert!(pool.snapshot_for_sensitive_entry(&workspace, &[]).is_some());
+        assert_eq!(
+            std::fs::read_to_string(&calls)
+                .unwrap()
+                .matches("browser_snapshot")
+                .count(),
+            1,
+            "a fresh explicit snapshot can classify the first sensitive entry"
+        );
+
+        assert!(
+            !pool
+                .execute(&workspace, "glass.browser.click", click.clone())
+                .is_error
+        );
+        assert!(
+            pool.snapshot_for_control(&workspace, "glass.browser.click", &click, &[])
+                .is_some()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&calls)
+                .unwrap()
+                .matches("browser_snapshot")
+                .count(),
+            1,
+            "an inert action must not invalidate ordinary control evidence"
+        );
+
+        assert!(pool.snapshot_for_sensitive_entry(&workspace, &[]).is_some());
+        assert!(
+            pool.snapshot_for_control(
+                &workspace,
+                "glass.browser.click",
+                &json!({"target":"ref=r1:n9"}),
+                &[],
+            )
+            .is_none(),
+            "an opaque target missing from a fresh snapshot must fail closed"
+        );
+        let calls = std::fs::read_to_string(&calls).unwrap();
+        assert_eq!(calls.matches("browser_snapshot").count(), 3);
+        assert_eq!(calls.matches("browser_click").count(), 1);
+        pool.release(&workspace);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_cached_snapshot_refreshes_when_url_verification_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "marble-browser-stale-snapshot-{}",
+            crate::next_request_id()
+        ));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let binary = root.join("glass-browser");
+        let calls = workspace.join("browser-calls.log");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+calls_path = {calls:?}
+verify_failed = False
+page = {{"url":"https://example.test/form","elements":[{{"role":"button","name":"Save","reference":"r1:n1"}}]}}
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "notifications/initialized":
+        continue
+    if method == "initialize":
+        result = {{"protocolVersion":"2024-11-05","capabilities":{{}},"serverInfo":{{"name":"fake","version":"1"}}}}
+    elif method == "tools/list":
+        result = {{"tools":[
+            {{"name":"browser_snapshot","description":"Snapshot.","inputSchema":{{"type":"object","properties":{{}}}}}},
+            {{"name":"browser_verify","description":"Verify.","inputSchema":{{"type":"object","properties":{{}}}}}},
+            {{"name":"browser_click","description":"Click.","inputSchema":{{"type":"object","properties":{{}}}}}}
+        ]}}
+    elif method == "tools/call":
+        name = request["params"]["name"]
+        with open(calls_path, "a") as output:
+            output.write(name + "\n")
+        if name == "browser_snapshot":
+            result = {{"content":[{{"type":"text","text":json.dumps(page)}}]}}
+        elif name == "browser_verify":
+            if not verify_failed:
+                verify_failed = True
+                result = {{"isError":True,"content":[{{"type":"text","text":"url=https://example.test/other"}}]}}
+            else:
+                result = {{"content":[{{"type":"text","text":"satisfied"}}]}}
+        else:
+            result = {{"content":[{{"type":"text","text":"Clicked."}}]}}
+    else:
+        continue
+    print(json.dumps({{"jsonrpc":"2.0","id":request["id"],"result":result}}), flush=True)
+"#,
+            calls = calls.to_string_lossy()
+        );
+        std::fs::write(&binary, script).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pool = BrowserPool::new(binary).unwrap();
+        let click = json!({"target":"ref=r1:n1"});
+
+        assert!(
+            !pool
+                .execute(&workspace, "glass.browser.snapshot", json!({}))
+                .is_error
+        );
+        assert!(
+            pool.snapshot_for_control(&workspace, "glass.browser.click", &click, &[])
+                .is_some(),
+            "a failed freshness probe must fall back to a fresh snapshot"
+        );
+        assert!(
+            pool.snapshot_for_control(&workspace, "glass.browser.click", &click, &[])
+                .is_some()
+        );
+        let calls = std::fs::read_to_string(&calls).unwrap();
+        assert_eq!(calls.matches("browser_snapshot").count(), 2);
+        assert_eq!(calls.matches("browser_verify").count(), 2);
+        pool.release(&workspace);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capped_snapshot_output_keeps_full_control_evidence_internal() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "marble-browser-capped-control-snapshot-{}",
+            crate::next_request_id()
+        ));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let binary = root.join("glass-browser");
+        let calls = workspace.join("browser-calls.log");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+calls_path = {calls:?}
+page = {{
+    "url":"https://example.test/login",
+    "padding":"x" * 16000,
+    "elements":[{{"role":"textbox","name":"Password","inputType":"password"}}]
+}}
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "notifications/initialized":
+        continue
+    if method == "initialize":
+        result = {{"protocolVersion":"2024-11-05","capabilities":{{}},"serverInfo":{{"name":"fake","version":"1"}}}}
+    elif method == "tools/list":
+        result = {{"tools":[
+            {{"name":"browser_snapshot","description":"Snapshot.","inputSchema":{{"type":"object","properties":{{}}}}}},
+            {{"name":"browser_verify","description":"Verify.","inputSchema":{{"type":"object","properties":{{}}}}}},
+            {{"name":"browser_type","description":"Type.","inputSchema":{{"type":"object","properties":{{}}}}}}
+        ]}}
+    elif method == "tools/call":
+        name = request["params"]["name"]
+        with open(calls_path, "a") as output:
+            output.write(name + "\n")
+        if name == "browser_snapshot":
+            result = {{"content":[{{"type":"text","text":json.dumps(page)}}]}}
+        elif name == "browser_verify":
+            result = {{"content":[{{"type":"text","text":"satisfied"}}]}}
+        else:
+            result = {{"content":[{{"type":"text","text":"Typed."}}]}}
+    else:
+        continue
+    print(json.dumps({{"jsonrpc":"2.0","id":request["id"],"result":result}}), flush=True)
+"#,
+            calls = calls.to_string_lossy()
+        );
+        std::fs::write(&binary, script).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pool = BrowserPool::new(binary).unwrap();
+
+        let snapshot = pool.execute(&workspace, "glass.browser.snapshot", json!({}));
+        assert!(!snapshot.is_error);
+        assert!(snapshot.text.contains("truncated"), "{}", snapshot.text);
+        let cached = pool.last_snapshot(&workspace).unwrap();
+        assert!(cached.len() > MAX_RESULT_BYTES);
+        assert!(
+            serde_json::from_str::<Value>(&cached).is_ok(),
+            "control evidence must keep the complete structured snapshot"
+        );
+
+        let typed = pool.execute(
+            &workspace,
+            "glass.browser.type",
+            json!({"target":"name=Password","text":"not-a-real-secret"}),
+        );
+        assert!(typed.is_error);
+        assert!(typed.text.contains("Sign-in must be completed"));
+        let calls = std::fs::read_to_string(&calls).unwrap();
+        assert_eq!(calls.matches("browser_snapshot").count(), 1);
         assert!(!calls.contains("browser_type"));
         pool.release(&workspace);
         let _ = std::fs::remove_dir_all(root);
@@ -2339,6 +2853,7 @@ for line in sys.stdin:
             session_options: Mutex::new(HashMap::new()),
             last_used: Mutex::new(HashMap::new()),
             snapshots: Mutex::new(HashMap::new()),
+            sensitive_snapshots: Mutex::new(HashSet::new()),
             origins: Mutex::new(HashMap::new()),
             page_urls: Mutex::new(HashMap::new()),
         };

@@ -1198,7 +1198,7 @@ pub(crate) const DOM_QUIET: &str =
 /// because the page cannot be read until the dialog is handled.
 pub(crate) const DIALOG_OPENED: &str = "Page after action: a JavaScript dialog opened and blocks the page; call browser_handle_dialog next.";
 
-/// Agent tools that can change the page, so their result reports what changed.
+/// Agent tools whose visible effects should be observed around the action.
 pub(crate) fn mutates_page(tool: &str) -> bool {
     matches!(
         tool,
@@ -1211,6 +1211,12 @@ pub(crate) fn mutates_page(tool: &str) -> bool {
             | "browser_select_option"
             | "browser_check"
             | "browser_press_key"
+            | "browser_scroll"
+            | "browser_hover"
+            | "browser_dismiss_consent"
+            | "browser_download"
+            | "browser_upload_file"
+            | "browser_handle_dialog"
     )
 }
 
@@ -1220,9 +1226,7 @@ pub(crate) struct PageState {
     pub tabs: Value,
 }
 
-/// A short report of what an action changed, so the model can check the
-/// effect without another browser_snapshot call.
-pub(crate) fn change_summary(tool: &str, before: &PageState, after: &PageState) -> String {
+fn change_summary_parts(before: &PageState, after: &PageState) -> Vec<String> {
     let redact = |state: &PageState| {
         let mut tabs = state.tabs.clone();
         super::secrets::redact_value(&mut tabs);
@@ -1298,6 +1302,19 @@ pub(crate) fn change_summary(tool: &str, before: &PageState, after: &PageState) 
     if removed > 0 {
         parts.push(format!("{removed} line(s) of text disappeared"));
     }
+    parts
+}
+
+/// Whether the visible page or tab topology changed across an action. Field
+/// values deliberately do not count: they are not part of visible page text.
+pub(crate) fn page_state_changed(before: &PageState, after: &PageState) -> bool {
+    !change_summary_parts(before, after).is_empty()
+}
+
+/// A short report of what an action changed, so the model can check the
+/// effect without another browser_snapshot call.
+pub(crate) fn change_summary(tool: &str, before: &PageState, after: &PageState) -> String {
+    let parts = change_summary_parts(before, after);
     let sets_value = matches!(
         tool,
         "browser_type" | "browser_fill_form" | "browser_select_option" | "browser_check"
@@ -1709,6 +1726,22 @@ mod tests {
     }
 
     #[test]
+    fn page_change_observation_covers_indirect_mutations() {
+        for tool in [
+            "browser_scroll",
+            "browser_hover",
+            "browser_dismiss_consent",
+            "browser_download",
+            "browser_upload_file",
+            "browser_handle_dialog",
+        ] {
+            assert!(mutates_page(tool), "{tool}");
+        }
+        assert!(!mutates_page("browser_snapshot"));
+        assert!(!mutates_page("browser_verify"));
+    }
+
+    #[test]
     fn change_summary_handles_native_projected_tabs() {
         let before = PageState {
             text: "unchanged".into(),
@@ -1725,12 +1758,15 @@ mod tests {
         );
         assert!(summary.contains("title is now \"Done\""), "{summary}");
         assert!(summary.contains("1 new tab(s) opened"), "{summary}");
+        assert!(page_state_changed(&before, &after));
         assert!(change_summary("browser_click", &before, &before).contains("no visible change"));
+        assert!(!page_state_changed(&before, &before));
         let empty = PageState {
             text: String::new(),
             tabs: Value::Null,
         };
         assert!(change_summary("browser_click", &empty, &empty).contains("no visible change"));
+        assert!(!page_state_changed(&empty, &empty));
     }
 
     #[test]

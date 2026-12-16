@@ -841,7 +841,8 @@ impl ProductState {
         let mut learning_changed = false;
         for rule in &mut self.learning.rules {
             if rule.kind == "toolTip"
-                && rule.status == "active"
+                && matches!(rule.status.as_str(), "proposed" | "active")
+                && rule.source != "ownerStated"
                 && session_management_tip(&rule.text)
             {
                 rule.status = "retired".into();

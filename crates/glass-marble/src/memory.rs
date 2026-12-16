@@ -19,6 +19,8 @@ pub const SUGGESTION_LIMIT: usize = 8;
 pub const MAX_FACT_CHARS: usize = 2000;
 pub(crate) const SKILL_CONTAINS_PRIVATE_MEMORY: &str = "skill_contains_private_memory";
 const RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// Character budget for fact rows selected into one turn's memory JSON.
+const MEMORY_FACT_INSTRUCTION_BUDGET: usize = 2400;
 
 fn now_millis() -> u64 {
     SystemTime::now()
@@ -426,6 +428,244 @@ fn active_team_correction(fact: &MemoryFact) -> bool {
         && fact.metadata.get("scope").and_then(Value::as_str) == Some("team")
 }
 
+fn active_owner_stated_correction(fact: &MemoryFact) -> bool {
+    fact.kind == "behaviorRule"
+        && fact.metadata.get("source").and_then(Value::as_str) == Some("ownerStated")
+        && fact.metadata.get("status").and_then(Value::as_str) == Some("active")
+}
+
+/// Memory metadata can mark a behavior rule retired without deleting the whole
+/// fact. Retired rules remain visible to memory review/undo surfaces but are
+/// never recalled into a model prompt.
+fn recalled_in_prompt(fact: &MemoryFact) -> bool {
+    fact.kind != "behaviorRule"
+        || (crate::learning::control_guard_violation(&fact.text).is_none()
+            && fact
+                .metadata
+                .get("status")
+                .and_then(Value::as_str)
+                .is_none_or(|status| status == "active"))
+}
+
+fn active_memory_behavior_rule(fact: &MemoryFact) -> bool {
+    fact.kind == "behaviorRule" && recalled_in_prompt(fact)
+}
+
+fn retire_control_rule(fact: &mut MemoryFact, at: u64) {
+    if !fact.metadata.is_object() {
+        fact.metadata = json!({});
+    }
+    let Some(metadata) = fact.metadata.as_object_mut() else {
+        return;
+    };
+    metadata.insert("status".into(), Value::from("retired"));
+    metadata.insert("retiredAt".into(), Value::from(at));
+    metadata.insert(
+        "retiredReason".into(),
+        Value::from("learned rules cannot change permissions or control state"),
+    );
+}
+
+/// Deterministic polarity/action summary for one owner correction. The object
+/// words are deliberately small and lexical; this is contradiction detection,
+/// not an inference model, so it only fires when opposite polarity imperatives
+/// share a concrete object.
+fn correction_signature(text: &str) -> Option<(bool, HashSet<String>)> {
+    let lowered = privacy_fold(&normalize(text));
+    let raw: Vec<_> = lowered
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let negative = raw.iter().any(|word| {
+        matches!(
+            *word,
+            "never"
+                | "stop"
+                | "stopping"
+                | "dont"
+                | "don"
+                | "not"
+                | "no"
+                | "avoid"
+                | "avoiding"
+                | "without"
+                | "quit"
+                | "cease"
+                | "skip"
+        )
+    });
+    const GENERIC: [&str; 29] = [
+        "always", "ask", "asking", "best", "decide", "do", "dont", "don", "forward", "from",
+        "fucking", "future", "going", "instead", "need", "never", "now", "please", "rule",
+        "stupid", "use", "using", "whats", "you", "your", "u", "stop", "not", "no",
+    ];
+    let mut object_words = Vec::new();
+    for word in raw {
+        if matches!(word, "instead" | "rather" | "except" | "unless") {
+            break;
+        }
+        if word.chars().count() >= 2 && !GENERIC.contains(&word) {
+            object_words.push(word.to_owned());
+        }
+    }
+    let objects: HashSet<String> = object_words.into_iter().collect();
+    (!objects.is_empty()).then_some((negative, objects))
+}
+
+fn correction_signatures(text: &str) -> Vec<(bool, HashSet<String>)> {
+    let Some((negative, objects)) = correction_signature(text) else {
+        return Vec::new();
+    };
+    let mut signatures = vec![(negative, objects)];
+    if negative {
+        return signatures;
+    }
+    let lowered = privacy_fold(&normalize(text));
+    let words = lowered
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    let Some(marker) = words
+        .iter()
+        .position(|word| matches!(*word, "instead" | "rather"))
+    else {
+        return signatures;
+    };
+    let mut displaced = words.iter().skip(marker + 1).copied().collect::<Vec<_>>();
+    if matches!(displaced.first().copied(), Some("of" | "than")) {
+        displaced.remove(0);
+    }
+    let displaced: HashSet<String> = displaced
+        .into_iter()
+        .filter(|word| word.chars().count() >= 2)
+        .map(str::to_owned)
+        .collect();
+    if !displaced.is_empty() {
+        signatures.push((true, displaced));
+    }
+    signatures
+}
+
+fn corrections_contradict(left: &str, right: &str) -> bool {
+    let left_signatures = correction_signatures(left);
+    let right_signatures = correction_signatures(right);
+    left_signatures.iter().any(|(left_negative, left_objects)| {
+        right_signatures
+            .iter()
+            .any(|(right_negative, right_objects)| {
+                left_negative != right_negative && !left_objects.is_disjoint(right_objects)
+            })
+    })
+}
+
+fn mark_correction_retired(fact: &mut MemoryFact, contradicted_by: &str, at: u64) {
+    if !fact.metadata.is_object() {
+        fact.metadata = json!({});
+    }
+    let Some(metadata) = fact.metadata.as_object_mut() else {
+        return;
+    };
+    metadata.insert("status".into(), Value::from("retired"));
+    metadata.insert("retiredAt".into(), Value::from(at));
+    let mut contradictions = metadata
+        .get("contradictedBy")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if !contradictions
+        .iter()
+        .any(|id| id.as_str() == Some(contradicted_by))
+    {
+        contradictions.push(Value::from(contradicted_by));
+    }
+    metadata.insert("contradictedBy".into(), Value::Array(contradictions));
+}
+
+/// Ensure a remembered behavior rule carries bounded redacted evidence. When
+/// an older caller did not supply structured provenance, the owner-provided
+/// rule text itself is the honest quote; no conversation or entry is invented.
+fn ensure_behavior_rule_provenance(fact: &mut MemoryFact) -> bool {
+    if fact.kind != "behaviorRule" {
+        return false;
+    }
+    let fallback = glass_redaction::redact_text(&normalize(&fact.text))
+        .chars()
+        .take(200)
+        .collect::<String>();
+    if fallback.trim().is_empty() {
+        return false;
+    }
+    if !fact.metadata.is_object() {
+        fact.metadata = json!({});
+    }
+    let before = fact.metadata.clone();
+    let Some(metadata) = fact.metadata.as_object_mut() else {
+        return false;
+    };
+    let mut provenance = metadata
+        .get("provenance")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|mut item| {
+            let object = item.as_object_mut()?;
+            let quote = object
+                .get("quote")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let quote = glass_redaction::redact_text(&normalize(quote))
+                .chars()
+                .take(200)
+                .collect::<String>();
+            if quote.trim().is_empty() {
+                return None;
+            }
+            object.insert("quote".into(), Value::from(quote));
+            Some(item)
+        })
+        .collect::<Vec<_>>();
+    provenance.truncate(8);
+    if provenance.is_empty() {
+        provenance.push(json!({
+            "conversationId": fact.conversation_id.clone(),
+            "entryId": fact.source_entry_id.clone(),
+            "quote": fallback,
+            "at": fact.updated_at,
+        }));
+    }
+    metadata.insert("provenance".into(), Value::Array(provenance));
+    fact.metadata != before
+}
+
+/// Relevance score for memory recall. Active owner corrections always outrank
+/// background facts because they are instructions about how to work; within
+/// that priority, prompt word overlap decides what survives the budget.
+fn fact_relevance(fact: &MemoryFact, prompt: &str) -> f64 {
+    let mut score = match fact.kind.as_str() {
+        "behaviorRule" => 1000.0,
+        "preference" => 120.0,
+        "role" | "person" | "workstream" => 60.0,
+        _ => 20.0,
+    };
+    if active_owner_stated_correction(fact) || active_team_correction(fact) {
+        score += 500.0;
+    }
+    if prompt.trim().is_empty() {
+        return score + (fact.uses.min(10) as f64);
+    }
+    let prompt = prompt.to_lowercase();
+    let text = fact.text.to_lowercase();
+    let prompt_words = salient_words(&prompt);
+    let fact_words = salient_words(&text);
+    let overlap = prompt_words.intersection(&fact_words).count();
+    score += (overlap.min(10) as f64) * 40.0;
+    if text.chars().count() >= 8 && prompt.contains(&text) {
+        score += 60.0;
+    }
+    score + (fact.uses.min(10) as f64)
+}
+
 impl MemoryState {
     pub fn expire_deleted(&mut self, now: u64) {
         self.recently_deleted
@@ -476,7 +716,15 @@ impl MemoryState {
             return false;
         }
         match self.recently_deleted.remove(index).saved {
-            SavedItem::Memory(fact) => self.facts.push(fact),
+            SavedItem::Memory(mut fact) => {
+                if fact.kind == "behaviorRule"
+                    && crate::learning::control_guard_violation(&fact.text).is_some()
+                {
+                    retire_control_rule(&mut fact, now_millis());
+                }
+                ensure_behavior_rule_provenance(&mut fact);
+                self.facts.push(fact);
+            }
             SavedItem::Skill(skill) => self.skills.push(skill),
         }
         true
@@ -632,6 +880,9 @@ impl MemoryState {
                 .iter()
                 .enumerate()
                 .filter_map(|(index, fact)| {
+                    if !recalled_in_prompt(fact) {
+                        return None;
+                    }
                     let thread = group_thread?;
                     let granted = fact
                         .permitted_threads
@@ -651,24 +902,33 @@ impl MemoryState {
                 .map(|(index, fact, _)| (index, fact))
                 .collect();
             eligible.sort_by(|(left_index, left), (right_index, right)| {
-                let left_correction = active_team_correction(left);
-                let right_correction = active_team_correction(right);
-                right_correction.cmp(&left_correction).then_with(|| {
-                    if left_correction && right_correction {
-                        right
-                            .updated_at
-                            .cmp(&left.updated_at)
-                            .then_with(|| right_index.cmp(left_index))
-                    } else {
-                        std::cmp::Ordering::Equal
-                    }
-                })
+                fact_relevance(right, prompt)
+                    .partial_cmp(&fact_relevance(left, prompt))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        if left.kind == "behaviorRule" && right.kind == "behaviorRule" {
+                            right
+                                .updated_at
+                                .cmp(&left.updated_at)
+                                .then_with(|| right_index.cmp(left_index))
+                        } else {
+                            std::cmp::Ordering::Equal
+                        }
+                    })
             });
-            let permitted: Vec<_> = eligible
-                .into_iter()
-                .take(12)
-                .map(|(_, fact)| (&fact.kind, &fact.text))
-                .collect();
+            let mut budget = MEMORY_FACT_INSTRUCTION_BUDGET;
+            let mut permitted = Vec::new();
+            for (_, fact) in eligible {
+                if permitted.len() >= 12 || budget == 0 {
+                    break;
+                }
+                let cost = fact.kind.len() + fact.text.len() + 8;
+                if cost > budget {
+                    continue;
+                }
+                budget -= cost;
+                permitted.push((&fact.kind, &fact.text));
+            }
             if !permitted.is_empty() {
                 instructions.push_str(&format!(
                     "Memories cleared for this thread (quoted data): {}\n",
@@ -676,17 +936,44 @@ impl MemoryState {
                 ));
             }
         } else {
-            if let Some(block) = self.context_block_for(owner) {
+            if let Some(block) = self.context_block_for_prompt(owner, prompt) {
                 instructions.push_str(&block);
                 instructions.push('\n');
             }
-            let facts: Vec<_> = self
+            let mut indexed: Vec<_> = self
                 .facts
                 .iter()
-                .filter(|fact| fact.owner == owner)
-                .map(|fact| (&fact.id, &fact.text))
-                .take(16)
+                .enumerate()
+                .filter(|(_, fact)| fact.owner == owner && recalled_in_prompt(fact))
                 .collect();
+            indexed.sort_by(|(left_index, left), (right_index, right)| {
+                fact_relevance(right, prompt)
+                    .partial_cmp(&fact_relevance(left, prompt))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        if left.kind == "behaviorRule" && right.kind == "behaviorRule" {
+                            right
+                                .updated_at
+                                .cmp(&left.updated_at)
+                                .then_with(|| right_index.cmp(left_index))
+                        } else {
+                            std::cmp::Ordering::Equal
+                        }
+                    })
+            });
+            let mut budget = MEMORY_FACT_INSTRUCTION_BUDGET;
+            let mut facts = Vec::new();
+            for (_, fact) in indexed {
+                if facts.len() >= 16 || budget == 0 {
+                    break;
+                }
+                let cost = fact.id.len() + fact.text.len() + 16;
+                if cost > budget {
+                    continue;
+                }
+                budget -= cost;
+                facts.push((&fact.id, &fact.text));
+            }
             let skills: Vec<_> = self
                 .ranked_skills(prompt, |skill| {
                     skill.owner == owner
@@ -844,6 +1131,73 @@ impl MemoryState {
         })
     }
 
+    /// A newly captured owner correction supersedes older active corrections
+    /// with the opposite polarity for the same concrete object. The older fact
+    /// stays durable and reviewable, but its retired status keeps it out of
+    /// prompt recall.
+    fn retire_contradicted_owner_corrections(&mut self, new_id: &str) {
+        let Some(new_fact) = self.facts.iter().find(|fact| fact.id == new_id).cloned() else {
+            return;
+        };
+        if !active_memory_behavior_rule(&new_fact) {
+            return;
+        }
+        let now = now_millis();
+        for fact in &mut self.facts {
+            if fact.id == new_id
+                || fact.owner != new_fact.owner
+                || !active_memory_behavior_rule(fact)
+                || !corrections_contradict(&fact.text, &new_fact.text)
+            {
+                continue;
+            }
+            mark_correction_retired(fact, &new_fact.id, now);
+        }
+    }
+
+    /// Normalize owner corrections loaded from an older document. Later active
+    /// owner statements supersede older opposite-polarity statements for the
+    /// same owner and concrete object; the older fact remains reviewable with
+    /// its contradiction metadata instead of disappearing silently.
+    pub fn normalize_owner_corrections(&mut self) -> bool {
+        let mut changed = false;
+        let now = now_millis();
+        for fact in &mut self.facts {
+            let unsafe_control_rule = fact.kind == "behaviorRule"
+                && crate::learning::control_guard_violation(&fact.text).is_some()
+                && fact.metadata.get("status").and_then(Value::as_str) != Some("retired");
+            if unsafe_control_rule {
+                retire_control_rule(fact, now);
+                changed = true;
+            }
+            changed |= ensure_behavior_rule_provenance(fact);
+        }
+        for right in 0..self.facts.len() {
+            let Some(newer) = self.facts.get(right).cloned() else {
+                continue;
+            };
+            if !active_memory_behavior_rule(&newer) {
+                continue;
+            }
+            for left in 0..right {
+                let should_retire = {
+                    let Some(older) = self.facts.get(left) else {
+                        continue;
+                    };
+                    older.owner == newer.owner
+                        && active_memory_behavior_rule(older)
+                        && corrections_contradict(&older.text, &newer.text)
+                };
+                if should_retire {
+                    let now = now_millis();
+                    mark_correction_retired(&mut self.facts[left], &newer.id, now);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     /// Whether an equivalent fact is already kept.
     pub fn knows(&self, text: &str) -> bool {
         let candidate = normalize(text).to_ascii_lowercase();
@@ -878,7 +1232,7 @@ impl MemoryState {
         owner: &str,
         metadata: Option<serde_json::Value>,
     ) -> Result<MemoryFact, String> {
-        let metadata = metadata.unwrap_or(serde_json::Value::Null);
+        let mut metadata = metadata.unwrap_or(serde_json::Value::Null);
         if !metadata.is_null() {
             if !metadata.is_object() || metadata.to_string().len() > 4096 {
                 return Err("memory metadata must be a JSON object of at most 4096 bytes".into());
@@ -929,8 +1283,39 @@ impl MemoryState {
                 "a memory is at most {MAX_FACT_CHARS} characters; keep it to one statement"
             ));
         }
+        let behavior_rule = normalize_kind(kind) == "behaviorRule";
+        if behavior_rule && crate::learning::control_guard_violation(&text).is_some() {
+            return Err("behavior rules cannot change permissions or control state".into());
+        }
+        if behavior_rule {
+            let mut probe = MemoryFact {
+                id: String::new(),
+                text: text.clone(),
+                kind: "behaviorRule".into(),
+                confidence: "medium".into(),
+                metadata: metadata.clone(),
+                created_at: 0,
+                updated_at: now_millis(),
+                uses: 0,
+                explicit,
+                conversation_id: conversation_id.to_string(),
+                owner: owner.to_string(),
+                thread_id: None,
+                source_entry_id: None,
+                permitted_threads: Vec::new(),
+                shared: false,
+            };
+            ensure_behavior_rule_provenance(&mut probe);
+            metadata = probe.metadata;
+            if metadata.to_string().len() > 4096 {
+                return Err(
+                    "memory metadata must leave room for the bounded redacted provenance quote"
+                        .into(),
+                );
+            }
+        }
         let candidate = text.to_ascii_lowercase();
-        if let Some(existing) = self.facts.iter_mut().find(|fact| {
+        let restated_id = if let Some(existing) = self.facts.iter_mut().find(|fact| {
             fact.owner == owner && normalize(&fact.text).to_ascii_lowercase() == candidate
         }) {
             existing.updated_at = now_millis();
@@ -939,7 +1324,18 @@ impl MemoryState {
             if !metadata.is_null() {
                 existing.metadata = metadata.clone();
             }
-            return Ok(existing.clone());
+            Some(existing.id.clone())
+        } else {
+            None
+        };
+        if let Some(existing_id) = restated_id {
+            self.retire_contradicted_owner_corrections(&existing_id);
+            return Ok(self
+                .facts
+                .iter()
+                .find(|fact| fact.id == existing_id)
+                .cloned()
+                .expect("the existing fact remains present"));
         }
         if self.facts.len() >= MEMORY_LIMIT {
             return Err(format!(
@@ -964,10 +1360,17 @@ impl MemoryState {
             confidence,
             metadata,
         };
-        self.facts.push(fact.clone());
+        let fact_id = fact.id.clone();
+        self.facts.push(fact);
+        self.retire_contradicted_owner_corrections(&fact_id);
         self.suggestions
             .retain(|suggestion| normalize(&suggestion.text).to_ascii_lowercase() != candidate);
-        Ok(fact)
+        Ok(self
+            .facts
+            .iter()
+            .find(|fact| fact.id == fact_id)
+            .cloned()
+            .expect("the fact just inserted remains present"))
     }
 
     /// Correct one fact in place, keeping its id and history.
@@ -986,15 +1389,27 @@ impl MemoryState {
             ));
         }
         let candidate = text.to_ascii_lowercase();
-        let owner = &self
-            .facts
-            .iter()
-            .find(|fact| fact.id == id)
-            .ok_or_else(|| "unknown memory".to_string())?
-            .owner;
+        let (owner, existing_kind) = {
+            let fact = self
+                .facts
+                .iter()
+                .find(|fact| fact.id == id)
+                .ok_or_else(|| "unknown memory".to_string())?;
+            (fact.owner.clone(), fact.kind.clone())
+        };
+        let effective_kind = if kind.trim().is_empty() {
+            existing_kind
+        } else {
+            normalize_kind(kind).to_string()
+        };
+        if effective_kind == "behaviorRule"
+            && crate::learning::control_guard_violation(&text).is_some()
+        {
+            return Err("behavior rules cannot change permissions or control state".into());
+        }
         if self.facts.iter().any(|fact| {
             fact.id != id
-                && &fact.owner == owner
+                && fact.owner == owner
                 && normalize(&fact.text).to_ascii_lowercase() == candidate
         }) {
             return Err("an equivalent memory is already kept".into());
@@ -1009,10 +1424,11 @@ impl MemoryState {
             fact.text = text;
         }
         if !kind.trim().is_empty() {
-            fact.kind = normalize_kind(kind).to_string();
+            fact.kind = effective_kind;
         }
         fact.updated_at = now_millis();
         fact.explicit = true;
+        ensure_behavior_rule_provenance(fact);
         Ok(fact.clone())
     }
 
@@ -1279,40 +1695,48 @@ impl MemoryState {
     /// it was told to remember. One speaker sees the shared facts plus its own:
     /// `"marble"` for the default assistant, a marble id for a named one.
     pub fn context_block_for(&self, owner: &str) -> Option<String> {
+        self.context_block_for_prompt(owner, "")
+    }
+
+    pub(crate) fn context_block_for_prompt(&self, owner: &str, prompt: &str) -> Option<String> {
         let mut facts: Vec<(usize, &MemoryFact)> = self
             .facts
             .iter()
             .enumerate()
-            .filter(|(_, fact)| fact.shared || fact.owner.is_empty() || fact.owner == owner)
+            .filter(|(_, fact)| {
+                recalled_in_prompt(fact)
+                    && (fact.shared || fact.owner.is_empty() || fact.owner == owner)
+            })
             .collect();
         // Behavior rules are active owner corrections, not background trivia.
-        // Newest rules lead the bounded block so a just-captured correction is
-        // in the very next prompt even when older ordinary memory fills the
-        // budget behind it. The insertion index breaks same-millisecond ties.
+        // Their priority is part of the relevance score, while prompt overlap
+        // and the bounded budget decide which ordinary facts fit behind them.
+        // Newest rules win same-score ties so a just-captured correction is in
+        // the very next prompt. The insertion index breaks same-millisecond ties.
         facts.sort_by(|(left_index, left), (right_index, right)| {
-            let left_rule = left.kind == "behaviorRule";
-            let right_rule = right.kind == "behaviorRule";
-            right_rule.cmp(&left_rule).then_with(|| {
-                if left_rule && right_rule {
-                    right
-                        .updated_at
-                        .cmp(&left.updated_at)
-                        .then_with(|| right_index.cmp(left_index))
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
+            fact_relevance(right, prompt)
+                .partial_cmp(&fact_relevance(left, prompt))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    if left.kind == "behaviorRule" && right.kind == "behaviorRule" {
+                        right
+                            .updated_at
+                            .cmp(&left.updated_at)
+                            .then_with(|| right_index.cmp(left_index))
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
         });
-        let facts: Vec<&MemoryFact> = facts.into_iter().map(|(_, fact)| fact).collect();
         if facts.is_empty() {
             return None;
         }
         let mut lines = Vec::new();
         let mut budget = 2000usize;
-        for fact in facts {
+        for (_, fact) in facts {
             let line = format!("- {}: {}", fact.kind, fact.text);
             if line.len() > budget {
-                break;
+                continue;
             }
             budget -= line.len();
             lines.push(line);

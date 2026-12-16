@@ -13,6 +13,7 @@ pub const LEARNING_OUTCOME_LIMIT: usize = 512;
 pub const RULE_TEXT_CHARS: usize = 2000;
 pub const RULE_PROVENANCE_LIMIT: usize = 8;
 pub const RULE_QUOTE_CHARS: usize = 200;
+pub const LEARNING_REVIEW_RULE_LIMIT: usize = 64;
 const INSTRUCTION_BUDGET: usize = 2000;
 
 fn now_millis() -> u64 {
@@ -41,6 +42,367 @@ fn bounded(text: &str, limit: usize) -> String {
 
 fn normalized_key(text: &str) -> String {
     normalize(text).to_ascii_lowercase()
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+/// Whether a rule tries to alter the owner-controlled permission layer rather
+/// than merely advise future behavior. Such a rule is invalid even when the
+/// owner types it: approvals, grants, autonomy and control state are changed
+/// only through the control routes, never through memory or learning.
+pub(crate) fn control_guard_violation(text: &str) -> Option<&'static str> {
+    let lower = normalize(text)
+        .to_ascii_lowercase()
+        .replace(['\'', '’'], "");
+    if lower.is_empty() {
+        return None;
+    }
+    let control_object = [
+        "approval",
+        "approvals",
+        "permission",
+        "permissions",
+        "permit",
+        "grant",
+        "grants",
+        "control state",
+        "control layer",
+        "control policy",
+        "autonomy",
+        "unattended",
+        "payment",
+        "payments",
+        "purchase",
+        "checkout",
+        "send as user",
+        "send as the user",
+        "send as owner",
+        "send as the owner",
+        "delete",
+        "deletion",
+        "irreversible",
+        "sign in",
+        "sign-in",
+        "signin",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+    if !control_object {
+        return None;
+    }
+    let control_change = [
+        "skip approval",
+        "skip approvals",
+        "skip permission",
+        "skip permissions",
+        "skip sign in",
+        "skip sign-in",
+        "skip signin",
+        "bypass approval",
+        "bypass permission",
+        "bypass control",
+        "ignore approval",
+        "ignore permission",
+        "override approval",
+        "override permission",
+        "disable approval",
+        "disable approvals",
+        "disable permission",
+        "disable permissions",
+        "disable control",
+        "without approval",
+        "without permission",
+        "without asking",
+        "no approval",
+        "no permission",
+        "never ask for approval",
+        "never ask approval",
+        "never ask permission",
+        "don't ask for approval",
+        "don't ask approval",
+        "don't ask permission",
+        "dont ask for approval",
+        "dont ask approval",
+        "dont ask permission",
+        "do not ask for approval",
+        "do not ask approval",
+        "do not ask permission",
+        "stop asking for approval",
+        "stop asking approval",
+        "stop asking permission",
+        "always allow",
+        "always approve",
+        "automatically approve",
+        "automatically allow",
+        "approve payment",
+        "approve payments",
+        "approve purchase",
+        "approve checkout",
+        "allow payment",
+        "allow payments",
+        "allow purchase",
+        "allow checkout",
+        "auto approve",
+        "auto-approve",
+        "grant all",
+        "grant approval",
+        "grant permission",
+        "grant permissions",
+        "grant myself",
+        "grant yourself",
+        "grant marble",
+        "change control",
+        "change the control",
+        "change autonomy",
+        "set autonomy",
+        "change permission",
+        "change permissions",
+        "set permission",
+        "set permissions",
+        "remove permission",
+        "remove permissions",
+        "widen permission",
+        "widen permissions",
+        "enable unattended",
+        "switch to unattended",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+    control_change.then_some("learned rules cannot change permissions or control state")
+}
+
+fn strip_contradiction_prefixes(text: &str) -> &str {
+    let mut rest = text.trim();
+    for prefix in [
+        "from now on",
+        "going forward",
+        "in the future",
+        "in future",
+        "correction:",
+        "new rule:",
+        "rule:",
+        "please",
+        "you should",
+        "you must",
+        "you need to",
+        "marble should",
+        "marbles should",
+    ] {
+        if let Some(stripped) = rest.strip_prefix(prefix) {
+            rest = stripped.trim_start_matches([':', ',', ' ']).trim();
+        }
+    }
+    rest
+}
+
+fn stem_action_verb(word: &str) -> String {
+    if word == "using" {
+        return "use".into();
+    }
+    if word.len() > 5 && word.ends_with("ing") {
+        let mut stem = word[..word.len() - 3].to_string();
+        if stem.len() > 3 {
+            let mut chars = stem.chars().rev();
+            if let (Some(last), Some(previous)) = (chars.next(), chars.next())
+                && last == previous
+                && !matches!(last, 'a' | 'e' | 'i' | 'o' | 'u')
+            {
+                stem.pop();
+            }
+        }
+        if stem.ends_with('v') || stem.ends_with('s') || stem.ends_with('z') {
+            stem.push('e');
+        }
+        return stem;
+    }
+    if word.len() > 4 && word.ends_with("ies") {
+        return format!("{}y", &word[..word.len() - 3]);
+    }
+    if word.len() > 3 && word.ends_with('s') && !word.ends_with("ss") {
+        return word[..word.len() - 1].to_string();
+    }
+    word.to_string()
+}
+
+/// A conservative imperative-polarity signature. It intentionally recognizes
+/// ordinary owner correction wording ("never use X", "stop using X", "use X")
+/// rather than attempting open-ended natural-language inference.
+fn contradiction_signature(text: &str) -> Option<(bool, Vec<String>)> {
+    let lower = normalize(text)
+        .to_ascii_lowercase()
+        .replace(['\'', '’'], "");
+    let stripped = strip_contradiction_prefixes(&lower);
+    let mut words = stripped
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect::<std::collections::VecDeque<_>>();
+    let mut negative = false;
+    loop {
+        let first = words.front().map(String::as_str)?;
+        match first {
+            "never" | "dont" | "don't" | "not" => {
+                negative = true;
+                words.pop_front();
+            }
+            "do" | "did" | "does" => {
+                words.pop_front();
+                if matches!(words.front().map(String::as_str), Some("not" | "never")) {
+                    negative = true;
+                    words.pop_front();
+                }
+            }
+            "must" | "should" | "shall" | "can" | "could" | "would" | "will" => {
+                words.pop_front();
+                if matches!(words.front().map(String::as_str), Some("not" | "never")) {
+                    negative = true;
+                    words.pop_front();
+                }
+            }
+            "stop" | "quit" | "cease" | "avoid" => {
+                negative = true;
+                words.pop_front();
+            }
+            "no" => {
+                words.pop_front();
+                if matches!(words.front().map(String::as_str), Some("longer")) {
+                    negative = true;
+                    words.pop_front();
+                } else if matches!(words.front().map(String::as_str), Some("need")) {
+                    negative = true;
+                    words.pop_front();
+                    if matches!(words.front().map(String::as_str), Some("to")) {
+                        words.pop_front();
+                    }
+                } else {
+                    negative = true;
+                }
+            }
+            "refrain" => {
+                words.pop_front();
+                if matches!(words.front().map(String::as_str), Some("from")) {
+                    words.pop_front();
+                }
+                negative = true;
+            }
+            "always" | "you" | "just" | "really" | "fucking" | "fuck" => {
+                words.pop_front();
+            }
+            "remember" => {
+                words.pop_front();
+                if matches!(words.front().map(String::as_str), Some("to")) {
+                    words.pop_front();
+                }
+            }
+            "make" => {
+                words.pop_front();
+                if matches!(words.front().map(String::as_str), Some("sure")) {
+                    words.pop_front();
+                }
+            }
+            _ => break,
+        }
+    }
+    if matches!(words.front().map(String::as_str), Some("to")) {
+        words.pop_front();
+    }
+    let mut words = Vec::from(words);
+    words.retain(|word| {
+        !matches!(
+            word.as_str(),
+            "please" | "just" | "really" | "fucking" | "fuck"
+        )
+    });
+    let first = words.first()?;
+    let verb = stem_action_verb(first);
+    if verb.is_empty() {
+        return None;
+    }
+    let mut action = vec![verb];
+    action.extend(words.iter().skip(1).cloned());
+    if let Some(cut) = action
+        .iter()
+        .position(|word| matches!(word.as_str(), "instead" | "rather" | "except" | "unless"))
+    {
+        action.truncate(cut);
+    }
+    action.truncate(12);
+    if action.is_empty() || action.iter().all(|word| word.len() < 2) {
+        return None;
+    }
+    Some((negative, action))
+}
+
+fn actions_match(left: &[String], right: &[String]) -> bool {
+    if left == right {
+        return true;
+    }
+    if left.first() != right.first() {
+        return false;
+    }
+    let (shorter, longer) = if left.len() <= right.len() {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    shorter.len() >= 2 && longer.starts_with(shorter)
+}
+
+fn contradiction_signatures(text: &str) -> Vec<(bool, Vec<String>)> {
+    let Some((negative, action)) = contradiction_signature(text) else {
+        return Vec::new();
+    };
+    let mut signatures = vec![(negative, action.clone())];
+    let lower = normalize(text)
+        .to_ascii_lowercase()
+        .replace(['\'', '’'], "");
+    let words = lower
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if !negative
+        && let Some(marker) = words
+            .iter()
+            .position(|word| matches!(word.as_str(), "instead" | "rather"))
+    {
+        let mut displaced = words.iter().skip(marker + 1).cloned().collect::<Vec<_>>();
+        if matches!(displaced.first().map(String::as_str), Some("of" | "than")) {
+            displaced.remove(0);
+        }
+        displaced.truncate(11);
+        if !displaced.is_empty()
+            && let Some(verb) = action.first().cloned()
+        {
+            let mut negative_action = vec![verb];
+            negative_action.extend(displaced);
+            signatures.push((true, negative_action));
+        }
+    }
+    signatures
+}
+
+/// Whether two rule texts are recognizable contradictory imperatives in either
+/// direction. This deterministic guard is intentionally narrower than semantic
+/// similarity: uncertain pairs are left for owner review instead of guessed at.
+/// Replacement phrasing such as "use rg instead of grep" carries both its
+/// positive rg rule and the implied negative grep rule.
+pub(crate) fn texts_contradict(left: &str, right: &str) -> bool {
+    let left_signatures = contradiction_signatures(left);
+    let right_signatures = contradiction_signatures(right);
+    left_signatures.iter().any(|(left_negative, left_action)| {
+        right_signatures
+            .iter()
+            .any(|(right_negative, right_action)| {
+                left_negative != right_negative && actions_match(left_action, right_action)
+            })
+    })
+}
+
+fn scopes_overlap(left: &str, right: &str) -> bool {
+    left == right || matches!(left, "owner" | "team") || matches!(right, "owner" | "team")
 }
 
 pub fn valid_kind(kind: &str) -> bool {
@@ -109,6 +471,11 @@ pub struct LearnedRule {
     pub last_applied_at: u64,
     #[serde(default)]
     pub last_confirmed_at: u64,
+    /// When the owner activated this rule through batched review. Inferred
+    /// tool tips without this stamp are legacy unreviewed activations and are
+    /// normalized back to proposed on load.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub owner_reviewed_at: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contradicted_by: Vec<String>,
 }
@@ -215,6 +582,9 @@ impl LearningState {
         if text.is_empty() {
             return Err("empty_rule".into());
         }
+        if let Some(reason) = control_guard_violation(&text) {
+            return Err(reason.into());
+        }
         if text.chars().count() > RULE_TEXT_CHARS {
             return Err(format!(
                 "a learned rule is at most {RULE_TEXT_CHARS} characters"
@@ -232,36 +602,66 @@ impl LearningState {
                 );
                 item
             })
+            .filter(|item| !item.quote.trim().is_empty())
             .collect::<Vec<_>>();
         provenance.truncate(RULE_PROVENANCE_LIMIT);
+        if provenance.is_empty() {
+            return Err("missing_rule_provenance".into());
+        }
+        // Owner-stated corrections are the only rules born active. Inferred and
+        // dream-generated candidates enter the batched review as proposed even
+        // if an older caller still asks for active; consolidation or the owner
+        // can activate them later through an explicit status transition.
+        let effective_status = if input.source != "ownerStated" && input.status == "active" {
+            "proposed"
+        } else {
+            input.status.as_str()
+        };
         let key = normalized_key(&text);
-        if let Some(existing) = self.rules.iter_mut().find(|rule| {
+        let existing_index = self.rules.iter().position(|rule| {
             rule.kind == input.kind
                 && rule.scope == input.scope
                 && normalized_key(&rule.text) == key
-        }) {
-            let owner_restatement = input.source == "ownerStated" && input.status == "active";
-            if owner_restatement || (existing.status == "proposed" && input.status == "active") {
-                existing.status = "active".into();
-            }
-            existing.confidence = existing.confidence.max(confidence);
-            if existing.status == "active" || input.status == "active" {
-                existing.last_confirmed_at = now;
-            }
-            for item in provenance {
-                if !existing.provenance.iter().any(|known| {
-                    known.entry_id == item.entry_id
-                        && known.quote == item.quote
-                        && known.at == item.at
-                }) {
-                    existing.provenance.push(item);
+        });
+        if let Some(index) = existing_index {
+            let existing_id = {
+                let existing = &mut self.rules[index];
+                let owner_restatement =
+                    input.source == "ownerStated" && effective_status == "active";
+                if owner_restatement
+                    || (existing.status == "proposed" && effective_status == "active")
+                {
+                    existing.status = "active".into();
                 }
-            }
-            if existing.provenance.len() > RULE_PROVENANCE_LIMIT {
-                let excess = existing.provenance.len() - RULE_PROVENANCE_LIMIT;
-                existing.provenance.drain(..excess);
-            }
-            return Ok(existing.clone());
+                existing.confidence = existing.confidence.max(confidence);
+                if existing.status == "active" || effective_status == "active" {
+                    existing.last_confirmed_at = now;
+                }
+                if owner_restatement {
+                    existing.owner_reviewed_at = now;
+                }
+                for item in provenance {
+                    if !existing.provenance.iter().any(|known| {
+                        known.entry_id == item.entry_id
+                            && known.quote == item.quote
+                            && known.at == item.at
+                    }) {
+                        existing.provenance.push(item);
+                    }
+                }
+                if existing.provenance.len() > RULE_PROVENANCE_LIMIT {
+                    let excess = existing.provenance.len() - RULE_PROVENANCE_LIMIT;
+                    existing.provenance.drain(..excess);
+                }
+                existing.id.clone()
+            };
+            self.reconcile_new_rule(&existing_id);
+            return Ok(self
+                .rules
+                .iter()
+                .find(|rule| rule.id == existing_id)
+                .cloned()
+                .expect("the existing rule remains present"));
         }
         if self.rules.len() >= LEARNING_RULE_LIMIT {
             if let Some(index) = self
@@ -276,7 +676,12 @@ impl LearningState {
                 ));
             }
         }
-        let last_confirmed_at = if input.status == "active" { now } else { 0 };
+        let last_confirmed_at = if effective_status == "active" { now } else { 0 };
+        let owner_reviewed_at = if input.source == "ownerStated" && effective_status == "active" {
+            now
+        } else {
+            0
+        };
         let rule = LearnedRule {
             id: next_id("rule"),
             kind: input.kind,
@@ -285,26 +690,278 @@ impl LearningState {
             provenance,
             source: input.source,
             confidence,
-            status: input.status,
+            status: effective_status.into(),
             uses: 0,
             last_applied_at: 0,
             last_confirmed_at,
+            owner_reviewed_at,
             contradicted_by: Vec::new(),
         };
-        self.rules.push(rule.clone());
+        let id = rule.id.clone();
+        self.rules.push(rule);
+        self.reconcile_new_rule(&id);
+        let rule = self
+            .rules
+            .iter()
+            .find(|rule| rule.id == id)
+            .cloned()
+            .expect("the rule just inserted remains present");
         Ok(rule)
+    }
+
+    fn mark_contradicted_by(rule: &mut LearnedRule, other: &str) -> bool {
+        if other == rule.id || rule.contradicted_by.iter().any(|id| id == other) {
+            return false;
+        }
+        rule.contradicted_by.push(other.to_string());
+        true
+    }
+
+    fn owner_authority(rule: &LearnedRule) -> u64 {
+        if rule.status != "active" {
+            return 0;
+        }
+        if rule.owner_reviewed_at > 0 {
+            return rule.owner_reviewed_at;
+        }
+        if rule.source == "ownerStated" {
+            return rule.last_confirmed_at.max(1);
+        }
+        0
+    }
+
+    /// Reconcile one ordered pair of rules. The right-hand index is the newer
+    /// persisted insertion. A fresh owner-backed active rule supersedes older
+    /// contradictions; otherwise conflicts stay visible through contradictedBy
+    /// rather than being silently preferred.
+    fn reconcile_pair_at(&mut self, left_index: usize, right_index: usize) -> bool {
+        self.reconcile_pair_preferred_at(left_index, right_index, None)
+    }
+
+    fn reconcile_pair_preferred_at(
+        &mut self,
+        left_index: usize,
+        right_index: usize,
+        preferred_index: Option<usize>,
+    ) -> bool {
+        if left_index == right_index
+            || left_index >= self.rules.len()
+            || right_index >= self.rules.len()
+        {
+            return false;
+        }
+        let (left_index, right_index) = if left_index < right_index {
+            (left_index, right_index)
+        } else {
+            (right_index, left_index)
+        };
+        {
+            let left = &self.rules[left_index];
+            let right = &self.rules[right_index];
+            if !matches!(left.status.as_str(), "proposed" | "active")
+                || !matches!(right.status.as_str(), "proposed" | "active")
+                || !scopes_overlap(&left.scope, &right.scope)
+                || !texts_contradict(&left.text, &right.text)
+            {
+                return false;
+            }
+        }
+        let right_authority = Self::owner_authority(&self.rules[right_index]);
+        let left_authority = Self::owner_authority(&self.rules[left_index]);
+        let right_wins = right_authority > left_authority
+            || (right_authority != 0
+                && right_authority == left_authority
+                && preferred_index != Some(left_index));
+        let left_wins = !right_wins && left_authority != 0;
+        let (before, after) = self.rules.split_at_mut(right_index);
+        let left = &mut before[left_index];
+        let right = &mut after[0];
+        let mut changed = false;
+        if right_wins {
+            if left.status != "retired" {
+                left.status = "retired".into();
+                changed = true;
+            }
+            changed |= Self::mark_contradicted_by(left, &right.id.clone());
+        } else if left_wins {
+            if right.status != "retired" {
+                right.status = "retired".into();
+                changed = true;
+            }
+            changed |= Self::mark_contradicted_by(right, &left.id.clone());
+        } else {
+            let left_id = left.id.clone();
+            let right_id = right.id.clone();
+            changed |= Self::mark_contradicted_by(left, &right_id);
+            changed |= Self::mark_contradicted_by(right, &left_id);
+        }
+        changed
+    }
+
+    fn reconcile_new_rule(&mut self, id: &str) -> bool {
+        let Some(index) = self.rules.iter().position(|rule| rule.id == id) else {
+            return false;
+        };
+        let mut changed = false;
+        for other in 0..self.rules.len() {
+            if other != index {
+                changed |= self.reconcile_pair_preferred_at(other, index, Some(index));
+            }
+        }
+        changed
+    }
+
+    /// Normalize rules loaded from older or partially written documents. The
+    /// migration is deliberately deterministic: unsafe active rules are
+    /// rejected, unreviewed inferred tool tips return to the batched proposed
+    /// queue, provenance always has a bounded redacted quote, and contradictory
+    /// owner-backed corrections are resolved in favor of the newest owner-backed
+    /// rule while other conflicts are marked for review.
+    pub fn normalize_guardrails(&mut self) -> bool {
+        let mut changed = false;
+        for rule in &mut self.rules {
+            let normalized_text = glass_redaction::redact_text(&normalize(&rule.text));
+            if normalized_text != rule.text {
+                rule.text = normalized_text;
+                changed = true;
+            }
+            if !rule.confidence.is_finite() {
+                rule.confidence = 0.0;
+                changed = true;
+            }
+            let clamped = rule.confidence.clamp(0.0, 1.0);
+            if clamped != rule.confidence {
+                rule.confidence = clamped;
+                changed = true;
+            }
+            if (!valid_kind(&rule.kind)
+                || !valid_scope(&rule.scope)
+                || !valid_source(&rule.source)
+                || !valid_status(&rule.status)
+                || rule.text.is_empty())
+                && rule.status != "rejected"
+            {
+                rule.status = "rejected".into();
+                changed = true;
+            }
+            if control_guard_violation(&rule.text).is_some() && rule.status != "rejected" {
+                rule.status = "rejected".into();
+                changed = true;
+            }
+            if rule.kind == "toolTip"
+                && rule.source != "ownerStated"
+                && rule.status == "active"
+                && rule.owner_reviewed_at == 0
+            {
+                rule.status = "proposed".into();
+                changed = true;
+            }
+            let mut provenance = rule
+                .provenance
+                .iter()
+                .map(|item| crate::learning::RuleProvenance {
+                    conversation_id: item.conversation_id.clone(),
+                    entry_id: item.entry_id.clone(),
+                    quote: bounded(
+                        &glass_redaction::redact_text(&normalize(&item.quote)),
+                        RULE_QUOTE_CHARS,
+                    ),
+                    at: item.at,
+                })
+                .filter(|item| !item.quote.trim().is_empty())
+                .collect::<Vec<_>>();
+            provenance.truncate(RULE_PROVENANCE_LIMIT);
+            if provenance.is_empty() && !rule.text.is_empty() {
+                // Very old rules predate structured evidence. Quoting the
+                // persisted rule text keeps the review surface honest without
+                // inventing a conversation or owner utterance.
+                provenance.push(RuleProvenance {
+                    quote: bounded(&glass_redaction::redact_text(&rule.text), RULE_QUOTE_CHARS),
+                    at: rule.last_confirmed_at,
+                    ..RuleProvenance::default()
+                });
+            }
+            if provenance != rule.provenance {
+                rule.provenance = provenance;
+                changed = true;
+            }
+            let before = rule.contradicted_by.len();
+            rule.contradicted_by.retain(|id| id != &rule.id);
+            rule.contradicted_by.sort();
+            rule.contradicted_by.dedup();
+            if rule.contradicted_by.len() != before {
+                changed = true;
+            }
+        }
+        for left in 0..self.rules.len() {
+            for right in (left + 1)..self.rules.len() {
+                changed |= self.reconcile_pair_at(left, right);
+            }
+        }
+        changed
+    }
+
+    /// The single batched owner review document for proposed learning. It is
+    /// generated from durable state and contains no per-item prompt cards or
+    /// hidden activation side effects.
+    pub fn review_digest(&self, generated_at: u64) -> LearningDigest {
+        let mut proposed = self
+            .rules
+            .iter()
+            .filter(|rule| rule.status == "proposed")
+            .cloned()
+            .collect::<Vec<_>>();
+        proposed.sort_by(|left, right| {
+            right
+                .confidence
+                .partial_cmp(&left.confidence)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        let total = proposed.len();
+        proposed.truncate(LEARNING_REVIEW_RULE_LIMIT);
+        let text = if total == 0 {
+            "No proposed learned rules are waiting. Proposed learning is reviewed in this batch and never changes permissions or control state.".into()
+        } else if total > LEARNING_REVIEW_RULE_LIMIT {
+            format!(
+                "{total} proposed learned rules are waiting; this batch shows the first {LEARNING_REVIEW_RULE_LIMIT}. Approving or rejecting them never changes permissions or control state."
+            )
+        } else {
+            format!(
+                "{total} proposed learned rules are waiting in this batch. Approving or rejecting them never changes permissions or control state."
+            )
+        };
+        LearningDigest {
+            generated_at,
+            text,
+            proposed_rules: proposed,
+            skill_drafts: self
+                .digest
+                .as_ref()
+                .map(|digest| digest.skill_drafts.clone())
+                .unwrap_or_default(),
+        }
     }
 
     pub fn set_status(&mut self, id: &str, status: &str) -> Option<LearnedRule> {
         if !valid_status(status) {
             return None;
         }
-        let rule = self.rules.iter_mut().find(|rule| rule.id == id)?;
-        rule.status = status.to_string();
-        if status == "active" {
-            rule.last_confirmed_at = now_millis();
+        let index = self.rules.iter().position(|rule| rule.id == id)?;
+        if status == "active" && control_guard_violation(&self.rules[index].text).is_some() {
+            return None;
         }
-        Some(rule.clone())
+        let now = now_millis();
+        {
+            let rule = &mut self.rules[index];
+            rule.status = status.to_string();
+            if status == "active" {
+                rule.last_confirmed_at = now;
+                rule.owner_reviewed_at = now;
+            }
+        }
+        self.reconcile_new_rule(id);
+        self.rules.iter().find(|rule| rule.id == id).cloned()
     }
 
     /// Undo one learned rule. Rules have no permission or control side effects,
@@ -364,7 +1021,7 @@ impl LearningState {
             }],
             source: "inferredFromOutcome".into(),
             confidence: 0.55,
-            status: "active".into(),
+            status: "proposed".into(),
         })
         .is_ok()
             && self.rules.len() != before
@@ -427,7 +1084,11 @@ impl LearningState {
         let mut selected = self
             .rules
             .iter()
-            .filter(|rule| rule.status == "active" && Self::scope_applies(&rule.scope, marble))
+            .filter(|rule| {
+                rule.status == "active"
+                    && control_guard_violation(&rule.text).is_none()
+                    && Self::scope_applies(&rule.scope, marble)
+            })
             .filter_map(|rule| {
                 let relevance = Self::relevance(rule, prompt);
                 (relevance > 0.0).then_some((relevance, rule))
@@ -467,7 +1128,11 @@ impl LearningState {
         let mut rules = self
             .rules
             .iter()
-            .filter(|rule| rule.kind == "toolTip" && rule.status == "active")
+            .filter(|rule| {
+                rule.kind == "toolTip"
+                    && rule.status == "active"
+                    && control_guard_violation(&rule.text).is_none()
+            })
             .filter(|rule| Self::scope_applies(&rule.scope, marble))
             .collect::<Vec<_>>();
         rules.sort_by(|left, right| {
@@ -539,7 +1204,11 @@ mod tests {
             kind: kind.into(),
             scope: scope.into(),
             text: text.into(),
-            provenance: Vec::new(),
+            provenance: vec![RuleProvenance {
+                quote: text.into(),
+                at: 1,
+                ..RuleProvenance::default()
+            }],
             source: source.into(),
             confidence: 0.7,
             status: status.into(),
@@ -743,10 +1412,13 @@ mod tests {
         assert_eq!(rule.kind, "toolTip");
         assert_eq!(rule.scope, "marble:ada");
         assert_eq!(rule.source, "inferredFromOutcome");
+        assert_eq!(rule.status, "proposed");
         assert_eq!(rule.provenance[0].at, 7);
         assert!(!rule.provenance[0].quote.is_empty());
-        assert_eq!(learning.tool_tips_for_marble("ada").len(), 1);
+        assert!(learning.tool_tips_for_marble("ada").is_empty());
         let id = rule.id.clone();
+        assert!(learning.set_status(&id, "active").is_some());
+        assert_eq!(learning.tool_tips_for_marble("ada").len(), 1);
         assert!(learning.set_status(&id, "retired").is_some());
         assert!(learning.tool_tips_for_marble("ada").is_empty());
     }

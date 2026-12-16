@@ -889,9 +889,20 @@ simply truncating the store.
 
 Existing per-Marble tool lessons migrate into this unified rule shape on state
 load. The legacy tool-tip collection remains as a compatibility mirror for the
-current roster API, while new tool lessons are written to both sides and the
-runtime tool manual reads the unified active rules. Clearing a Marble's tool
-tips retires the corresponding unified rules.
+current roster API, while new tool lessons are written to both sides. Inferred
+tool lessons enter as `proposed`: they reach the runtime tool manual only after
+batched owner review or deterministic consolidation activates them. Persisted
+inferred-active lessons from older hosts are normalized back to `proposed` on
+load, while active owner-stated corrections and owner-reviewed activations keep
+their status and provenance. Clearing a Marble's tool tips retires the
+corresponding inferred unified rules without touching owner-stated corrections.
+
+Contradictory imperative rules are reconciled deterministically. A newer active
+owner-backed correction retires the older opposite rule; conflicts without an
+owner-backed winner are marked through `contradictedBy` for batched review.
+Retired memory corrections stay reviewable but are no longer recalled. Memory
+and learning recall rank behavior corrections first, then choose relevant facts
+inside a fixed prompt budget rather than simply truncating insertion order.
 
 Every settled task also writes a bounded `TaskOutcome`: success, failure, or
 abandonment; retry and denied-approval counts; duration; and normalized token
@@ -902,6 +913,7 @@ turn updates its original outcome's redo signal.
 Owner review routes are:
 
 ```text
+GET /api/learning/digest
 GET /api/learning/rules?status=active&scope=team
 POST /api/learning/rules/{id}/status {"status":"active|retired|rejected"}
 POST /api/learning/rules/{id}/undo
@@ -1386,6 +1398,7 @@ recognition rather than falling back to a network service.
 | `/api/connectors/{id}/{action}` | POST | `update`, `delete`, or `test` one connector |
 | `/api/connectors/{id}/grants` | POST | Record a scope grant (`write`, `send`, or `delete`); `/grants/{grantId}/revoke` revokes |
 | `/api/learning/outcomes` | GET | List newest bounded task outcomes (`limit`, default 50) without prompt or approval payloads |
+| `/api/learning/digest` | GET | Read the batched proposed-rule and skill-draft review digest without mutating learning state |
 | `/api/learning/rules` | GET | List durable learned rules (`status` and `scope` filters) with bounded redacted provenance |
 | `/api/learning/rules/{id}/status` | POST | Owner review of one rule (`status` `active`, `retired`, or `rejected`) |
 | `/api/learning/rules/{id}/undo` | POST | Retire one rule and reverse its future prompt application |

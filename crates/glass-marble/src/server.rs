@@ -762,6 +762,7 @@ impl MarbleServer {
             state.ensure_entry_ids();
             crate::turn::separate_stored_reasoning(&mut state);
             state.prune_threads();
+            state.ensure_memory_human_actions();
             parts.events.attach_replies(&mut state);
             for (task, thread) in &state.task_threads {
                 parts
@@ -5760,6 +5761,29 @@ impl MarbleServer {
         };
         if !updated {
             return Response::error(404, "unknown_saved_item");
+        }
+        match action {
+            "confirm-pruning" => {
+                let approved = data["selected"]
+                    .as_array()
+                    .is_some_and(|selected| !selected.is_empty());
+                state.resolve_human_actions(
+                    "memoryConsent",
+                    "memoryConsentId",
+                    id,
+                    if approved { "approved" } else { "declined" },
+                );
+            }
+            "resolve-consent" => {
+                let approved = data["factId"].as_str().is_some_and(|fact| !fact.is_empty());
+                state.resolve_human_actions(
+                    "memoryConsent",
+                    "memoryConsentId",
+                    id,
+                    if approved { "approved" } else { "declined" },
+                );
+            }
+            _ => {}
         }
         state.bump();
         // Reclaim files whose skill is neither live nor restorable any more:

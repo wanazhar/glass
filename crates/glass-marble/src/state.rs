@@ -1988,6 +1988,18 @@ impl ProductState {
             .rev()
             .find(|entry| entry.task_id == reply.task_id && entry.kind == "assistant")
             .map(|entry| entry.id.clone());
+        let prior_consents: Vec<String> = self
+            .memory
+            .consent_requests
+            .iter()
+            .map(|request| request.id.clone())
+            .collect();
+        let prior_pruning: Vec<String> = self
+            .memory
+            .pruning_proposals
+            .iter()
+            .map(|proposal| proposal.id.clone())
+            .collect();
         self.memory.apply_agent_action(
             action,
             crate::memory::KnowledgeTurn {
@@ -1999,6 +2011,148 @@ impl ProductState {
                 recipient: recipient.as_deref(),
             },
         );
+        let consents: Vec<crate::memory::MemoryConsent> = self
+            .memory
+            .consent_requests
+            .iter()
+            .filter(|request| !prior_consents.contains(&request.id))
+            .cloned()
+            .collect();
+        let pruning: Vec<crate::memory::PruningProposal> = self
+            .memory
+            .pruning_proposals
+            .iter()
+            .filter(|proposal| !prior_pruning.contains(&proposal.id))
+            .cloned()
+            .collect();
+        let mut created = false;
+        for request in consents {
+            self.push_memory_share_action(&request, &reply.conversation_id, &reply.task_id);
+            created = true;
+        }
+        for proposal in pruning {
+            self.push_memory_pruning_action(&proposal, &reply.conversation_id, &reply.task_id);
+            created = true;
+        }
+        if created {
+            self.bump();
+        }
+    }
+
+    fn push_memory_share_action(
+        &mut self,
+        request: &crate::memory::MemoryConsent,
+        conversation_id: &str,
+        task_id: &str,
+    ) {
+        self.push_human_action(
+            "memoryConsent",
+            "Memory permission",
+            "Marble is asking permission to use one private memory in this shared thread. Choose the memory to share; nothing is shared automatically.",
+            conversation_id,
+            task_id,
+            json!({
+                "memoryConsentId":request.id,
+                "consentId":request.id,
+                "decision":"shareMemory",
+                "owner":request.owner,
+                "threadId":request.thread_id,
+            }),
+        );
+    }
+
+    fn push_memory_pruning_action(
+        &mut self,
+        proposal: &crate::memory::PruningProposal,
+        conversation_id: &str,
+        task_id: &str,
+    ) {
+        let count = proposal.item_ids.len();
+        self.push_human_action(
+            "memoryConsent",
+            "Memory cleanup",
+            &format!(
+                "Marble proposes forgetting {count} saved {}; review the list before anything is deleted.",
+                if count == 1 { "item" } else { "items" }
+            ),
+            conversation_id,
+            task_id,
+            json!({
+                "memoryConsentId":proposal.id,
+                "pruningId":proposal.id,
+                "decision":"pruneMemory",
+                "owner":proposal.owner,
+                "itemIds":proposal.item_ids,
+            }),
+        );
+    }
+
+    /// Backfill durable inline rows for memory decisions created before the
+    /// rows existed. Rows are keyed by the decision id, never by memory text,
+    /// so private facts do not gain another transcript copy.
+    pub(crate) fn ensure_memory_human_actions(&mut self) {
+        let existing: Vec<String> = self
+            .transcript
+            .iter()
+            .filter(|entry| entry.kind == "memoryConsent")
+            .filter_map(|entry| {
+                entry
+                    .payload
+                    .get("memoryConsentId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        entry
+                            .payload
+                            .get("consentId")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .or_else(|| {
+                        entry
+                            .payload
+                            .get("pruningId")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+            })
+            .collect();
+        let mut created = false;
+        let consents = self.memory.consent_requests.clone();
+        for request in consents {
+            if existing.iter().any(|id| id == &request.id) {
+                continue;
+            }
+            let Some(conversation) = self
+                .tasks
+                .iter()
+                .find(|task| task.id == request.task_id)
+                .map(|task| task.conversation_id.clone())
+            else {
+                continue;
+            };
+            self.push_memory_share_action(&request, &conversation, &request.task_id);
+            created = true;
+        }
+        let proposals = self.memory.pruning_proposals.clone();
+        for proposal in proposals {
+            if existing.iter().any(|id| id == &proposal.id) {
+                continue;
+            }
+            let Some(conversation) = self
+                .tasks
+                .iter()
+                .find(|task| task.id == proposal.task_id)
+                .map(|task| task.conversation_id.clone())
+            else {
+                continue;
+            };
+            self.push_memory_pruning_action(&proposal, &conversation, &proposal.task_id);
+            created = true;
+        }
+        if created {
+            self.bump();
+        }
     }
 
     pub(crate) fn teaching_recipient(&self, owner: &str, prompt: &str) -> Option<String> {
@@ -2808,6 +2962,96 @@ mod tests {
         let restored: super::ProductState = serde_json::from_str(&saved).unwrap();
         assert_eq!(restored.tool_tips["researcher"][0].tip, "attach it in chat");
         assert!(!restored.tool_tips.contains_key("finance"));
+    }
+
+    #[test]
+    fn memory_decisions_create_inline_rows_without_copying_private_facts() {
+        let mut state = super::ProductState::default();
+        state.tasks.push(super::TaskRecord {
+            id: "task-prune".into(),
+            conversation_id: "chat-lead".into(),
+            marble_id: "lead".into(),
+            status: "running".into(),
+            ..Default::default()
+        });
+        let fact = state
+            .memory
+            .remember(
+                "Azhar prefers concise status updates.",
+                "preference",
+                "chat-lead",
+                true,
+                "lead",
+            )
+            .unwrap();
+        let reply = crate::MarbleReply {
+            conversation_id: "chat-lead".into(),
+            task_id: "task-prune".into(),
+            text: "I found one memory to clean up.".into(),
+            reasoning: String::new(),
+            usage: None,
+            cancelled: false,
+            group_action: None,
+            knowledge_action: Some(crate::memory::AgentKnowledgeAction::Prune {
+                item_ids: vec![fact.id.clone()],
+            }),
+        };
+        state.settle_knowledge(&reply, "lead", "clean up memory");
+        let row = state
+            .transcript
+            .iter()
+            .find(|entry| entry.kind == "memoryConsent")
+            .expect("the pruning decision is inline");
+        assert_eq!(row.status.as_deref(), Some("pending"));
+        assert_eq!(row.conversation_id, "chat-lead");
+        assert_eq!(row.task_id, "task-prune");
+        assert_eq!(
+            row.payload["memoryConsentId"].as_str(),
+            row.payload["pruningId"].as_str()
+        );
+        let serialized = row.payload.to_string();
+        assert!(!serialized.contains("concise status updates"));
+
+        state.threads.push(crate::threads::Thread {
+            id: "thread-1".into(),
+            conversation_id: crate::everyone::EVERYONE_CONVERSATION.into(),
+            ..Default::default()
+        });
+        state
+            .task_threads
+            .insert("task-share".into(), "thread-1".into());
+        state.tasks.push(super::TaskRecord {
+            id: "task-share".into(),
+            conversation_id: "everyone-session-thread-1__lead".into(),
+            marble_id: "lead".into(),
+            status: "running".into(),
+            ..Default::default()
+        });
+        state
+            .memory
+            .consent_requests
+            .push(crate::memory::MemoryConsent {
+                id: "consent-test".into(),
+                owner: "lead".into(),
+                thread_id: "thread-1".into(),
+                task_id: "task-share".into(),
+            });
+        state.ensure_memory_human_actions();
+        state.ensure_memory_human_actions();
+        let shares: Vec<_> = state
+            .transcript
+            .iter()
+            .filter(|entry| {
+                entry.kind == "memoryConsent"
+                    && entry.payload["consentId"].as_str() == Some("consent-test")
+            })
+            .collect();
+        assert_eq!(shares.len(), 1, "backfill is idempotent");
+        assert_eq!(
+            shares[0].conversation_id,
+            crate::everyone::EVERYONE_CONVERSATION
+        );
+        assert_eq!(shares[0].thread_id.as_deref(), Some("thread-1"));
     }
 
     #[test]

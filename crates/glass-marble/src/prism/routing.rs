@@ -12,12 +12,12 @@ use crate::state::{HandoffEntry, TranscriptEntry};
 use crate::toolbook;
 use crate::tools::{
     BOARD_UPDATE, BROWSER_SIGN_IN_HANDOFF, CHANNEL_DRAFT, CHANNEL_LIST, CHANNEL_SEND, CHART_CREATE,
-    CONNECTOR_CALL, CONNECTOR_LIST, CONNECTOR_OAUTH_START, MARBLE_ASK, MARBLE_DELEGATE,
-    MARBLE_HANDOFF, MARBLE_LIST, MEMORY_RECALL, MEMORY_REMEMBER, PAGE_CREATE, PAGE_LIST,
-    PAGE_UPDATE, REPLY_ATTACH, ROUTINE_CREATE, ROUTINE_DELETE, ROUTINE_LIST, ROUTINE_UPDATE,
-    SCREEN_CAPTURE, SKILL_RUN, SKILL_SAVE, TASK_CREATE, TASK_LIST, TASK_UPDATE, TOOLS_DESCRIBE,
-    TOOLS_LIST, TOOLS_TIP, TRANSCRIPT_SEARCH, ToolOutcome, ToolScope, WORKER_LIST, WORKER_STEER,
-    WORKER_STOP,
+    CLI_LIST, CLI_READ, CLI_SEND, CLI_START, CLI_STATUS, CLI_STOP, CONNECTOR_CALL, CONNECTOR_LIST,
+    CONNECTOR_OAUTH_START, MARBLE_ASK, MARBLE_DELEGATE, MARBLE_HANDOFF, MARBLE_LIST, MEMORY_RECALL,
+    MEMORY_REMEMBER, PAGE_CREATE, PAGE_LIST, PAGE_UPDATE, REPLY_ATTACH, ROUTINE_CREATE,
+    ROUTINE_DELETE, ROUTINE_LIST, ROUTINE_UPDATE, SCREEN_CAPTURE, SKILL_RUN, SKILL_SAVE,
+    TASK_CREATE, TASK_LIST, TASK_UPDATE, TOOLS_DESCRIBE, TOOLS_LIST, TOOLS_TIP, TRANSCRIPT_SEARCH,
+    ToolOutcome, ToolScope, WORKER_LIST, WORKER_STEER, WORKER_STOP,
 };
 use crate::worker::now_millis;
 use serde_json::{Value, json};
@@ -148,6 +148,10 @@ pub(crate) struct Batch {
     pub everyone_thread: Option<String>,
     pub original_request: String,
     pub briefs: Vec<RoutedBrief>,
+}
+
+fn cli_tool_error(error: crate::cli::CliError) -> ToolOutcome {
+    ToolOutcome::error(format!("{}: {}", error.code(), error.message()))
 }
 
 fn names(list: &[String]) -> String {
@@ -531,6 +535,12 @@ impl PrismPool {
             WORKER_STEER => self.worker_control(&marble, arguments, false),
             WORKER_STOP => self.worker_control(&marble, arguments, true),
             BOARD_UPDATE => self.team_board_update(&marble, arguments),
+            CLI_START => self.cli_start(&marble, scope, arguments),
+            CLI_SEND => self.cli_send(arguments),
+            CLI_READ => self.cli_read(arguments),
+            CLI_STATUS => self.cli_status(arguments),
+            CLI_STOP => self.cli_stop(arguments),
+            CLI_LIST => self.cli_list(),
             name if crate::desktop::DESKTOP_TOOLS.contains(&name) => self
                 .desktop
                 .as_ref()
@@ -561,6 +571,155 @@ impl PrismPool {
                 .publish("", "", "desktop.control", self.desktop_control_payload());
         }
         teach(name, outcome)
+    }
+
+    fn cli_start(&self, marble: &PrismMarble, scope: &ToolScope, arguments: &Value) -> ToolOutcome {
+        let Some(cli) = self.cli_manager() else {
+            return ToolOutcome::error("coding CLI orchestration is unavailable on this host");
+        };
+        let required = |key: &str| -> Result<String, ToolOutcome> {
+            match arguments.get(key).and_then(Value::as_str) {
+                Some(value) if !value.is_empty() => Ok(value.to_string()),
+                _ => Err(ToolOutcome::error(format!("{key} is required"))),
+            }
+        };
+        let optional = |key: &str| -> Result<Option<String>, ToolOutcome> {
+            match arguments.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(value)) if !value.is_empty() => Ok(Some(value.clone())),
+                Some(Value::String(_)) => Ok(None),
+                _ => Err(ToolOutcome::error(format!("{key} must be a string"))),
+            }
+        };
+        let cli_kind = match required("cli") {
+            Ok(value) => value,
+            Err(error) => return error,
+        };
+        let workspace = match required("workspace") {
+            Ok(value) => value,
+            Err(error) => return error,
+        };
+        let prompt = match required("prompt") {
+            Ok(value) => value,
+            Err(error) => return error,
+        };
+        let model = match optional("model") {
+            Ok(value) => value,
+            Err(error) => return error,
+        };
+        let profile = match optional("profile") {
+            Ok(value) => value,
+            Err(error) => return error,
+        };
+        let request = crate::cli::CliCreateRequest {
+            marble_id: marble.id.clone(),
+            conversation_id: (!scope.conversation_id.is_empty())
+                .then(|| scope.conversation_id.clone()),
+            task_id: (!scope.task_id.is_empty()).then(|| scope.task_id.clone()),
+            cli: cli_kind,
+            model,
+            profile,
+            workspace: PathBuf::from(workspace),
+            prompt,
+        };
+        match cli.create(request) {
+            Ok(session) => ToolOutcome::ok(json!({"ok":true,"session":session}).to_string()),
+            Err(error) => cli_tool_error(error),
+        }
+    }
+
+    fn cli_send(&self, arguments: &Value) -> ToolOutcome {
+        let Some(cli) = self.cli_manager() else {
+            return ToolOutcome::error("coding CLI orchestration is unavailable on this host");
+        };
+        let Some(session) = arguments["session"].as_str().filter(|id| !id.is_empty()) else {
+            return ToolOutcome::error("session is required");
+        };
+        let Some(text) = arguments["text"].as_str().filter(|text| !text.is_empty()) else {
+            return ToolOutcome::error("text is required");
+        };
+        match cli.send(session, text) {
+            Ok(session) => ToolOutcome::ok(json!({"ok":true,"session":session}).to_string()),
+            Err(error) => cli_tool_error(error),
+        }
+    }
+
+    fn cli_read(&self, arguments: &Value) -> ToolOutcome {
+        let Some(cli) = self.cli_manager() else {
+            return ToolOutcome::error("coding CLI orchestration is unavailable on this host");
+        };
+        let Some(session) = arguments["session"].as_str().filter(|id| !id.is_empty()) else {
+            return ToolOutcome::error("session is required");
+        };
+        let cursor = match arguments.get("cursor") {
+            None | Some(Value::Null) => None,
+            Some(value) => match value.as_u64() {
+                Some(cursor) => Some(cursor),
+                None => return ToolOutcome::error("cursor must be an unsigned integer"),
+            },
+        };
+        let limit = match arguments.get("limit") {
+            None | Some(Value::Null) => 200,
+            Some(value) => match value.as_u64().and_then(|limit| usize::try_from(limit).ok()) {
+                Some(limit) => limit,
+                None => return ToolOutcome::error("limit must be an unsigned integer"),
+            },
+        };
+        match cli.read(session, cursor, limit) {
+            Ok((session, output)) => {
+                ToolOutcome::ok(json!({"ok":true,"session":session,"output":output}).to_string())
+            }
+            Err(error) => cli_tool_error(error),
+        }
+    }
+
+    fn cli_status(&self, arguments: &Value) -> ToolOutcome {
+        let Some(cli) = self.cli_manager() else {
+            return ToolOutcome::error("coding CLI orchestration is unavailable on this host");
+        };
+        match arguments.get("session") {
+            None | Some(Value::Null) => {
+                let sessions = cli.list(false, None);
+                ToolOutcome::ok(json!({"ok":true,"sessions":sessions}).to_string())
+            }
+            Some(Value::String(id)) if !id.is_empty() => match cli.get(id) {
+                Some(session) => ToolOutcome::ok(json!({"ok":true,"session":session}).to_string()),
+                None => ToolOutcome::error("cli_not_found: CLI session was not found"),
+            },
+            _ => ToolOutcome::error("session must be a string"),
+        }
+    }
+
+    fn cli_stop(&self, arguments: &Value) -> ToolOutcome {
+        let Some(cli) = self.cli_manager() else {
+            return ToolOutcome::error("coding CLI orchestration is unavailable on this host");
+        };
+        let Some(session) = arguments["session"].as_str().filter(|id| !id.is_empty()) else {
+            return ToolOutcome::error("session is required");
+        };
+        let reason = match arguments.get("reason") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(reason)) => Some(reason.as_str()),
+            _ => return ToolOutcome::error("reason must be a string"),
+        };
+        match cli.stop(session, reason) {
+            Ok(session) => ToolOutcome::ok(json!({"ok":true,"session":session}).to_string()),
+            Err(error) => cli_tool_error(error),
+        }
+    }
+
+    fn cli_list(&self) -> ToolOutcome {
+        let Some(cli) = self.cli_manager() else {
+            return ToolOutcome::error("coding CLI orchestration is unavailable on this host");
+        };
+        ToolOutcome::ok(
+            json!({
+                "ok":true,
+                "sessions":cli.list(false,None),
+                "cli":crate::cli::probe_all_cli_quota(),
+            })
+            .to_string(),
+        )
     }
 
     fn routine_create(
@@ -4450,18 +4609,30 @@ mod tests {
 
     fn test_pool(root: &std::path::Path) -> Arc<PrismPool> {
         let store = Arc::new(crate::store::StateStore::in_data_dir(root));
-        Arc::new(PrismPool::new(crate::prism::PrismPoolParts {
-            factory: Arc::new(|| panic!("skill saves never start an engine")),
-            cwd: root.to_path_buf(),
-            sessions: root.join("sessions"),
-            state: Arc::new(std::sync::Mutex::new(crate::state::ProductState::default())),
-            store: Some(store),
-            live: crate::live::LiveStore::in_data_dir(root),
-            events: crate::events::EventBus::default(),
-            cancels: crate::CancelRegistry::default(),
-            approvals: crate::ApprovalInbox::default(),
-            timeout: std::time::Duration::from_secs(1),
-        }))
+        let state = Arc::new(std::sync::Mutex::new(crate::state::ProductState::default()));
+        let events = crate::events::EventBus::default();
+        let terminals = crate::terminal::TerminalManager::new(events.clone(), root.to_path_buf());
+        let cli = crate::cli::CliManager::new(
+            events.clone(),
+            terminals,
+            state.clone(),
+            Some(store.clone()),
+        );
+        Arc::new(
+            PrismPool::new(crate::prism::PrismPoolParts {
+                factory: Arc::new(|| panic!("skill saves never start an engine")),
+                cwd: root.to_path_buf(),
+                sessions: root.join("sessions"),
+                state,
+                store: Some(store),
+                live: crate::live::LiveStore::in_data_dir(root),
+                events,
+                cancels: crate::CancelRegistry::default(),
+                approvals: crate::ApprovalInbox::default(),
+                timeout: std::time::Duration::from_secs(1),
+            })
+            .with_cli_manager(cli),
+        )
     }
 
     fn save_args(files: Value) -> Value {
@@ -4513,6 +4684,49 @@ mod tests {
             updated_at: 1,
             last_error: String::new(),
         }
+    }
+
+    #[test]
+    fn cli_start_binds_the_calling_marble_and_scope_not_caller_supplied_ids() {
+        let root =
+            std::env::temp_dir().join(format!("marble-cli-context-{}", crate::next_request_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let pool = test_pool(&root);
+        let scope = ToolScope::new("chat-cli-context", "task-cli-context");
+
+        let outcome = pool.marble_tool(
+            "marble",
+            &root,
+            &scope,
+            CLI_START,
+            &json!({
+                "cli":"shell",
+                "workspace":root,
+                "prompt":"printf context-probe",
+                "marbleId":"forged-marble",
+                "conversationId":"forged-conversation",
+                "taskId":"forged-task"
+            }),
+        );
+        assert!(!outcome.is_error, "cli.start failed: {outcome:?}");
+        let body: Value = serde_json::from_str(&outcome.text).unwrap();
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["session"]["marbleId"], "marble");
+        assert_eq!(body["session"]["conversationId"], "chat-cli-context");
+        assert_eq!(body["session"]["taskId"], "task-cli-context");
+        let session = body["session"]["id"].as_str().unwrap().to_string();
+        let _ = pool.marble_tool(
+            "marble",
+            &root,
+            &scope,
+            CLI_STOP,
+            &json!({"session":session,"reason":"context test complete"}),
+        );
+        let listed = pool.marble_tool("marble", &root, &scope, CLI_LIST, &json!({}));
+        assert!(!listed.is_error, "cli.list failed: {listed:?}");
+        let listed: Value = serde_json::from_str(&listed.text).unwrap();
+        assert!(listed["sessions"].is_array());
+        assert_eq!(listed["cli"].as_array().map(Vec::len), Some(6));
     }
 
     #[test]

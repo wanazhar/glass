@@ -184,6 +184,8 @@ pub fn is_sensitive_input_tool(tool_name: &str) -> bool {
         "browsercookies",
         "browsersetcookies",
         "browserclearcookies",
+        "clistart",
+        "clisend",
     ];
     PREFIXED_TOOLS
         .iter()
@@ -220,6 +222,7 @@ pub fn is_private_surface_tool(tool_name: &str) -> bool {
         || normalized.starts_with("glassdesktop")
         || normalized.starts_with("browser")
         || normalized.starts_with("desktop")
+        || normalized.ends_with("cliread")
         || matches!(
             normalized.as_str(),
             "navigate"
@@ -330,6 +333,7 @@ fn sensitive_input_key(key: &str) -> Option<&'static str> {
         "text" | "value" => Some("text"),
         "key" | "keys" | "shortcut" => Some("keySequence"),
         "command" => Some("command"),
+        "prompt" => Some("prompt"),
         "expression" => Some("expression"),
         "inputs" => Some("inputValues"),
         _ => None,
@@ -1296,6 +1300,42 @@ mod tests {
             &serde_json::json!({"command":"printf readable-shell-command"}),
         );
         assert_eq!(bash["command"], "printf readable-shell-command");
+    }
+
+    #[test]
+    fn cli_input_and_read_results_never_echo_terminal_content() {
+        for tool in [
+            "glass.cli.start",
+            "glass_cli_start",
+            "glass.cli.send",
+            "glass_cli_send",
+        ] {
+            assert!(is_sensitive_input_tool(tool), "{tool}");
+        }
+        let started = redact_tool_arguments(
+            "glass.cli.start",
+            &serde_json::json!({
+                "cli":"codex",
+                "workspace":"/workspace/safe",
+                "prompt":"implement with this secret prompt",
+                "profile":"codex/work"
+            }),
+        );
+        let encoded = started.to_string();
+        assert!(!encoded.contains("secret prompt"), "{encoded}");
+        assert_eq!(started["prompt"]["kind"], "prompt");
+        assert_eq!(started["workspace"], "/workspace/safe");
+
+        let sent = redact_tool_arguments(
+            "glass.cli.send",
+            &serde_json::json!({"session":"cli-1","text":"typed follow-up secret"}),
+        );
+        assert!(!sent.to_string().contains("typed follow-up"));
+        assert_eq!(sent["text"]["kind"], "text");
+
+        assert!(is_private_surface_tool("glass.cli.read"));
+        let output = redact_tool_result("glass.cli.read", "{\"text\":\"terminal secret\"}", false);
+        assert!(!output.to_string().contains("terminal secret"));
     }
 
     #[test]

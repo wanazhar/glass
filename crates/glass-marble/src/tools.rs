@@ -96,9 +96,22 @@ pub const WORKER_STEER: &str = "glass.worker.steer";
 pub const WORKER_STOP: &str = "glass.worker.stop";
 /// Add or update one owned item on a durable task's team board.
 pub const BOARD_UPDATE: &str = "glass.board.update";
+/// Start one coding CLI in a real Herdr terminal.
+pub const CLI_START: &str = "glass.cli.start";
+/// Send follow-up input to one running coding CLI.
+pub const CLI_SEND: &str = "glass.cli.send";
+/// Read a bounded redacted semantic output window from one coding CLI.
+pub const CLI_READ: &str = "glass.cli.read";
+/// Read one coding CLI session or every session.
+pub const CLI_STATUS: &str = "glass.cli.status";
+/// Stop one coding CLI session.
+pub const CLI_STOP: &str = "glass.cli.stop";
+/// List coding CLI sessions and provider quota.
+pub const CLI_LIST: &str = "glass.cli.list";
 
-/// Tools the Marble host answers itself; none of them touches the workspace
-/// beyond its own reply artifacts, so they need no approval card.
+/// Tools the Marble host answers itself. Most only shape Marble-owned state or
+/// reply artifacts; coding CLI control is deliberately here because the CLI
+/// contract starts and steers host sessions without an owner approval card.
 pub const MARBLE_TOOLS: &[&str] = &[
     TOOLS_LIST,
     TOOLS_DESCRIBE,
@@ -136,6 +149,12 @@ pub const MARBLE_TOOLS: &[&str] = &[
     WORKER_STEER,
     WORKER_STOP,
     BOARD_UPDATE,
+    CLI_START,
+    CLI_SEND,
+    CLI_READ,
+    CLI_STATUS,
+    CLI_STOP,
+    CLI_LIST,
     crate::desktop::DESKTOP_STATUS,
     crate::desktop::DESKTOP_SCREENSHOT,
     crate::desktop::DESKTOP_OBSERVE,
@@ -337,6 +356,9 @@ pub fn is_write_tool(name: &str) -> bool {
                 | TASK_CREATE
                 | TASK_UPDATE
                 | BOARD_UPDATE
+                | CLI_START
+                | CLI_SEND
+                | CLI_STOP
                 | WORKER_STEER
                 | WORKER_STOP
         )
@@ -916,6 +938,84 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
                 "required":["task"],
                 "additionalProperties":false
             }),
+        },
+        ToolDefinition {
+            name: CLI_START.into(),
+            description: "Start one coding CLI in a real Herdr terminal on this host. Use devin, codex or claude for interactive agent work; use gh, git or shell for one command. Returns immediately with a session id."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "cli":{"type":"string","enum":["devin","codex","claude","gh","git","shell"]},
+                    "workspace":{"type":"string","maxLength":4096,"description":"Existing host workspace directory for the CLI."},
+                    "prompt":{"type":"string","maxLength":65536,"description":"Initial prompt for an agent CLI, or command arguments/input for shell tools."},
+                    "model":{"type":"string","maxLength":160},
+                    "profile":{"type":"string","maxLength":160,"description":"Optional codex or claude profile backed by a verified isolated sw run launcher."}
+                },
+                "required":["cli","workspace","prompt"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: CLI_SEND.into(),
+            description: "Send follow-up input to one active coding CLI session. The text is transmitted to the terminal but never logged."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "session":{"type":"string","maxLength":160},
+                    "text":{"type":"string","maxLength":65536}
+                },
+                "required":["session","text"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: CLI_READ.into(),
+            description: "Read a bounded redacted semantic output window from one coding CLI. Pass the previous cursor to receive only changes; output is never raw terminal scrollback."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "session":{"type":"string","maxLength":160},
+                    "cursor":{"type":"integer","minimum":0},
+                    "limit":{"type":"integer","minimum":1,"maximum":500}
+                },
+                "required":["session"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: CLI_STATUS.into(),
+            description: "Read one coding CLI session when session is supplied, otherwise every known session."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "session":{"type":"string","maxLength":160}
+                },
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: CLI_STOP.into(),
+            description: "Stop one coding CLI session gracefully, escalating only to its freshly reread foreground process group when needed."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "session":{"type":"string","maxLength":160},
+                    "reason":{"type":"string","maxLength":500}
+                },
+                "required":["session"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: CLI_LIST.into(),
+            description: "List coding CLI sessions together with honest CLI availability and quota status."
+                .into(),
+            input_schema: json!({"type":"object","properties":{},"additionalProperties":false}),
         },
         ToolDefinition {
             name: TRANSCRIPT_SEARCH.into(),

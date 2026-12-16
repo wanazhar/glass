@@ -462,6 +462,12 @@ impl CliManager {
             prepared.model.as_deref(),
             prepared.profile.as_deref(),
         );
+        if !quota_report.available {
+            return Err(CliError::new(
+                "cli_unavailable",
+                quota_report.message.clone(),
+            ));
+        }
         if quota_report.status == "exceeded" {
             return Err(CliError::new(
                 "cli_quota_exceeded",
@@ -519,7 +525,6 @@ impl CliManager {
                 id.clone(),
                 CliRuntime {
                     agent_name: agent_name.clone(),
-                    submitted_echo_lines: input_echo_lines(&prepared.prompt),
                     ..CliRuntime::default()
                 },
             );
@@ -559,35 +564,36 @@ impl CliManager {
                     "CLI agent has not finished starting",
                 ));
             }
-            self.herdr_json(
-                &[
-                    "agent".into(),
-                    "prompt".into(),
-                    runtime.agent_name.clone(),
-                    text.to_string(),
-                ],
-                HERDR_QUICK_TIMEOUT,
-            )
-            .map_err(|error| {
-                if error.code == "agent_not_found" {
-                    CliError::new("cli_not_running", "CLI agent is no longer running")
-                } else {
-                    error
-                }
-            })?;
             self.remember_submitted_input(id, text);
+            self.submit_agent_prompt(id, &runtime.agent_name, text)
+                .map_err(|error| {
+                    if error.code == "agent_not_found" {
+                        CliError::new("cli_not_running", "CLI agent is no longer running")
+                    } else {
+                        error
+                    }
+                })?;
             self.update_session(id, |session| {
                 session.status = "running".into();
                 session.waiting_reason = "none".into();
             });
         } else {
-            let terminal_id = session.terminal_id.clone().ok_or_else(|| {
-                CliError::new("cli_not_ready", "CLI terminal has not finished starting")
-            })?;
-            self.terminals
-                .write_input(&terminal_id, text.as_bytes())
-                .map_err(|error| CliError::new("cli_terminal_input_failed", error.message()))?;
+            if runtime.herdr_pane_id.is_empty() {
+                return Err(CliError::new(
+                    "cli_not_ready",
+                    "CLI pane has not finished starting",
+                ));
+            }
             self.remember_submitted_input(id, text);
+            self.herdr_json(
+                &[
+                    "pane".into(),
+                    "run".into(),
+                    runtime.herdr_pane_id.clone(),
+                    text.to_string(),
+                ],
+                HERDR_QUICK_TIMEOUT,
+            )?;
         }
         self.get(id)
             .ok_or_else(|| CliError::new("cli_not_found", "CLI session was not found"))
@@ -813,6 +819,7 @@ impl CliManager {
                 .filter(|profile| !profile.is_empty())
             {
                 let command = sw_run_command(&request.cli, profile, &agent_args)?;
+                self.wait_for_shell_vehicle(id, &pane_id)?;
                 self.remember_submitted_input(id, &command);
                 self.herdr_json(
                     &["pane".into(), "run".into(), pane_id.clone(), command],
@@ -822,13 +829,20 @@ impl CliManager {
                 self.update_runtime_ephemeral(id, |runtime| {
                     runtime.agent_name = pane_id.clone();
                 });
-                self.wait_for_detected_agent(id, &agent_target)?
+                self.wait_for_unmanaged_agent(id, &agent_target, &request.cli)?
             } else {
                 if !agent_args.is_empty() {
                     argv.push("--".to_string());
                     argv.extend(agent_args);
                 }
-                self.herdr_json(&argv, HERDR_COMMAND_TIMEOUT)?
+                let started = self.herdr_json(&argv, HERDR_COMMAND_TIMEOUT)?;
+                if !managed_agent_ready(&started) {
+                    return Err(CliError::new(
+                        "cli_start_failed",
+                        "Herdr agent start returned before the managed CLI was interactive",
+                    ));
+                }
+                started
             };
             self.stop_requested_error(id)?;
             if let Some(session_ref) = find_agent_session_id(&started) {
@@ -842,15 +856,8 @@ impl CliManager {
                 });
             }
             if !resume_mode {
-                self.herdr_json(
-                    &[
-                        "agent".into(),
-                        "prompt".into(),
-                        agent_target.clone(),
-                        request.prompt.clone(),
-                    ],
-                    HERDR_QUICK_TIMEOUT,
-                )?;
+                self.remember_submitted_input(id, &request.prompt);
+                self.submit_agent_prompt(id, &agent_target, &request.prompt)?;
                 self.stop_requested_error(id)?;
             }
             self.update_session(id, |session| {
@@ -868,9 +875,8 @@ impl CliManager {
                 "git" => format!("git {}", request.prompt),
                 _ => request.prompt.clone(),
             };
-            if command != request.prompt {
-                self.remember_submitted_input(id, &command);
-            }
+            self.wait_for_shell_vehicle(id, &pane_id)?;
+            self.remember_submitted_input(id, &command);
             self.herdr_json(
                 &["pane".into(), "run".into(), pane_id.clone(), command],
                 HERDR_QUICK_TIMEOUT,
@@ -934,16 +940,182 @@ impl CliManager {
         }
     }
 
-    fn wait_for_detected_agent(&self, id: &str, target: &str) -> Result<Value, CliError> {
+    fn agent_get_value(&self, target: &str) -> Result<Value, CliError> {
+        self.herdr_json(
+            &["agent".into(), "get".into(), target.to_string()],
+            HERDR_QUICK_TIMEOUT,
+        )
+    }
+
+    fn agent_read_text(&self, target: &str, lines: usize) -> Result<String, CliError> {
+        herdr_text(
+            &[
+                "agent".into(),
+                "read".into(),
+                target.to_string(),
+                "--source".into(),
+                "recent-unwrapped".into(),
+                "--lines".into(),
+                lines.to_string(),
+            ],
+            HERDR_QUICK_TIMEOUT,
+        )
+    }
+
+    fn pane_read_text(&self, pane_id: &str, lines: usize) -> Result<String, CliError> {
+        herdr_text(
+            &[
+                "pane".into(),
+                "read".into(),
+                pane_id.to_string(),
+                "--source".into(),
+                "recent-unwrapped".into(),
+                "--lines".into(),
+                lines.to_string(),
+            ],
+            HERDR_QUICK_TIMEOUT,
+        )
+    }
+
+    fn shell_vehicle_ready(&self, pane_id: &str) -> bool {
+        let shell_idle = self
+            .herdr_json(
+                &["pane".into(), "process-info".into(), pane_id.to_string()],
+                HERDR_QUICK_TIMEOUT,
+            )
+            .ok()
+            .and_then(|value| pane_shell_is_idle(&value));
+        if shell_idle != Some(true) {
+            return false;
+        }
+        self.pane_read_text(pane_id, 24)
+            .ok()
+            .is_some_and(|text| text.chars().any(|character| !character.is_whitespace()))
+    }
+
+    fn wait_for_shell_vehicle(&self, id: &str, pane_id: &str) -> Result<(), CliError> {
+        let deadline = Instant::now() + HERDR_COMMAND_TIMEOUT;
+        loop {
+            self.stop_requested_error(id)?;
+            if self.shell_vehicle_ready(pane_id) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(CliError::new(
+                    "cli_not_ready",
+                    "Herdr shell pane did not show a live shell prompt before the startup timeout",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(180));
+        }
+    }
+
+    fn submit_agent_prompt(&self, id: &str, target: &str, text: &str) -> Result<(), CliError> {
+        let before = self
+            .agent_get_value(target)
+            .ok()
+            .map(|value| agent_observation(&value));
+        let before_read = self.agent_read_text(target, 160).unwrap_or_default();
+        let result = self.herdr_json(
+            &[
+                "agent".into(),
+                "prompt".into(),
+                target.to_string(),
+                text.to_string(),
+            ],
+            HERDR_QUICK_TIMEOUT,
+        );
+        match result {
+            Ok(_) => Ok(()),
+            Err(error)
+                if matches!(
+                    error.code(),
+                    "herdr_timeout" | "timeout" | "agent_prompt_stalled"
+                ) =>
+            {
+                self.stop_requested_error(id)?;
+                let reconciled =
+                    self.agent_prompt_confirmed(target, text, before.as_ref(), &before_read);
+                let confirmed = error.code() == "agent_prompt_stalled" || reconciled;
+                if confirmed {
+                    return Ok(());
+                }
+                Err(CliError::new(
+                    "cli_input_uncertain",
+                    format!(
+                        "{}; Herdr reconciliation did not confirm that the input was accepted. Read the session or check status before deciding what to send next; do not retry the same input blindly",
+                        error.message()
+                    ),
+                ))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn agent_prompt_confirmed(
+        &self,
+        target: &str,
+        text: &str,
+        before: Option<&AgentObservation>,
+        before_read: &str,
+    ) -> bool {
+        let after = self
+            .agent_get_value(target)
+            .ok()
+            .map(|value| agent_observation(&value));
+        if let Some(after) = after.as_ref()
+            && let Some(before) = before
+        {
+            if after
+                .completion_seq
+                .zip(before.completion_seq)
+                .is_some_and(|(after, before)| after > before)
+                || after
+                    .state_change_seq
+                    .zip(before.state_change_seq)
+                    .is_some_and(|(after, before)| after > before)
+            {
+                return true;
+            }
+            if !matches!(before.status.as_str(), "working" | "blocked")
+                && matches!(after.status.as_str(), "working" | "blocked")
+            {
+                return true;
+            }
+        }
+        let echo = input_echo_lines(text);
+        if echo.is_empty() {
+            return false;
+        }
+        let before_count = echo_sequence_count(before_read, &echo);
+        let Ok(after_read) = self.agent_read_text(target, 160) else {
+            return false;
+        };
+        echo_sequence_count(&after_read, &echo) > before_count
+    }
+
+    fn wait_for_unmanaged_agent(
+        &self,
+        id: &str,
+        target: &str,
+        expected_kind: &str,
+    ) -> Result<Value, CliError> {
         let deadline = Instant::now() + HERDR_COMMAND_TIMEOUT;
         let args = ["agent".to_string(), "get".to_string(), target.to_string()];
         loop {
             self.stop_requested_error(id)?;
             match self.herdr_json(&args, HERDR_QUICK_TIMEOUT) {
                 Ok(value) => {
-                    let status = find_agent_status(&value).unwrap_or_else(|| "unknown".into());
-                    if matches!(status.as_str(), "idle" | "working" | "blocked" | "done") {
+                    if unmanaged_agent_ready(&value, expected_kind) {
                         return Ok(value);
+                    }
+                    if let Some(actual) = find_agent_kind(&value)
+                        && actual != expected_kind
+                    {
+                        return Err(CliError::new(
+                            "cli_start_failed",
+                            format!("Herdr detected {actual} instead of {expected_kind}"),
+                        ));
                     }
                 }
                 Err(error)
@@ -956,7 +1128,7 @@ impl CliManager {
             if Instant::now() >= deadline {
                 return Err(CliError::new(
                     "herdr_timeout",
-                    "Herdr did not detect the isolated CLI agent before the startup timeout",
+                    "Herdr did not detect the isolated CLI agent in the pane before the startup timeout",
                 ));
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -1252,6 +1424,9 @@ impl CliManager {
             return;
         };
         self.mark_closing(id);
+        if is_agent_cli(&session.cli) && !runtime.agent_name.is_empty() {
+            self.collect_agent_result(id, &runtime.agent_name);
+        }
         if !runtime.herdr_workspace_id.is_empty() {
             let _ = self.herdr_json(
                 &[
@@ -1442,7 +1617,7 @@ impl CliManager {
         self.update_runtime_ephemeral(id, |runtime| {
             runtime.result_collected = true;
         });
-        let Ok(text) = herdr_text(
+        let text = herdr_text(
             &[
                 "agent".into(),
                 "read".into(),
@@ -1453,7 +1628,34 @@ impl CliManager {
                 "160".into(),
             ],
             HERDR_QUICK_TIMEOUT,
-        ) else {
+        )
+        .or_else(|_| {
+            let pane_id = self
+                .lock_inner()
+                .runtime
+                .get(id)
+                .map(|runtime| runtime.herdr_pane_id.clone())
+                .unwrap_or_default();
+            if pane_id.is_empty() {
+                return Err(CliError::new(
+                    "cli_read_failed",
+                    "CLI final output is unavailable",
+                ));
+            }
+            herdr_text(
+                &[
+                    "pane".into(),
+                    "read".into(),
+                    pane_id,
+                    "--source".into(),
+                    "recent-unwrapped".into(),
+                    "--lines".into(),
+                    "160".into(),
+                ],
+                HERDR_QUICK_TIMEOUT,
+            )
+        });
+        let Ok(text) = text else {
             return;
         };
         let redacted = self.sanitized_semantic_output(id, &text);
@@ -2375,6 +2577,7 @@ fn validate_create(mut request: CliCreateRequest) -> Result<CliCreateRequest, Cl
                 "profile is supported only for codex and claude",
             ));
         }
+        split_sw_profile(&request.cli, profile)?;
     }
     Ok(request)
 }
@@ -2444,8 +2647,13 @@ fn shell_quote(value: &str) -> String {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SwRunStyle {
+    /// `sw run <provider> <account> -- <args>` (subswap).
     ProviderFirst,
+    /// `sw run <provider/account> -- <args>`.
+    AccountReference,
+    /// `sw <provider> run <account> -- <args>` (ccswap codex).
     ProviderNested,
+    /// `sw run <account> -- <args>` (ccswap claude).
     ClaudeTopLevel,
 }
 
@@ -2453,6 +2661,7 @@ enum SwRunStyle {
 struct SwRunSupport {
     style: SwRunStyle,
     require_session: bool,
+    qualified_account_refs: bool,
 }
 
 fn sw_help(executable: &Path, args: &[&str]) -> Option<String> {
@@ -2470,31 +2679,189 @@ fn sw_help(executable: &Path, args: &[&str]) -> Option<String> {
     Some(text)
 }
 
+fn usage_positional_token(token: &str) -> Option<String> {
+    let mut token = token
+        .trim_matches(|character| matches!(character, ',' | ';' | ':'))
+        .trim_end_matches("...");
+    while (token.starts_with('[') && token.ends_with(']'))
+        || (token.starts_with('(') && token.ends_with(')'))
+    {
+        token = &token[1..token.len() - 1];
+    }
+    if token.is_empty() || token.starts_with('-') {
+        return None;
+    }
+    let angle = token.starts_with('<') && token.ends_with('>');
+    let inner = token
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .trim_end_matches("...");
+    if inner.is_empty() {
+        return None;
+    }
+    let lower = inner.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "options" | "flags" | "args" | "arguments" | "h" | "help"
+    ) {
+        return None;
+    }
+    let uppercase = inner
+        .chars()
+        .any(|character| character.is_ascii_uppercase())
+        && !inner
+            .chars()
+            .any(|character| character.is_ascii_lowercase());
+    let known = matches!(
+        lower.as_str(),
+        "provider"
+            | "id"
+            | "account"
+            | "account-ref"
+            | "account-reference"
+            | "identifier"
+            | "target"
+            | "num|email"
+    );
+    (angle || uppercase || known).then_some(lower)
+}
+
+struct RunUsageShape {
+    before_run: Vec<String>,
+    positionals: Vec<String>,
+}
+
+fn run_usage_shapes(help: &str) -> Vec<RunUsageShape> {
+    help.lines()
+        .filter(|line| line.trim_start().to_ascii_lowercase().starts_with("usage:"))
+        .filter_map(|line| {
+            let tokens = line.split_whitespace().collect::<Vec<_>>();
+            let run_index = tokens.iter().position(|token| *token == "run")?;
+            let before_run = tokens[..run_index]
+                .iter()
+                .map(|token| {
+                    token
+                        .trim_matches(|character| matches!(character, '[' | ']' | '<' | '>' | ':'))
+                        .to_ascii_lowercase()
+                })
+                .collect();
+            let positionals = tokens[run_index + 1..]
+                .iter()
+                .filter_map(|token| usage_positional_token(token))
+                .collect();
+            Some(RunUsageShape {
+                before_run,
+                positionals,
+            })
+        })
+        .collect()
+}
+
+fn sw_account_positional(token: &str) -> bool {
+    matches!(
+        token,
+        "id" | "account"
+            | "account-ref"
+            | "account-reference"
+            | "identifier"
+            | "target"
+            | "num|email"
+    )
+}
+
+fn sw_help_has_flag(help: &str, flag: &str) -> bool {
+    help.split_whitespace().any(|token| {
+        token.trim_matches(|character| matches!(character, '[' | ']' | '(' | ')' | ',' | '.'))
+            == flag
+    })
+}
+
+fn sw_help_proves_qualified_account_ref(help: &str) -> bool {
+    let lower = help.to_ascii_lowercase();
+    [
+        "<provider>/<id>",
+        "<provider>/<account>",
+        "provider/id",
+        "provider/account",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn detect_sw_run_support(
+    cli: &str,
+    top_help: Option<&str>,
+    nested_help: Option<&str>,
+) -> Option<SwRunSupport> {
+    if let Some(help) = top_help {
+        let shapes = run_usage_shapes(help);
+        let require_session = sw_help_has_flag(help, "--require-session");
+        let qualified_account_refs = sw_help_proves_qualified_account_ref(help);
+        if shapes.iter().any(|shape| {
+            shape.positionals.len() >= 2
+                && shape.positionals[0] == "provider"
+                && sw_account_positional(&shape.positionals[1])
+        }) {
+            return Some(SwRunSupport {
+                style: SwRunStyle::ProviderFirst,
+                require_session,
+                qualified_account_refs,
+            });
+        }
+        if qualified_account_refs
+            && shapes.iter().any(|shape| {
+                shape
+                    .positionals
+                    .first()
+                    .is_some_and(|token| sw_account_positional(token))
+            })
+        {
+            return Some(SwRunSupport {
+                style: SwRunStyle::AccountReference,
+                require_session,
+                qualified_account_refs: true,
+            });
+        }
+        if cli == "claude"
+            && help.to_ascii_lowercase().contains("claude")
+            && shapes.iter().any(|shape| {
+                shape
+                    .positionals
+                    .first()
+                    .is_some_and(|token| sw_account_positional(token))
+            })
+        {
+            return Some(SwRunSupport {
+                style: SwRunStyle::ClaudeTopLevel,
+                require_session,
+                qualified_account_refs,
+            });
+        }
+    }
+    let help = nested_help?;
+    let require_session = sw_help_has_flag(help, "--require-session");
+    let qualified_account_refs = sw_help_proves_qualified_account_ref(help);
+    run_usage_shapes(help)
+        .iter()
+        .any(|shape| {
+            shape.before_run.iter().any(|token| token == cli)
+                && shape
+                    .positionals
+                    .first()
+                    .is_some_and(|token| sw_account_positional(token))
+        })
+        .then_some(SwRunSupport {
+            style: SwRunStyle::ProviderNested,
+            require_session,
+            qualified_account_refs,
+        })
+}
+
 fn sw_run_support(cli: &str) -> Option<SwRunSupport> {
     let executable = executable_path("sw")?;
-    let top_help = sw_help(&executable, &["run", "--help"]).unwrap_or_default();
-    let top_lower = top_help.to_ascii_lowercase();
-    if top_lower.contains("provider") && top_lower.contains(cli) {
-        return Some(SwRunSupport {
-            style: SwRunStyle::ProviderFirst,
-            require_session: top_lower.contains("--require-session"),
-        });
-    }
-    if cli == "claude" && top_lower.contains("claude") && !top_lower.contains("provider") {
-        return Some(SwRunSupport {
-            style: SwRunStyle::ClaudeTopLevel,
-            require_session: top_lower.contains("--require-session"),
-        });
-    }
-    let nested = sw_help(&executable, &[cli, "run", "--help"])?;
-    let nested_lower = nested.to_ascii_lowercase();
-    if nested_lower.contains("run") {
-        return Some(SwRunSupport {
-            style: SwRunStyle::ProviderNested,
-            require_session: nested_lower.contains("--require-session"),
-        });
-    }
-    None
+    let top_help = sw_help(&executable, &["run", "--help"]);
+    let nested_help = sw_help(&executable, &[cli, "run", "--help"]);
+    detect_sw_run_support(cli, top_help.as_deref(), nested_help.as_deref())
 }
 
 fn ensure_sw_profile_launcher(cli: &str) -> Result<(), CliError> {
@@ -2507,6 +2874,39 @@ fn ensure_sw_profile_launcher(cli: &str) -> Result<(), CliError> {
             "the installed sw command does not expose a verified isolated run launcher for {cli}"
         ),
     ))
+}
+
+fn split_sw_profile<'a>(cli: &str, profile: &'a str) -> Result<(bool, &'a str), CliError> {
+    if let Some((provider, account)) = profile.split_once('/') {
+        if provider != cli || account.is_empty() || account.contains('/') {
+            return Err(CliError::new(
+                "invalid_cli_profile",
+                format!("profile must be a bare account reference or {cli}/<account>"),
+            ));
+        }
+        return Ok((true, account));
+    }
+    Ok((false, profile))
+}
+
+fn sw_account_argument(
+    cli: &str,
+    profile: &str,
+    support: SwRunSupport,
+) -> Result<String, CliError> {
+    let (qualified, bare) = split_sw_profile(cli, profile)?;
+    if qualified && !support.qualified_account_refs {
+        return Err(CliError::new(
+            "cli_profile_unavailable",
+            format!(
+                "the installed sw isolated run launcher for {cli} does not document provider-qualified account references"
+            ),
+        ));
+    }
+    Ok(match support.style {
+        SwRunStyle::AccountReference if !qualified => format!("{cli}/{bare}"),
+        _ => profile.to_string(),
+    })
 }
 
 fn sw_run_command(cli: &str, profile: &str, agent_args: &[String]) -> Result<String, CliError> {
@@ -2524,21 +2924,22 @@ fn sw_run_command(cli: &str, profile: &str, agent_args: &[String]) -> Result<Str
             "sw is not installed on this host",
         )
     })?;
+    let account = sw_account_argument(cli, profile, support)?;
     let mut words = vec![shell_quote(&executable.display().to_string())];
     match support.style {
         SwRunStyle::ProviderFirst => {
             words.push("run".into());
             words.push(shell_quote(cli));
-            words.push(shell_quote(profile));
+            words.push(shell_quote(&account));
+        }
+        SwRunStyle::AccountReference | SwRunStyle::ClaudeTopLevel => {
+            words.push("run".into());
+            words.push(shell_quote(&account));
         }
         SwRunStyle::ProviderNested => {
             words.push(shell_quote(cli));
             words.push("run".into());
-            words.push(shell_quote(profile));
-        }
-        SwRunStyle::ClaudeTopLevel => {
-            words.push("run".into());
-            words.push(shell_quote(profile));
+            words.push(shell_quote(&account));
         }
     }
     if support.require_session {
@@ -2804,6 +3205,118 @@ fn find_herdr_terminal_id(value: &Value) -> Option<String> {
                 && !id.is_empty()
             {
                 return Some(id.to_string());
+            }
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone, Default)]
+struct AgentObservation {
+    status: String,
+    state_change_seq: Option<u64>,
+    completion_seq: Option<u64>,
+}
+
+fn agent_observation(value: &Value) -> AgentObservation {
+    AgentObservation {
+        status: find_agent_status(value).unwrap_or_else(|| "unknown".into()),
+        state_change_seq: find_state_change_seq(value),
+        completion_seq: find_completion_seq(value),
+    }
+}
+
+fn echo_sequence_count(output: &str, echo_lines: &[String]) -> usize {
+    if echo_lines.is_empty() {
+        return 0;
+    }
+    let needle = echo_lines.join("\n");
+    if needle.is_empty() {
+        return 0;
+    }
+    output.match_indices(&needle).count()
+}
+
+fn find_state_change_seq(value: &Value) -> Option<u64> {
+    for container in [
+        value.get("result").and_then(|value| value.get("agent")),
+        value.get("result"),
+        value.get("agent"),
+        Some(value),
+    ] {
+        let Some(container) = container else {
+            continue;
+        };
+        for key in ["state_change_seq", "stateChangeSeq"] {
+            if let Some(sequence) = container.get(key).and_then(Value::as_u64) {
+                return Some(sequence);
+            }
+        }
+    }
+    None
+}
+
+fn managed_agent_ready(value: &Value) -> bool {
+    find_launch_pending(value) != Some(true) && find_interactive_ready(value) == Some(true)
+}
+
+fn unmanaged_agent_ready(value: &Value, expected_kind: &str) -> bool {
+    find_agent_kind(value).as_deref() == Some(expected_kind)
+        && matches!(
+            find_agent_status(value).as_deref(),
+            Some("idle" | "working" | "blocked" | "done")
+        )
+}
+
+fn find_agent_kind(value: &Value) -> Option<String> {
+    for container in [
+        value.get("result").and_then(|value| value.get("agent")),
+        value.get("result"),
+        value.get("agent"),
+        Some(value),
+    ] {
+        let Some(container) = container else {
+            continue;
+        };
+        if let Some(kind) = container.get("agent").and_then(Value::as_str) {
+            return Some(kind.to_string());
+        }
+    }
+    None
+}
+
+fn find_launch_pending(value: &Value) -> Option<bool> {
+    for container in [
+        value.get("result").and_then(|value| value.get("agent")),
+        value.get("result"),
+        value.get("agent"),
+        Some(value),
+    ] {
+        let Some(container) = container else {
+            continue;
+        };
+        for key in ["launch_pending", "launchPending"] {
+            if let Some(pending) = container.get(key).and_then(Value::as_bool) {
+                return Some(pending);
+            }
+        }
+    }
+    None
+}
+
+fn find_interactive_ready(value: &Value) -> Option<bool> {
+    for container in [
+        value.get("result").and_then(|value| value.get("agent")),
+        value.get("result"),
+        value.get("agent"),
+        Some(value),
+    ] {
+        let Some(container) = container else {
+            continue;
+        };
+        for key in ["interactive_ready", "interactiveReady"] {
+            if let Some(ready) = container.get(key).and_then(Value::as_bool) {
+                return Some(ready);
             }
         }
     }
@@ -3185,6 +3698,103 @@ mod tests {
         let (window, truncated) = bounded_lines("one\ntwo\nthree\nfour\n", 2);
         assert_eq!(window, "three\nfour\n");
         assert!(truncated);
+    }
+
+    #[test]
+    fn readiness_rules_split_managed_and_unmanaged_agents() {
+        let managed = serde_json::json!({"result":{"agent":{
+            "agent":"codex",
+            "agent_status":"done",
+            "interactive_ready":true
+        }}});
+        assert!(managed_agent_ready(&managed));
+        let pending = serde_json::json!({"result":{"agent":{
+            "agent":"codex",
+            "agent_status":"idle",
+            "interactive_ready":true,
+            "launch_pending":true
+        }}});
+        assert!(!managed_agent_ready(&pending));
+        let not_interactive = serde_json::json!({"result":{"agent":{
+            "agent":"codex",
+            "agent_status":"idle"
+        }}});
+        assert!(!managed_agent_ready(&not_interactive));
+
+        let unmanaged_done = serde_json::json!({"result":{"agent":{
+            "agent":"codex",
+            "agent_status":"done"
+        }}});
+        assert!(unmanaged_agent_ready(&unmanaged_done, "codex"));
+        assert!(!unmanaged_agent_ready(&unmanaged_done, "claude"));
+        let unmanaged_unknown = serde_json::json!({"result":{"agent":{
+            "agent":"codex",
+            "agent_status":"unknown"
+        }}});
+        assert!(!unmanaged_agent_ready(&unmanaged_unknown, "codex"));
+        let unmanaged_blocked = serde_json::json!({"result":{"agent":{
+            "agent":"codex",
+            "agent_status":"blocked"
+        }}});
+        assert!(unmanaged_agent_ready(&unmanaged_blocked, "codex"));
+    }
+
+    #[test]
+    fn subswap_run_shape_uses_exact_provider_and_account_positionals() {
+        let help = "Launch isolated.\nUsage: subswap run [OPTIONS] <PROVIDER> <ID> [ARGS]...\n\nArguments:\n  <PROVIDER>  Provider to launch\n  <ID>        Account index, id, label, or `<provider>/<id>`\n";
+        let support =
+            detect_sw_run_support("codex", Some(help), None).expect("provider-first subswap shape");
+        assert_eq!(support.style, SwRunStyle::ProviderFirst);
+        assert!(support.qualified_account_refs);
+        assert_eq!(
+            sw_account_argument("codex", "backup", support).unwrap(),
+            "backup"
+        );
+        assert_eq!(
+            sw_account_argument("codex", "codex/backup", support).unwrap(),
+            "codex/backup"
+        );
+
+        let prose = "Usage: subswap run [OPTIONS]\nProvider codex is mentioned only in prose.";
+        assert!(detect_sw_run_support("codex", Some(prose), None).is_none());
+    }
+
+    #[test]
+    fn account_reference_run_shape_normalizes_only_documented_bare_profiles() {
+        let help = "Usage: sw run [OPTIONS] <ACCOUNT> [ARGS]...\n\nArguments:\n  <ACCOUNT>  Account index, id, label, or `<provider>/<id>`\n";
+        let support =
+            detect_sw_run_support("codex", Some(help), None).expect("account-reference shape");
+        assert_eq!(support.style, SwRunStyle::AccountReference);
+        assert_eq!(
+            sw_account_argument("codex", "backup", support).unwrap(),
+            "codex/backup"
+        );
+        assert_eq!(
+            sw_account_argument("codex", "codex/backup", support).unwrap(),
+            "codex/backup"
+        );
+    }
+
+    #[test]
+    fn ccswap_nested_and_claude_run_shapes_are_not_substring_guesses() {
+        let claude =
+            "Run Claude.\nusage: ccswap run [-h] [--require-session] [--] [NUM|EMAIL] ...\n";
+        let support =
+            detect_sw_run_support("claude", Some(claude), None).expect("top-level Claude shape");
+        assert_eq!(support.style, SwRunStyle::ClaudeTopLevel);
+        assert!(support.require_session);
+
+        let codex =
+            "usage: ccswap codex run [-h] [--require-session] [--shared] [--] [NUM|EMAIL] ...\n";
+        let support =
+            detect_sw_run_support("codex", None, Some(codex)).expect("nested Codex shape");
+        assert_eq!(support.style, SwRunStyle::ProviderNested);
+        assert!(support.require_session);
+        assert!(sw_account_argument("codex", "codex/backup", support).is_err());
+        assert_eq!(
+            sw_account_argument("codex", "backup", support).unwrap(),
+            "backup"
+        );
     }
 
     #[test]

@@ -118,6 +118,10 @@ impl MarbleServer {
                     && status.as_deref().is_none_or(|wanted| {
                         if wanted == "active" {
                             matches!(task.status.as_str(), "queued" | "running")
+                        } else if wanted == "succeeded" {
+                            task.status == "completed"
+                        } else if wanted == "failed" {
+                            matches!(task.status.as_str(), "failed" | "interrupted")
                         } else {
                             task.status == wanted
                         }

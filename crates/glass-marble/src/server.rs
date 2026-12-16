@@ -2222,6 +2222,15 @@ impl MarbleServer {
             .map(str::trim)
             .filter(|connector| !connector.is_empty())
             .map(str::to_owned);
+        let origins = match crate::connectors::normalize_credential_origins(parsed.get("origins")) {
+            Ok(origins) => origins,
+            Err(error) => {
+                return Response::json(
+                    400,
+                    json!({"error":"invalid_credential_origins","message":error}),
+                );
+            }
+        };
         let metadata = {
             let guard = self.lock_state();
             if let Some(owner) = owner.as_deref()
@@ -2240,6 +2249,7 @@ impl MarbleServer {
                 owner,
                 connector,
                 parsed["expiresAt"].as_u64(),
+                origins,
             ) {
                 Ok(metadata) => metadata,
                 Err(error) => {
@@ -2296,6 +2306,28 @@ impl MarbleServer {
         {
             return Response::error(404, "unknown_credential");
         }
+        let updated_label = if let Some(label) = parsed["label"].as_str() {
+            let label = label.trim();
+            if label.is_empty() || label.chars().count() > 160 {
+                return Response::json(400, json!({"error":"invalid_credential_label"}));
+            }
+            Some(label.to_string())
+        } else {
+            None
+        };
+        let updated_origins = if parsed.get("origins").is_some() {
+            match crate::connectors::normalize_credential_origins(parsed.get("origins")) {
+                Ok(origins) => Some(origins),
+                Err(error) => {
+                    return Response::json(
+                        400,
+                        json!({"error":"invalid_credential_origins","message":error}),
+                    );
+                }
+            }
+        } else {
+            None
+        };
         if let Some(secret) = new_secret {
             let vault = match self.open_vault() {
                 Ok(vault) => vault,
@@ -2319,12 +2351,8 @@ impl MarbleServer {
             else {
                 return Response::error(404, "unknown_credential");
             };
-            if let Some(label) = parsed["label"].as_str() {
-                let label = label.trim();
-                if label.is_empty() || label.chars().count() > 160 {
-                    return Response::json(400, json!({"error":"invalid_credential_label"}));
-                }
-                credential.label = label.to_string();
+            if let Some(label) = updated_label {
+                credential.label = label;
             }
             if let Some(expires) = parsed.get("expiresAt") {
                 credential.expires_at = if expires.is_null() {
@@ -2332,6 +2360,9 @@ impl MarbleServer {
                 } else {
                     expires.as_u64()
                 };
+            }
+            if let Some(origins) = updated_origins {
+                credential.origins = origins;
             }
             credential.updated_at = crate::worker::now_millis();
             let cloned = credential.clone();
@@ -6902,6 +6933,7 @@ impl MarbleServer {
                 Some(routine.marble_id.clone()),
                 None,
                 None,
+                Vec::new(),
             ) {
                 Ok(metadata) => metadata,
                 Err(message) => {
@@ -9620,16 +9652,29 @@ This turn retries stopped work. Use every captured teammate result below instead
                 };
                 let outcome = {
                     let mut guard = self.lock_state();
-                    let outcome = if scope_kind == crate::control::GrantScopeKind::App
+                    let category = pending.category.as_deref();
+                    let marble = pending.agent_id.as_deref().unwrap_or("marble");
+                    let outcome = if !pending.rememberable {
+                        Err("this approval category cannot be remembered".into())
+                    } else if scope_kind == crate::control::GrantScopeKind::App
                         && scope.trim().is_empty()
                     {
                         Err("an app grant requires a resolved focused application".into())
+                    } else if category == Some("sign_in")
+                        && !crate::browser_secrets::has_browser_fill_credential(
+                            &guard, marble, &scope,
+                        )
+                    {
+                        Err("sign-in can be remembered only with a vault credential bound to this origin".into())
                     } else {
-                        guard.control.grant_scoped_with_expiry(
-                            &pending.tool,
+                        let risk = category
+                            .filter(|category| matches!(*category, "sign_in" | "irreversible"));
+                        guard.control.grant_scoped_with_expiry_and_risk(
+                            &crate::control::approval_grant_tool(&pending.tool, category),
                             scope_kind,
                             &scope,
                             session_expiry,
+                            risk,
                         )
                     };
                     if outcome.is_ok() {

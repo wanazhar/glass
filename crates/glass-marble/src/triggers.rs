@@ -1596,6 +1596,7 @@ mod tests {
             Some("researcher".into()),
             None,
             None,
+            Vec::new(),
         )
         .unwrap();
         let reference = credential.secret_ref.clone();
@@ -1615,6 +1616,7 @@ mod tests {
             Some("researcher".into()),
             None,
             None,
+            Vec::new(),
         )
         .unwrap();
         let input = json!({

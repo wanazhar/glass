@@ -2893,10 +2893,19 @@ impl PrismPool {
             return Ok(engine);
         }
         let browser_profile = self.browser_profile_name(&marble.id);
+        let browser_secret_access = self.store.as_ref().map(|store| {
+            let marble_id = marble.id.clone();
+            Arc::new(crate::browser_secrets::BrowserSecretStore::new(
+                Arc::clone(&self.state),
+                Arc::clone(store),
+                move || marble_id.clone(),
+            )) as Arc<dyn crate::browser_secrets::BrowserSecretAccess>
+        });
         let router = ToolRouter::new(root)
             .map_err(|error| format!("cannot open {}'s workspace: {error}", marble.name))?
             .with_browser_opt(self.browser.clone())
             .with_browser_session(Some(browser_profile), self.desktop.is_some())
+            .with_browser_secret_access(browser_secret_access)
             .with_desktop(self.desktop.clone())
             .with_marble({
                 let pool = Arc::downgrade(self);

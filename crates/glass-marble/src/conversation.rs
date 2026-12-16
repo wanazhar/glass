@@ -957,9 +957,10 @@ fn runtime_initialize_params(storage_dir: &Path) -> Value {
 
 /// Answer an exact-operation approval without a card when the owner's own
 /// settings already settled it: either the autonomy category is one the owner
-/// no longer wants to be asked about, or this exact operation in this category
-/// was approved with remember before. Mandatory-review categories — payment
-/// and sign-in — always show the card, and nothing here can auto-approve them.
+/// no longer wants to be asked about, or this exact operation in a memory-safe
+/// category was approved with remember before. Payment, sign-in and sending as
+/// the owner always show the card here; deletion can follow owner autonomy but
+/// cannot use remembered-operation memory.
 fn settled_approval_response(
     frame: &Value,
     control: &crate::control::ControlState,
@@ -2653,12 +2654,15 @@ impl Conversation {
                     .collect()
             })
             .unwrap_or_default();
+        let secret_names =
+            crate::browser_secrets::available_secret_names(state, &self.knowledge_owner);
         crate::toolbook::manual(&crate::toolbook::ManualInput {
             name: &self.speaker,
             is_lead: self.is_lead,
             tools: &tools,
             others: &others,
             tips: &tips,
+            secret_names: &secret_names,
             budget: &crate::turn::budget_note(),
             group_round,
             pebbles: card
@@ -4842,7 +4846,7 @@ impl Conversation {
                         &call.name,
                         browser_snapshot_failed,
                         risk.as_ref(),
-                        sign_in.as_ref(),
+                        self.router.browser_origin_has_vault_credential(&path),
                         desktop_app.as_deref(),
                     );
                     let card_detail = risk
@@ -5095,8 +5099,8 @@ impl Conversation {
                 }
             }
         };
-        if decision == "allowed" {
-            self.note_grant_use(&call.name, &path);
+        if matches!(decision, "allowed" | "approved") {
+            self.note_grant_use(&call.name, &path, risk.as_ref());
         }
         (approval, reason)
     }
@@ -5134,6 +5138,26 @@ impl Conversation {
         {
             return Verdict::Ask;
         }
+        let remembered_risk = risk.and_then(|risk| {
+            if !matches!(risk.category.as_str(), "sign_in" | "irreversible") {
+                return None;
+            }
+            if risk.category == "sign_in" && !self.router.browser_origin_has_vault_credential(path)
+            {
+                return None;
+            }
+            let product = self.product.as_ref()?;
+            let state = product.lock().unwrap_or_else(|error| error.into_inner());
+            state
+                .control
+                .risk_grant(tool, path, &risk.category)
+                .map(|grant| grant.id.clone())
+        });
+        if let Some(grant) = remembered_risk {
+            return Verdict::Allow {
+                reason: format!("remembered approval {grant} covers this scoped risk"),
+            };
+        }
         if risk.is_some_and(|risk| autonomy.asks_for(&risk.category)) {
             return Verdict::Ask;
         }
@@ -5149,17 +5173,6 @@ impl Conversation {
             return Verdict::Allow {
                 reason: reason.into(),
             };
-        }
-        if matches!(
-            tool,
-            crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
-        ) && risk.is_some_and(|risk| {
-            matches!(
-                risk.category.as_str(),
-                "delete" | "send_as_user" | "irreversible" | "payment" | "sign_in"
-            )
-        }) {
-            return Verdict::Ask;
         }
         if let Some(product) = &self.product {
             let state = product.lock().unwrap_or_else(|error| error.into_inner());
@@ -5212,12 +5225,21 @@ impl Conversation {
         state.bump();
     }
 
-    fn note_grant_use(&self, tool: &str, path: &str) {
+    fn note_grant_use(
+        &self,
+        tool: &str,
+        path: &str,
+        risk: Option<&crate::control::BrowserActionRisk>,
+    ) {
         let Some(product) = &self.product else {
             return;
         };
         let mut state = product.lock().unwrap_or_else(|error| error.into_inner());
-        state.control.use_grants(tool, path);
+        let category = risk.and_then(|risk| {
+            matches!(risk.category.as_str(), "sign_in" | "irreversible")
+                .then_some(risk.category.as_str())
+        });
+        state.control.use_grants_with_risk(tool, path, category);
     }
 
     pub(crate) fn shutdown_handle(&self) -> Arc<AtomicBool> {
@@ -5567,22 +5589,31 @@ fn approval_rememberable(
     tool: &str,
     browser_snapshot_failed: bool,
     risk: Option<&crate::control::BrowserActionRisk>,
-    _sign_in: Option<&ApprovalSignIn>,
+    origin_has_vault_credential: bool,
     desktop_app: Option<&str>,
 ) -> bool {
-    let mandatory_browser_risk = tool.starts_with("glass.browser.")
-        && risk.is_some_and(|risk| matches!(risk.category.as_str(), "sign_in" | "payment"));
-    let mandatory_desktop_risk = matches!(
+    if browser_snapshot_failed {
+        return false;
+    }
+    if let Some(risk) = risk {
+        match risk.category.as_str() {
+            // Money, deletion and acting as the owner are deliberately fresh
+            // decisions every time, regardless of surface or client behavior.
+            "payment" | "delete" | "send_as_user" => return false,
+            // Browser sign-in may be remembered only for an origin where the
+            // vault already holds a usable record. Desktop sign-in has no such
+            // origin binding, so it remains a fresh owner decision.
+            "sign_in" => {
+                return tool.starts_with("glass.browser.") && origin_has_vault_credential;
+            }
+            "irreversible" | "desktop_control" => {}
+            _ => return false,
+        }
+    }
+    !matches!(
         tool,
         crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
-    ) && risk.is_some_and(|risk| risk.category != "desktop_control");
-    !browser_snapshot_failed
-        && !mandatory_browser_risk
-        && !mandatory_desktop_risk
-        && (!matches!(
-            tool,
-            crate::desktop::DESKTOP_ACT | crate::desktop::DESKTOP_INPUT
-        ) || desktop_app.is_some())
+    ) || desktop_app.is_some()
 }
 
 fn is_shell_or_code_tool(name: &str) -> bool {
@@ -5752,6 +5783,7 @@ mod tests {
                 created_at: 0,
                 uses: 0,
                 expires_at: None,
+                risk: None,
             });
             assert!(matches!(
                 control.classify(tool, "ghostty.com.mitchellh.ghostty"),
@@ -5985,28 +6017,30 @@ mod tests {
     #[test]
     fn destructive_desktop_cards_keep_the_command_while_external_copy_does_not() {
         let arguments = serde_json::json!({
-            "action":"text",
-            "text":"rm -rf ~",
+            "command":"rm -rf ~",
             "app":"Terminal",
         });
         let risk = crate::control::classify_desktop_action_with_target(
-            crate::desktop::DESKTOP_INPUT,
+            crate::desktop::DESKTOP_LAUNCH_APP,
             &arguments,
-            None,
+            Some("Terminal"),
         )
-        .expect("destructive desktop input is classified");
+        .expect("destructive desktop launch is classified");
         assert_eq!(risk.category, "delete");
 
-        let card =
-            super::approval_card_detail_for_event(crate::desktop::DESKTOP_INPUT, "Terminal", &risk);
+        let card = super::approval_card_detail_for_event(
+            crate::desktop::DESKTOP_LAUNCH_APP,
+            "Terminal",
+            &risk,
+        );
         assert!(card.contains("rm -rf ~"), "{card}");
         let external = super::privacy_safe_approval_detail(
-            crate::desktop::DESKTOP_INPUT,
+            crate::desktop::DESKTOP_LAUNCH_APP,
             &risk,
             &arguments,
             Some("Terminal"),
         );
-        assert_eq!(external, "type text in Terminal");
+        assert_eq!(external, "run a command in Terminal");
         assert!(!external.contains("rm -rf"), "{external}");
     }
 
@@ -7115,15 +7149,22 @@ mod tests {
             "glass.browser.click",
             false,
             Some(&sign_in_risk),
-            None,
+            false,
             None,
         ));
-        assert!(!approval_rememberable(
+        assert!(approval_rememberable(
             "glass.browser.click",
             false,
             Some(&sign_in_risk),
-            Some(&browser),
+            true,
             None,
+        ));
+        assert!(!approval_rememberable(
+            crate::desktop::DESKTOP_ACT,
+            false,
+            Some(&sign_in_risk),
+            true,
+            Some("Terminal"),
         ));
 
         let inbox = ApprovalInbox::default();
@@ -7366,9 +7407,9 @@ mod tests {
                 }
             })
         };
-        // Payment and sign-in are mandatory review: neither memory nor any
-        // setting can auto-answer them.
-        for category in ["payment", "sign_in"] {
+        // Payment, sign-in and sending as the owner are mandatory review:
+        // neither memory nor any setting can auto-answer them.
+        for category in ["payment", "sign_in", "send_as_user"] {
             assert!(
                 settled_approval_response(&frame(category, "pay invoice 42"), &control).is_none(),
                 "{category} always asks"
@@ -7379,29 +7420,51 @@ mod tests {
             settled_approval_response(&frame("delete", "rm -rf target"), &control).is_none(),
             "delete asks while the owner setting is on"
         );
-        // Once that exact operation was approved with remember, it settles.
+        // Once that exact irreversible operation was approved with remember,
+        // it settles. Delete operations cannot use this memory.
         let ticket_holder = {
             let prompt = crate::human::open(
                 value!("holder-1"),
-                &frame("delete", "rm -rf target")["params"],
+                &frame("irreversible", "write outside workspace target")["params"],
                 "chat-remember-holder",
             );
             prompt["ticket"].as_str().unwrap().to_owned()
         };
         crate::human::answer_approval(&ticket_holder, true, true).unwrap();
         assert!(
-            settled_approval_response(&frame("delete", "rm -rf target"), &control).is_some(),
-            "a remembered exact operation auto-settles"
+            settled_approval_response(
+                &frame("irreversible", "write outside workspace target"),
+                &control
+            )
+            .is_some(),
+            "a remembered exact irreversible operation auto-settles"
         );
         assert!(
-            settled_approval_response(&frame("delete", "rm -rf other"), &control).is_none(),
-            "memory is exact: a different command still asks"
+            settled_approval_response(
+                &frame("irreversible", "write outside workspace other"),
+                &control
+            )
+            .is_none(),
+            "memory is exact: a different operation still asks"
         );
+        let delete_holder = {
+            let prompt = crate::human::open(
+                value!("holder-delete"),
+                &frame("delete", "rm -rf target")["params"],
+                "chat-remember-delete",
+            );
+            prompt["ticket"].as_str().unwrap().to_owned()
+        };
+        crate::human::answer_approval(&delete_holder, true, true).unwrap();
+        assert!(
+            settled_approval_response(&frame("delete", "rm -rf target"), &control).is_none(),
+            "delete never becomes remembered standing consent"
+        );
+        crate::human::close(&delete_holder);
         crate::human::close(&ticket_holder);
         // And a category the owner turned off settles without memory.
         let mut relaxed = crate::control::ControlState::default();
         relaxed.autonomy.delete = false;
-        relaxed.autonomy.send_as_user = false;
         relaxed.autonomy.irreversible = false;
         assert!(
             settled_approval_response(&frame("delete", "rm -rf anything"), &relaxed).is_some(),

@@ -229,7 +229,7 @@ impl BrowserPool {
         };
         if crate::control::browser_secret_entry(name, &arguments, snapshot.as_deref()) {
             return crate::tools::ToolOutcome::error(
-                "Sign-in must be completed by the person; chat-supplied passwords and codes cannot be typed.",
+                "This sensitive field needs an origin-bound vault placeholder or person-entered credentials; model-authored passwords and codes cannot be typed.",
             );
         }
         let origin_url = arguments
@@ -2389,7 +2389,7 @@ for line in sys.stdin:
             json!({"target":"Password","text":"not-a-real-secret"}),
         );
         assert!(unavailable.is_error);
-        assert!(unavailable.text.contains("Sign-in must be completed"));
+        assert!(unavailable.text.contains("model-authored passwords"));
         assert!(!unavailable.text.contains("not-a-real-secret"));
         assert!(pool.last_snapshot(&workspace).is_none());
 
@@ -2399,7 +2399,7 @@ for line in sys.stdin:
             json!({"target":"Password","text":"not-a-real-secret"}),
         );
         assert!(refreshed.is_error);
-        assert!(refreshed.text.contains("Sign-in must be completed"));
+        assert!(refreshed.text.contains("model-authored passwords"));
         assert!(!refreshed.text.contains("not-a-real-secret"));
         assert!(pool.last_snapshot(&workspace).is_some());
 

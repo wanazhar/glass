@@ -1865,6 +1865,7 @@ Task:
                             action: if stop { "stop".into() } else { "steer".into() },
                             text: message.clone(),
                         }),
+                        delivery: None,
                     },
                     true,
                 )
@@ -1880,6 +1881,7 @@ Task:
                         task_id: task_id.clone(),
                         text: message.clone(),
                         pebble: None,
+                        delivery: None,
                     },
                     false,
                 )

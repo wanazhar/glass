@@ -5855,6 +5855,7 @@ impl MarbleServer {
                     task_id,
                     text: text.to_string(),
                     pebble: None,
+                    delivery: None,
                 };
                 let steered = if id == crate::everyone::DEFAULT_SPEAKER {
                     self.steer.send(lane, request)
@@ -11582,6 +11583,7 @@ This turn retries stopped work. Use every captured teammate result below instead
             task_id: task_id.clone(),
             text: text.clone(),
             pebble: None,
+            delivery: None,
         };
         let queued = if let Some(marble_id) = marble_id {
             self.prism

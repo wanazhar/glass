@@ -1176,6 +1176,7 @@ fn a_created_chat_steers_its_engine_session_not_its_product_id() {
             task_id: accepted.task_id.clone(),
             text: "use the other file".into(),
             pebble: None,
+            delivery: None,
         }
     ));
     wait_for_settled(&state, &accepted.task_id);
@@ -1232,6 +1233,7 @@ fn a_steer_reaches_only_the_chat_it_names() {
                 task_id: String::new(),
                 text: "use the other file".into(),
                 pebble: None,
+                delivery: None,
             }
         ),
         "the lane serving the chat takes the correction"

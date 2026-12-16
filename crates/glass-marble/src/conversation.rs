@@ -536,12 +536,38 @@ impl RunBudget {
     }
 }
 
+/// Delivery accounting shared by every engine target of one owner correction.
+/// Sending a correction into a lane channel is only an offer; this flag flips
+/// after the lane actually writes `turn/steer` to Core.
+#[derive(Debug, Clone)]
+pub struct SteerDelivery {
+    pub entry_id: String,
+    delivered: Arc<AtomicBool>,
+}
+
+impl SteerDelivery {
+    pub fn new(entry_id: String) -> Self {
+        Self {
+            entry_id,
+            delivered: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn mark_delivered(&self) {
+        self.delivered.store(true, Ordering::Relaxed);
+    }
+
+    pub fn delivered(&self) -> bool {
+        self.delivered.load(Ordering::Relaxed)
+    }
+}
+
 /// One correction aimed at a running turn.
 ///
 /// Core's `turn/steer` interrupts the current request, keeps the context, and
 /// continues the same turn with the correction. A person watching Marble work
 /// should be able to say "use the other file" without stopping and restarting.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct SteerRequest {
     /// Empty targets whatever is running.
     pub conversation_id: String,
@@ -551,6 +577,9 @@ pub struct SteerRequest {
     /// Set when this lane control targets one running child rather than the
     /// parent turn itself.
     pub pebble: Option<PebbleControlRequest>,
+    /// Exact owner-round delivery accounting. Ordinary task/pebble controls do
+    /// not need it because their callers do not keep a fallback queue.
+    pub delivery: Option<SteerDelivery>,
 }
 
 /// Cooperative control aimed at one Core child. `stop` cancels the child;
@@ -4479,6 +4508,9 @@ impl Conversation {
                 .unwrap_or_else(|| self.active_conversation.clone());
             match self.client.steer(&engine_id, &input) {
                 Ok(id) => {
+                    if let Some(delivery) = &request.delivery {
+                        delivery.mark_delivered();
+                    }
                     self.note_issued(id.clone());
                     if auxiliary.len() < MAX_AUXILIARY_RESPONSES {
                         auxiliary.push(id);
@@ -7751,17 +7783,21 @@ mod tests {
         )
         .unwrap();
         let (steer_tx, steer_rx) = mpsc::channel();
+        let delivery = crate::SteerDelivery::new("entry-steer".into());
         steer_tx
             .send(SteerRequest {
                 conversation_id: "chat-1".into(),
                 task_id: "task-1".into(),
                 text: "finish with that answer".into(),
                 pebble: None,
+                delivery: Some(delivery.clone()),
             })
             .unwrap();
         conversation.steering = Some(steer_rx);
 
+        assert!(!delivery.delivered());
         conversation.drain_steering(&mut Vec::new());
+        assert!(delivery.delivered());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let written = loop {
             if let Ok(written) = std::fs::read_to_string(&writes)
@@ -7781,6 +7817,41 @@ mod tests {
         let answer_at = written.find("human-ordered").expect("answer was written");
         let steer_at = written.find("turn/steer").expect("steer was written");
         assert!(answer_at < steer_at, "{written}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejected_steering_is_not_marked_delivered() {
+        let root = std::env::temp_dir().join(format!(
+            "marble-steer-rejected-{}",
+            crate::next_request_id()
+        ));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let mut conversation = control_test_conversation(
+            &root,
+            &workspace,
+            ApprovalInbox::default(),
+            EventBus::default(),
+        );
+        let (steer_tx, steer_rx) = mpsc::channel();
+        let delivery = crate::SteerDelivery::new("entry-steer".into());
+        steer_tx
+            .send(SteerRequest {
+                conversation_id: "chat-1".into(),
+                task_id: "different-task".into(),
+                text: "wrong turn".into(),
+                pebble: None,
+                delivery: Some(delivery.clone()),
+            })
+            .unwrap();
+        conversation.steering = Some(steer_rx);
+
+        conversation.drain_steering(&mut Vec::new());
+
+        assert!(!delivery.delivered());
+        drop(conversation);
         let _ = std::fs::remove_dir_all(&root);
     }
 

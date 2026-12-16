@@ -118,16 +118,25 @@ struct EveryoneHistoryView: View {
                     .padding(.vertical, 36)
                 }
                 let transcript = MarbleReasoningAssociation(entries)
-                ForEach(transcript.standalone, id: \.rowID) { entry in
-                    MarbleEntryView(
-                        entry: entry,
-                        speaker: store.speakerStyle(for: entry),
-                        reasoning: transcript.attached[entry.id],
-                        toolRows: transcript.tools[entry.id] ?? [],
-                        timestamp: transcript.timestamps[entry.id],
-                        usesThreadActionsDialog: true
-                    )
-                    .padding(.bottom, MarbleTranscriptSpacing.after(entry))
+                let timelineRows = MarbleChatTimelineRow.rows(
+                    entries: transcript.standalone,
+                    councils: store.councils(surfaceConversation: everyoneConversationId, surfaceThread: nil)
+                )
+                ForEach(timelineRows) { row in
+                    switch row {
+                    case .entry(let entry):
+                        MarbleEntryView(
+                            entry: entry,
+                            speaker: store.speakerStyle(for: entry),
+                            reasoning: transcript.attached[entry.id],
+                            toolRows: transcript.tools[entry.id] ?? [],
+                            timestamp: transcript.timestamps[entry.id],
+                            usesThreadActionsDialog: true
+                        )
+                        .padding(.bottom, MarbleTranscriptSpacing.after(entry))
+                    case .council(let council):
+                        MarbleCouncilInlineCard(council: council)
+                    }
                 }
                 ForEach(turns.filter { $0.isRunning || $0.id == turns.last?.id }) { task in
                     let reasoning = store.reasoning(for: task.id)
@@ -153,6 +162,7 @@ struct EveryoneHistoryView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
+        .marbleCouncilAutoRefresh()
         .marbleFollowsLatest(
             hasMessages: !entries.isEmpty,
             outgoing: store.lastOutgoing(to: target),
@@ -813,12 +823,21 @@ struct MarbleChatScreen: View {
                                          description: Text("Say hello — \(marble.name) answers in its own voice."))
                     }
                     let transcript = MarbleReasoningAssociation(followUps.entries)
-                    ForEach(transcript.standalone, id: \.rowID) { entry in
-                        MarbleEntryView(entry: entry, speaker: entry.kind == "assistant" || entry.kind == "pending" || entry.kind == "reasoning"
-                                        ? style : nil, replyHue: style.hue ?? marble.hue, reasoning: transcript.attached[entry.id],
-                                        toolRows: transcript.tools[entry.id] ?? [], timestamp: transcript.timestamps[entry.id],
-                                        queued: followUps.queuedRowIDs.contains(entry.rowID))
-                            .padding(.bottom, MarbleTranscriptSpacing.after(entry))
+                    let timelineRows = MarbleChatTimelineRow.rows(
+                        entries: transcript.standalone,
+                        councils: store.councils(surfaceConversation: marble.conversationId, surfaceThread: nil)
+                    )
+                    ForEach(timelineRows) { row in
+                        switch row {
+                        case .entry(let entry):
+                            MarbleEntryView(entry: entry, speaker: entry.kind == "assistant" || entry.kind == "pending" || entry.kind == "reasoning"
+                                            ? style : nil, replyHue: style.hue ?? marble.hue, reasoning: transcript.attached[entry.id],
+                                            toolRows: transcript.tools[entry.id] ?? [], timestamp: transcript.timestamps[entry.id],
+                                            queued: followUps.queuedRowIDs.contains(entry.rowID))
+                                .padding(.bottom, MarbleTranscriptSpacing.after(entry))
+                        case .council(let council):
+                            MarbleCouncilInlineCard(council: council)
+                        }
                     }
                     let reasoning = active.map { store.reasoning(for: $0.id) } ?? ""
                     if working && !reasoning.isEmpty
@@ -846,6 +865,7 @@ struct MarbleChatScreen: View {
                 .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
+        .marbleCouncilAutoRefresh()
         .marbleFollowsLatest(
             hasMessages: !entries.isEmpty,
             outgoing: store.lastOutgoing(to: target),

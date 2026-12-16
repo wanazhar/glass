@@ -372,6 +372,8 @@ private struct TaskDetailView: View {
                 .marbleRowBackground()
             }
 
+            MarbleTeamBoardSection(task: task)
+
             if let usage = task.usage {
                 Section {
                     LabeledContent("Input tokens", value: marbleTokenCount(usage.inputTokens))

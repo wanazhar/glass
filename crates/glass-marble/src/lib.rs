@@ -49,6 +49,7 @@ pub(crate) mod secret_placeholder;
 pub mod server;
 pub mod service;
 pub mod skills;
+pub mod slack;
 pub mod state;
 pub mod store;
 pub mod team;

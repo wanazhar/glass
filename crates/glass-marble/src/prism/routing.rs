@@ -4304,6 +4304,8 @@ mod tests {
                 enabled: false,
                 address_or_channel: String::new(),
                 webhook_path: None,
+                resolved_channel_id: None,
+                processed_events: Vec::new(),
             },
             outbound: crate::channels::ChannelOutbound {
                 default_target: "owner@example.com".into(),

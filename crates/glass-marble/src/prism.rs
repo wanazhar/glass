@@ -6039,6 +6039,7 @@ mod tests {
         let root = std::env::temp_dir();
         Arc::new(PrismPool::new(PrismPoolParts {
             factory: Arc::new(|| panic!("steering admission tests do not start engines")),
+            core_binary: None,
             cwd: root.clone(),
             sessions: root.clone(),
             state: Arc::new(Mutex::new(state)),

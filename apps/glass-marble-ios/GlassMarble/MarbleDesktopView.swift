@@ -107,6 +107,7 @@ struct MarbleDesktopLiveView: View {
     var threadId: String? = nil
     var signInNote = false
 
+    @StateObject private var webRTC = MarbleWebRTCDesktopClient()
     @State private var status: MarbleDesktopStatus?
     @State private var statusEventRevision = 0
     @State private var frame: UIImage?
@@ -120,12 +121,28 @@ struct MarbleDesktopLiveView: View {
     @State private var settledZoom: CGFloat = 1
     @State private var pan = CGSize.zero
     @State private var gestureMapper = MarbleDesktopGestureMapper()
-    @State private var showsKeyboard = false
-    @State private var keyboardText = ""
-    @State private var secureKeyboardInput = false
-    @FocusState private var keyboardFocused: Bool
+    @State private var keyboardActive = false
+    @State private var inputFocusWasEditable = false
+    @State private var pinchActive = false
 
-    private var canSendInput: Bool { status?.holder?.kind == "user" }
+    private var wantsWebRTC: Bool {
+        status?.webrtc?.supported == true && !webRTC.shouldUseMJPEG
+    }
+
+    private var hasRealtimeControlState: Bool {
+        wantsWebRTC && webRTC.inputReady
+    }
+
+    private var canSendInput: Bool {
+        if hasRealtimeControlState {
+            return webRTC.realtimeState.control.holder == "user"
+        }
+        return status?.holder?.kind == "user"
+    }
+
+    private var usingWebRTCVideo: Bool {
+        wantsWebRTC && webRTC.videoTrack != nil
+    }
 
     var body: some View {
         ZStack {
@@ -135,6 +152,23 @@ struct MarbleDesktopLiveView: View {
             } else {
                 desktopPicture
             }
+            MarbleDesktopKeyboardCapture(
+                active: keyboardActive,
+                secure: webRTC.realtimeState.inputFocus.secure,
+                onInput: { input in
+                    Task { await send(input) }
+                },
+                onPaste: { text in
+                    Task { await sendPaste(text) }
+                },
+                onDeactivate: {
+                    keyboardActive = false
+                }
+            )
+            .frame(width: 2, height: 2)
+            .opacity(0.01)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
             VStack(spacing: 0) {
                 controlBar
                 Spacer(minLength: 0)
@@ -156,6 +190,28 @@ struct MarbleDesktopLiveView: View {
             statusEventRevision += 1
             status = nextStatus
         }
+        .onChange(of: webRTC.shouldUseMJPEG) { _, fallback in
+            if fallback {
+                startMJPEGPicture()
+            }
+        }
+        .onChange(of: webRTC.realtimeState.inputFocus) { _, focus in
+            guard wantsWebRTC else { return }
+            if focus.editable, !inputFocusWasEditable, canSendInput {
+                keyboardActive = true
+            } else if !focus.editable, inputFocusWasEditable {
+                keyboardActive = false
+            }
+            inputFocusWasEditable = focus.editable
+        }
+        .onChange(of: webRTC.realtimeState.control) { _, control in
+            guard wantsWebRTC else { return }
+            if control.holder == "user", webRTC.realtimeState.inputFocus.editable {
+                keyboardActive = true
+            } else if control.holder != "user" {
+                keyboardActive = false
+            }
+        }
         .onDisappear { stopWatching() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -163,9 +219,6 @@ struct MarbleDesktopLiveView: View {
             } else {
                 stopWatching()
             }
-        }
-        .sheet(isPresented: $showsKeyboard) {
-            keyboardSheet
         }
     }
 
@@ -198,6 +251,15 @@ struct MarbleDesktopLiveView: View {
                     Text("Sign in, then tap Give back")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.82))
+                } else if wantsWebRTC, webRTC.phase == .reconnecting {
+                    Text("Reconnecting realtime video…")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.82))
+                } else if wantsWebRTC, let inputError = webRTC.inputErrorMessage {
+                    Text(inputError)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.82))
+                        .lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -230,6 +292,21 @@ struct MarbleDesktopLiveView: View {
     private var controlTitle: String {
         if let status, !status.available { return status.reason ?? "No desktop on this host" }
         if canSendInput { return "You’re in control" }
+        if hasRealtimeControlState {
+            let control = webRTC.realtimeState.control
+            if control.holder == "agent" {
+                if let marble = control.marble,
+                   let name = store.prism.marbles.first(where: { $0.id == marble })?.name,
+                   !name.isEmpty {
+                    return "\(name) is in control"
+                }
+                if let marble = control.marble, marble != "lead", !marble.isEmpty {
+                    return "\(marble.capitalized) is in control"
+                }
+                return "Lead is in control"
+            }
+            if control.holder == "none" { return "No one is in control" }
+        }
         if let name = status?.visibleHolder?.name, !name.isEmpty { return "\(name) is in control" }
         return "Lead is in control"
     }
@@ -238,70 +315,23 @@ struct MarbleDesktopLiveView: View {
         HStack {
             Spacer()
             Button {
-                showsKeyboard = true
+                keyboardActive.toggle()
             } label: {
-                Label("Keyboard", systemImage: "keyboard")
+                Label(keyboardActive ? "Hide keyboard" : "Keyboard", systemImage: "keyboard")
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background(.ultraThinMaterial, in: Capsule())
             }
-            .accessibilityLabel("Open desktop keyboard")
+            .accessibilityLabel(keyboardActive ? "Hide desktop keyboard" : "Open desktop keyboard")
         }
-    }
-
-    private var keyboardSheet: some View {
-        NavigationStack {
-            Form {
-                Section("Type on the computer") {
-                    Toggle("Hide typed text", isOn: $secureKeyboardInput)
-                    Group {
-                        if secureKeyboardInput {
-                            SecureField("Text", text: $keyboardText)
-                        } else {
-                            TextField("Text", text: $keyboardText, axis: .vertical)
-                                .lineLimit(1...4)
-                        }
-                    }
-                    .focused($keyboardFocused)
-                    .accessibilityLabel("Text to type on the computer")
-                    Button("Send text") {
-                        let text = keyboardText
-                        keyboardText = ""
-                        showsKeyboard = false
-                        Task { await send(.text(text)) }
-                    }
-                    .disabled(keyboardText.isEmpty)
-                }
-                Section("Keys") {
-                    HStack {
-                        keyButton("Tab")
-                        keyButton("Enter")
-                        keyButton("Escape")
-                        keyButton("BackSpace")
-                    }
-                }
-            }
-            .marbleFormBackground()
-            .navigationTitle("Keyboard")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        keyboardText = ""
-                        showsKeyboard = false
-                    }
-                }
-            }
-            .onAppear { keyboardFocused = true }
-        }
-        .marbleSheetSurface()
     }
 
     private var desktopPicture: some View {
         GeometryReader { geometry in
-            let imageSize = frame.map { CGSize(width: $0.size.width, height: $0.size.height) }
-                ?? CGSize(width: 1280, height: 800)
+            let imageSize = usingWebRTCVideo
+                ? webRTC.videoSize
+                : frame.map { CGSize(width: $0.size.width, height: $0.size.height) } ?? CGSize(width: 1280, height: 800)
             let viewport = MarbleDesktopViewport(
                 container: geometry.size,
                 image: imageSize,
@@ -309,7 +339,12 @@ struct MarbleDesktopLiveView: View {
                 pan: pan
             )
             ZStack {
-                if let frame {
+                if usingWebRTCVideo {
+                    MarbleWebRTCVideoView(track: webRTC.videoTrack)
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .scaleEffect(zoom)
+                        .offset(pan)
+                } else if let frame {
                     Image(uiImage: frame)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
@@ -319,57 +354,60 @@ struct MarbleDesktopLiveView: View {
                 } else {
                     ProgressView()
                         .tint(.white)
-                        .accessibilityLabel("Connecting to the computer")
+                        .accessibilityLabel(wantsWebRTC ? "Connecting realtime computer video" : "Connecting to the computer")
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
-            .gesture(
-                SpatialTapGesture().onEnded { value in
-                    guard canSendInput, let point = viewport.desktopPoint(at: value.location) else { return }
-                    Task {
-                        await send(MarbleDesktopGestureMapper.tap(x: point.x, y: point.y))
-                    }
-                }
-            )
             .overlay {
-                MarbleDesktopPanCapture { phase, touches, location, delta in
-                    if canSendInput, let point = viewport.desktopPoint(at: location, clamped: true) {
-                        let inputs = gestureMapper.inputs(
-                            touchCount: touches,
-                            phase: phase,
-                            x: point.x,
-                            y: point.y,
-                            deltaX: delta.width,
-                            deltaY: delta.height
-                        )
-                        for input in inputs { Task { await send(input) } }
-                    } else if touches == 1, zoom > 1, phase == .changed {
-                        pan = viewport.clampedPan(CGSize(
-                            width: pan.width + delta.width,
-                            height: pan.height + delta.height
-                        ))
+                MarbleDesktopInputCapture(
+                    pan: { phase, touches, location, delta in
+                        if pinchActive { return }
+                        if touches == 2, zoom > 1.02, phase == .changed {
+                            pan = viewport.clampedPan(CGSize(
+                                width: pan.width + delta.width,
+                                height: pan.height + delta.height
+                            ))
+                            return
+                        }
+                        if canSendInput, let point = viewport.desktopPoint(at: location, clamped: true) {
+                            let inputs = gestureMapper.inputs(
+                                touchCount: touches,
+                                phase: phase,
+                                x: point.x,
+                                y: point.y,
+                                deltaX: delta.width,
+                                deltaY: delta.height
+                            )
+                            for input in inputs { Task { await send(input) } }
+                        } else if touches == 1, zoom > 1, phase == .changed {
+                            pan = viewport.clampedPan(CGSize(
+                                width: pan.width + delta.width,
+                                height: pan.height + delta.height
+                            ))
+                        }
+                    },
+                    longPress: { location in
+                        guard canSendInput, let point = viewport.desktopPoint(at: location) else { return }
+                        Task { await send(.click(x: point.x, y: point.y, button: .right)) }
                     }
-                }
+                )
                 .allowsHitTesting(true)
             }
             .simultaneousGesture(
                 MagnificationGesture()
                     .onChanged { value in
+                        if abs(value - 1) > 0.01 { pinchActive = true }
                         zoom = min(max(settledZoom * value, 1), 4)
                         pan = viewport.clampedPan(pan)
                     }
-                    .onEnded { _ in settledZoom = zoom }
+                    .onEnded { _ in
+                        settledZoom = zoom
+                        pinchActive = false
+                    }
             )
         }
         .accessibilityLabel("Live computer screen")
-    }
-
-    private func keyButton(_ key: String) -> some View {
-        Button(key == "BackSpace" ? "Delete" : key) {
-            Task { await send(.keyTap(key)) }
-        }
-        .buttonStyle(.bordered)
     }
 
     private func startWatching() {
@@ -396,9 +434,30 @@ struct MarbleDesktopLiveView: View {
         pollingTask?.cancel()
         pollingTask = nil
         lastStreamFrameAt = nil
+        keyboardActive = false
+        inputFocusWasEditable = false
+        webRTC.stop()
     }
 
     private func startPicture() {
+        guard streamTask == nil, pollingTask == nil, scenePhase == .active else { return }
+        if wantsWebRTC {
+            startWebRTC()
+        } else {
+            startMJPEGPicture()
+        }
+    }
+
+    private func startWebRTC() {
+        guard let api = store.api, let capability = status?.webrtc, capability.supported else {
+            startMJPEGPicture()
+            return
+        }
+        errorMessage = nil
+        webRTC.start(api: api, capability: capability)
+    }
+
+    private func startMJPEGPicture() {
         guard streamTask == nil, pollingTask == nil, scenePhase == .active else { return }
         errorMessage = nil
         streamTask = Task {
@@ -483,8 +542,13 @@ struct MarbleDesktopLiveView: View {
     }
 
     private func changeControl() async {
+        let action: MarbleDesktopControlAction = canSendInput ? .giveBack : .take
         do {
-            try await store.setDesktopControl(canSendInput ? .giveBack : .take, conversationId: conversationId, threadId: threadId)
+            if wantsWebRTC, webRTC.inputReady {
+                webRTC.sendControl(action)
+            } else {
+                try await store.setDesktopControl(action, conversationId: conversationId, threadId: threadId)
+            }
             await refreshStatus()
         } catch {
             errorMessage = error.localizedDescription
@@ -493,44 +557,82 @@ struct MarbleDesktopLiveView: View {
 
     private func send(_ input: MarbleDesktopInput) async {
         guard canSendInput else { return }
+        if wantsWebRTC {
+            webRTC.send(input: input)
+            return
+        }
         do {
             try await store.sendDesktopInput(input)
         } catch {
             errorMessage = error.localizedDescription
         }
     }
+
+    private func sendPaste(_ text: String) async {
+        guard canSendInput, !text.isEmpty else { return }
+        if wantsWebRTC {
+            webRTC.sendPaste(text)
+            return
+        }
+        do {
+            let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            for chunk in MarbleDesktopTextChunks(normalized, maximumUTF8Bytes: 480) {
+                try await store.sendDesktopInput(.text(chunk))
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
 }
 
-private struct MarbleDesktopPanCapture: UIViewRepresentable {
-    var action: (MarbleDesktopGesturePhase, Int, CGPoint, CGSize) -> Void
+private struct MarbleDesktopInputCapture: UIViewRepresentable {
+    var pan: (MarbleDesktopGesturePhase, Int, CGPoint, CGSize) -> Void
+    var longPress: (CGPoint) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(action: action) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(pan: pan, longPress: longPress)
+    }
 
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
         view.backgroundColor = .clear
-        let gesture = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handle(_:)))
-        gesture.minimumNumberOfTouches = 1
-        gesture.maximumNumberOfTouches = 2
-        gesture.delegate = context.coordinator
-        gesture.cancelsTouchesInView = false
-        view.addGestureRecognizer(gesture)
+
+        let panGesture = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        panGesture.minimumNumberOfTouches = 1
+        panGesture.maximumNumberOfTouches = 2
+        panGesture.delegate = context.coordinator
+        panGesture.cancelsTouchesInView = false
+        view.addGestureRecognizer(panGesture)
+
+        let longPressGesture = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
+        longPressGesture.minimumPressDuration = 0.55
+        longPressGesture.numberOfTouchesRequired = 1
+        longPressGesture.allowableMovement = 12
+        longPressGesture.delegate = context.coordinator
+        view.addGestureRecognizer(longPressGesture)
         return view
     }
 
     func updateUIView(_ view: UIView, context: Context) {
-        context.coordinator.action = action
+        context.coordinator.pan = pan
+        context.coordinator.longPress = longPress
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var action: (MarbleDesktopGesturePhase, Int, CGPoint, CGSize) -> Void
+        var pan: (MarbleDesktopGesturePhase, Int, CGPoint, CGSize) -> Void
+        var longPress: (CGPoint) -> Void
         private var lastTouchCount = 1
+        private var longPressTriggered = false
 
-        init(action: @escaping (MarbleDesktopGesturePhase, Int, CGPoint, CGSize) -> Void) {
-            self.action = action
+        init(
+            pan: @escaping (MarbleDesktopGesturePhase, Int, CGPoint, CGSize) -> Void,
+            longPress: @escaping (CGPoint) -> Void
+        ) {
+            self.pan = pan
+            self.longPress = longPress
         }
 
-        @objc func handle(_ gesture: UIPanGestureRecognizer) {
+        @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
             let touches = gesture.numberOfTouches > 0 ? gesture.numberOfTouches : lastTouchCount
             if gesture.numberOfTouches > 0 { lastTouchCount = gesture.numberOfTouches }
             let phase: MarbleDesktopGesturePhase
@@ -542,16 +644,65 @@ private struct MarbleDesktopPanCapture: UIViewRepresentable {
             }
             let location = gesture.location(in: gesture.view)
             let translation = gesture.translation(in: gesture.view)
-            action(phase, touches, location, CGSize(width: translation.x, height: translation.y))
+            if gesture.state == .began {
+                longPressTriggered = false
+            }
+            if longPressTriggered {
+                if gesture.state == .ended || gesture.state == .cancelled {
+                    longPressTriggered = false
+                    lastTouchCount = 1
+                }
+                gesture.setTranslation(.zero, in: gesture.view)
+                return
+            }
+            pan(phase, touches, location, CGSize(width: translation.x, height: translation.y))
             gesture.setTranslation(.zero, in: gesture.view)
             if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed {
                 lastTouchCount = 1
             }
         }
 
+        @objc func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+            guard gesture.state == .began else { return }
+            longPressTriggered = true
+            longPress(gesture.location(in: gesture.view))
+        }
+
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool { true }
+    }
+}
+
+
+private struct MarbleDesktopTextChunks: Sequence, IteratorProtocol {
+    private let text: String
+    private let maximumUTF8Bytes: Int
+    private var index: String.Index
+
+    init(_ text: String, maximumUTF8Bytes: Int) {
+        self.text = text
+        self.maximumUTF8Bytes = maximumUTF8Bytes
+        self.index = text.startIndex
+    }
+
+    func makeIterator() -> MarbleDesktopTextChunks { self }
+
+    mutating func next() -> String? {
+        guard index < text.endIndex else { return nil }
+        var end = index
+        var bytes = 0
+        while end < text.endIndex {
+            let next = text.index(after: end)
+            let width = text[end..<next].utf8.count
+            if bytes + width > maximumUTF8Bytes, end > index { break }
+            bytes += width
+            end = next
+            if bytes >= maximumUTF8Bytes { break }
+        }
+        let chunk = String(text[index..<end])
+        index = end
+        return chunk
     }
 }

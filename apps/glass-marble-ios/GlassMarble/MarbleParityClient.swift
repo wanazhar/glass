@@ -377,22 +377,30 @@ extension MarbleClient {
         )
     }
 
-    func sendWebRTCCandidate(sessionId: String, candidate: String?, sdpMid: String?, sdpMLineIndex: Int?) async throws {
+    func sendWebRTCCandidate(sessionId: String, candidate: String?) async throws {
         struct Body: Encodable {
             var sessionId: String
-            var candidate: MarbleJSON
+            var candidate: String?
+
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encode(sessionId, forKey: .sessionId)
+                if let candidate {
+                    try container.encode(candidate, forKey: .candidate)
+                } else {
+                    try container.encodeNil(forKey: .candidate)
+                }
+            }
+
+            enum CodingKeys: String, CodingKey {
+                case sessionId
+                case candidate
+            }
         }
-        let candidateJSON: MarbleJSON = candidate.map {
-            .object([
-                "candidate": .string($0),
-                "sdpMid": sdpMid.map(MarbleJSON.string) ?? .null,
-                "sdpMLineIndex": sdpMLineIndex.map { MarbleJSON.number(Double($0)) } ?? .null,
-            ])
-        } ?? .null
         try await emptyRequest(
             "/api/desktop/webrtc/candidate",
             method: "POST",
-            body: Body(sessionId: sessionId, candidate: candidateJSON)
+            body: Body(sessionId: sessionId, candidate: candidate)
         )
     }
 

@@ -12,6 +12,7 @@
 		A1B2C3D40000000000000040 /* MarbleWorkActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000000000000041 /* MarbleWorkActivityAttributes.swift */; };
 		A1B2C3D40000000000000042 /* MarbleAvatarAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000000000000043 /* MarbleAvatarAppearance.swift */; };
 		A1B2C3D40000000000000044 /* MarbleWorkPhase.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000000000000045 /* MarbleWorkPhase.swift */; };
+		A1B2C3D40000000000000050 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D40000000000000051 /* WebRTC */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -49,6 +50,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A1B2C3D40000000000000050 /* WebRTC in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -130,6 +132,7 @@
 			);
 			name = "Glass Marble";
 			packageProductDependencies = (
+				A1B2C3D40000000000000051 /* WebRTC */,
 			);
 			productName = "Glass Marble";
 			productReference = A1B2C3D40000000000000001 /* Glass Marble.app */;
@@ -199,6 +202,9 @@
 			);
 			mainGroup = A1B2C3D40000000000000004;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				A1B2C3D40000000000000052 /* XCRemoteSwiftPackageReference "WebRTC" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A1B2C3D40000000000000005 /* Products */;
 			projectDirPath = "";
@@ -269,6 +275,25 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		A1B2C3D40000000000000052 /* XCRemoteSwiftPackageReference "WebRTC" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/stasel/WebRTC.git";
+			requirement = {
+				kind = exactVersion;
+				version = 159.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A1B2C3D40000000000000051 /* WebRTC */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1B2C3D40000000000000052 /* XCRemoteSwiftPackageReference "WebRTC" */;
+			productName = WebRTC;
+		};
+/* End XCSwiftPackageProductDependency section */
 
 /* Begin XCBuildConfiguration section */
 		A1B2C3D4000000000000000A /* Debug */ = {

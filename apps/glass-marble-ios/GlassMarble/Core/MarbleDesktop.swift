@@ -229,6 +229,8 @@ enum MarbleDesktopGesturePhase: Equatable { case began, changed, ended, cancelle
 
 struct MarbleDesktopGestureMapper: Equatable {
     private(set) var pointerDown = false
+    private var dragStartX = 0.0
+    private var dragStartY = 0.0
 
     mutating func inputs(
         touchCount: Int,
@@ -252,16 +254,29 @@ struct MarbleDesktopGestureMapper: Equatable {
         guard touchCount == 1 else { return [] }
         switch phase {
         case .began:
-            pointerDown = true
-            return [.button(x: x, y: y, button: .left, pressed: true)]
+            pointerDown = false
+            dragStartX = x
+            dragStartY = y
+            return []
         case .changed:
             if pointerDown { return [.move(x: x, y: y)] }
+            let dragX = x - dragStartX
+            let dragY = y - dragStartY
+            guard dragX * dragX + dragY * dragY >= 0.000064 else { return [] }
             pointerDown = true
-            return [.button(x: x, y: y, button: .left, pressed: true), .move(x: x, y: y)]
-        case .ended, .cancelled:
-            guard pointerDown else { return [] }
-            pointerDown = false
-            return [.button(x: x, y: y, button: .left, pressed: false)]
+            return [.button(x: dragStartX, y: dragStartY, button: .left, pressed: true), .move(x: x, y: y)]
+        case .ended:
+            if pointerDown {
+                pointerDown = false
+                return [.button(x: x, y: y, button: .left, pressed: false)]
+            }
+            return [.click(x: x, y: y, button: .left)]
+        case .cancelled:
+            if pointerDown {
+                pointerDown = false
+                return [.button(x: x, y: y, button: .left, pressed: false)]
+            }
+            return []
         }
     }
 

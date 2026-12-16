@@ -1,0 +1,455 @@
+import Foundation
+import UIKit
+import SwiftUI
+import WebRTC
+
+enum MarbleWebRTCTransportPhase: Equatable {
+    case idle
+    case connecting
+    case connected
+    case reconnecting
+    case failed
+}
+
+/// Authenticated signaling plus unauthenticated WebRTC media/data transport for
+/// the host desktop. The owner credential is used only for the HTTPS signaling
+/// routes in MarbleClient, never inside SDP, DTLS, media, or data-channel data.
+@MainActor
+final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
+    @Published private(set) var phase: MarbleWebRTCTransportPhase = .idle
+    @Published private(set) var videoTrack: RTCVideoTrack?
+    @Published private(set) var videoSize = CGSize(width: 1280, height: 800)
+    @Published private(set) var realtimeState = MarbleDesktopRealtimeState()
+    @Published private(set) var inputReady = false
+    @Published private(set) var shouldUseMJPEG = false
+    @Published private(set) var inputErrorMessage: String?
+
+    private struct PendingCandidate {
+        var candidate: String
+    }
+
+    private struct RealtimeMessage: Decodable {
+        var type: String
+        var video: MarbleWebRTCVideoInfo?
+        var control: MarbleDesktopControlState?
+        var inputFocus: MarbleDesktopInputFocus?
+        var error: String?
+    }
+
+    private var api: MarbleClient?
+    private var capability: MarbleWebRTCCapability?
+    private var factory: RTCPeerConnectionFactory?
+    private var peerConnection: RTCPeerConnection?
+    private var inputChannel: RTCDataChannel?
+    private var sessionId: String?
+    private var connectTask: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
+    private var watchdogTask: Task<Void, Never>?
+    private var pendingCandidates: [PendingCandidate] = []
+    private var queuedMessages: [Data] = []
+    private var shouldRun = false
+    private var hasEverConnected = false
+    private var failedInitialAttempts = 0
+    private var reconnectAttempt = 0
+
+    func start(api: MarbleClient, capability: MarbleWebRTCCapability) {
+        guard !shouldRun else { return }
+        self.api = api
+        self.capability = capability
+        if capability.videoWidth > 0, capability.videoHeight > 0 {
+            videoSize = CGSize(width: capability.videoWidth, height: capability.videoHeight)
+        }
+        shouldRun = true
+        shouldUseMJPEG = false
+        hasEverConnected = false
+        failedInitialAttempts = 0
+        reconnectAttempt = 0
+        phase = .connecting
+        connectTask = Task { @MainActor [weak self] in
+            await self?.establishConnection()
+        }
+    }
+
+    func stop() {
+        shouldRun = false
+        connectTask?.cancel()
+        connectTask = nil
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        closePeer(notifyHost: true)
+        phase = .idle
+        realtimeState = MarbleDesktopRealtimeState()
+    }
+
+    func send(input: MarbleDesktopInput) {
+        sendMessage(["type": "input", "input": input.body])
+    }
+
+    func sendPaste(_ text: String) {
+        sendMessage(["type": "paste", "text": text])
+    }
+
+    func sendControl(_ action: MarbleDesktopControlAction) {
+        sendMessage(["type": "control", "action": action.rawValue])
+    }
+
+    private func establishConnection() async {
+        guard shouldRun, let api, let capability else { return }
+        closePeer(notifyHost: true)
+        pendingCandidates.removeAll()
+        inputReady = false
+        phase = hasEverConnected || reconnectAttempt > 0 ? .reconnecting : .connecting
+
+        do {
+            if factory == nil {
+                factory = RTCPeerConnectionFactory()
+            }
+            guard let factory else { throw MarbleClientError.invalidURL }
+
+            let configuration = RTCConfiguration()
+            configuration.iceServers = []
+            configuration.bundlePolicy = .maxBundle
+            configuration.rtcpMuxPolicy = .require
+            configuration.sdpSemantics = .unifiedPlan
+            let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+            guard let connection = factory.peerConnection(with: configuration, constraints: constraints, delegate: self) else {
+                throw MarbleClientError.invalidURL
+            }
+            peerConnection = connection
+
+            let transceiverInit = RTCRtpTransceiverInit()
+            transceiverInit.direction = .recvOnly
+            // The default receiver factory offers H.264, and the host answer is
+            // constrained to H.264 only.
+            _ = connection.addTransceiver(of: .video, init: transceiverInit)
+
+            let channelConfiguration = RTCDataChannelConfiguration()
+            channelConfiguration.isOrdered = true
+            channelConfiguration.maxRetransmits = -1
+            channelConfiguration.maxPacketLifeTime = -1
+            channelConfiguration.isNegotiated = false
+            let channelName = capability.inputChannel.isEmpty ? "input" : capability.inputChannel
+            guard let channel = connection.dataChannel(forLabel: channelName, configuration: channelConfiguration) else {
+                throw MarbleClientError.invalidURL
+            }
+            channel.delegate = self
+            inputChannel = channel
+
+            let offerConstraints = RTCMediaConstraints(
+                mandatoryConstraints: [kRTCMediaConstraintsOfferToReceiveVideo: kRTCMediaConstraintsValueTrue],
+                optionalConstraints: nil
+            )
+            let offer = try await makeOffer(on: connection, constraints: offerConstraints)
+            try await setLocalDescription(offer, on: connection)
+            let answer = try await api.sendWebRTCOffer(sdp: offer.sdp)
+            guard shouldRun, connection === peerConnection else { return }
+            if let video = answer.video {
+                if video.width > 0, video.height > 0 {
+                    videoSize = CGSize(width: video.width, height: video.height)
+                }
+                realtimeState.video = video
+            }
+            sessionId = answer.sessionId
+            let remote = RTCSessionDescription(type: .answer, sdp: answer.sdp)
+            try await setRemoteDescription(remote, on: connection)
+            flushCandidates()
+            watchConnection(for: connection)
+        } catch {
+            guard shouldRun else { return }
+            failConnectionAttempt()
+        }
+    }
+
+    private func makeOffer(on connection: RTCPeerConnection, constraints: RTCMediaConstraints) async throws -> RTCSessionDescription {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<RTCSessionDescription, Error>) in
+            connection.offer(for: constraints) { sdp, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else if let sdp {
+                    continuation.resume(returning: sdp)
+                } else {
+                    continuation.resume(throwing: MarbleClientError.invalidURL)
+                }
+            }
+        }
+    }
+
+    private func setLocalDescription(_ description: RTCSessionDescription, on connection: RTCPeerConnection) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            connection.setLocalDescription(description) { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume(returning: ()) }
+            }
+        }
+    }
+
+    private func setRemoteDescription(_ description: RTCSessionDescription, on connection: RTCPeerConnection) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            connection.setRemoteDescription(description) { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume(returning: ()) }
+            }
+        }
+    }
+
+    private func watchConnection(for connection: RTCPeerConnection) {
+        watchdogTask?.cancel()
+        watchdogTask = Task { @MainActor [weak self, weak connection] in
+            try? await Task.sleep(for: .seconds(10))
+            guard let self, let connection, connection === self.peerConnection, self.shouldRun else { return }
+            if self.phase == .connecting || self.phase == .reconnecting {
+                self.failConnectionAttempt()
+            }
+        }
+    }
+
+    private func failConnectionAttempt() {
+        guard shouldRun else { return }
+        closePeer(notifyHost: true)
+        if hasEverConnected {
+            scheduleReconnect()
+            return
+        }
+        failedInitialAttempts += 1
+        if failedInitialAttempts >= 2 {
+            shouldRun = false
+            phase = .failed
+            shouldUseMJPEG = true
+        } else {
+            scheduleReconnect()
+        }
+    }
+
+    private func scheduleReconnect() {
+        guard shouldRun, reconnectTask == nil else { return }
+        phase = .reconnecting
+        let attempt = reconnectAttempt
+        reconnectAttempt += 1
+        let delay = min(5.0, 0.75 * pow(1.6, Double(attempt)))
+        reconnectTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(Int(delay * 1000)))
+            guard let self, !Task.isCancelled, self.shouldRun else { return }
+            self.reconnectTask = nil
+            await self.establishConnection()
+        }
+    }
+
+    private func closePeer(notifyHost: Bool) {
+        watchdogTask?.cancel()
+        watchdogTask = nil
+        if notifyHost, let api, let sessionId {
+            Task { try? await api.closeWebRTC(sessionId: sessionId) }
+        }
+        inputChannel?.delegate = nil
+        inputChannel?.close()
+        inputChannel = nil
+        peerConnection?.delegate = nil
+        peerConnection?.close()
+        peerConnection = nil
+        videoTrack = nil
+        inputReady = false
+        sessionId = nil
+        pendingCandidates.removeAll()
+        queuedMessages.removeAll()
+    }
+
+    private func handleGeneratedCandidate(_ candidate: RTCIceCandidate) {
+        let sdp = candidate.sdp.hasPrefix("candidate:") ? candidate.sdp : "candidate:\(candidate.sdp)"
+        let pending = PendingCandidate(candidate: sdp)
+        guard sessionId != nil else {
+            pendingCandidates.append(pending)
+            return
+        }
+        sendCandidate(pending)
+    }
+
+    private func flushCandidates() {
+        let candidates = pendingCandidates
+        pendingCandidates.removeAll()
+        for candidate in candidates { sendCandidate(candidate) }
+    }
+
+    private func sendCandidate(_ candidate: PendingCandidate) {
+        guard let api, let sessionId else { return }
+        Task {
+            try? await api.sendWebRTCCandidate(
+                sessionId: sessionId,
+                candidate: candidate.candidate
+            )
+        }
+    }
+
+    private func handleIceConnectionState(_ state: RTCIceConnectionState, connection: RTCPeerConnection) {
+        guard connection === peerConnection, shouldRun else { return }
+        switch state {
+        case .connected, .completed:
+            hasEverConnected = true
+            failedInitialAttempts = 0
+            reconnectAttempt = 0
+            reconnectTask?.cancel()
+            reconnectTask = nil
+            watchdogTask?.cancel()
+            watchdogTask = nil
+            phase = .connected
+        case .failed:
+            failConnectionAttempt()
+        case .disconnected:
+            guard phase == .connected else { return }
+            phase = .reconnecting
+            scheduleReconnect()
+        case .closed:
+            if shouldRun { scheduleReconnect() }
+        case .new, .checking, .count:
+            break
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleVideoTrack(_ track: RTCVideoTrack) {
+        videoTrack = track
+    }
+
+    private func handleInputChannelState(_ channel: RTCDataChannel) {
+        guard channel === inputChannel else { return }
+        inputReady = channel.readyState == .open
+        if channel.readyState == .open {
+            flushQueuedMessages()
+        } else if channel.readyState == .closed, shouldRun, phase == .connected {
+            scheduleReconnect()
+        }
+    }
+
+    private func handleDataMessage(_ data: Data) {
+        guard let message = try? decoder().decode(RealtimeMessage.self, from: data) else { return }
+        if message.type == "inputError" {
+            inputErrorMessage = message.error
+            return
+        }
+        guard message.type == "state" else { return }
+        inputErrorMessage = nil
+        if let video = message.video {
+            realtimeState.video = video
+            if video.width > 0, video.height > 0 {
+                videoSize = CGSize(width: video.width, height: video.height)
+            }
+        }
+        if let control = message.control { realtimeState.control = control }
+        if let focus = message.inputFocus { realtimeState.inputFocus = focus }
+    }
+
+    private func decoder() -> JSONDecoder { JSONDecoder() }
+
+    private func sendMessage(_ message: [String: Any]) {
+        guard JSONSerialization.isValidJSONObject(message),
+              let data = try? JSONSerialization.data(withJSONObject: message) else { return }
+        if inputChannel?.readyState == .open {
+            inputChannel?.sendData(RTCDataBuffer(data: data, isBinary: false))
+        } else if queuedMessages.count < 96 {
+            queuedMessages.append(data)
+        }
+    }
+
+    private func flushQueuedMessages() {
+        guard inputChannel?.readyState == .open else { return }
+        let pending = queuedMessages
+        queuedMessages.removeAll()
+        for data in pending {
+            inputChannel?.sendData(RTCDataBuffer(data: data, isBinary: false))
+        }
+    }
+}
+
+extension MarbleWebRTCDesktopClient: RTCPeerConnectionDelegate {
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
+        let track = stream.videoTracks.first
+        Task { @MainActor [weak self] in
+            if let track { self?.handleVideoTrack(track) }
+        }
+    }
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
+
+    nonisolated func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
+        Task { @MainActor [weak self] in
+            self?.handleIceConnectionState(newState, connection: peerConnection)
+        }
+    }
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
+        Task { @MainActor [weak self] in
+            self?.handleGeneratedCandidate(candidate)
+        }
+    }
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {}
+
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams mediaStreams: [RTCMediaStream]) {
+        let track = rtpReceiver.track as? RTCVideoTrack
+        Task { @MainActor [weak self] in
+            if let track { self?.handleVideoTrack(track) }
+        }
+    }
+}
+
+extension MarbleWebRTCDesktopClient: RTCDataChannelDelegate {
+    nonisolated func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
+        Task { @MainActor [weak self] in
+            self?.handleInputChannelState(dataChannel)
+        }
+    }
+
+    nonisolated func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
+        let data = buffer.data
+        Task { @MainActor [weak self] in
+            self?.handleDataMessage(data)
+        }
+    }
+}
+
+/// Metal-backed H.264 video renderer. The surrounding SwiftUI view applies the
+/// same aspect-fit/zoom/pan geometry as the MJPEG fallback, so pointer
+/// coordinates remain normalized against the desktop picture rather than the
+/// device screen.
+struct MarbleWebRTCVideoView: UIViewRepresentable {
+    var track: RTCVideoTrack?
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> RTCMTLVideoView {
+        let view = RTCMTLVideoView(frame: .zero)
+        view.videoContentMode = .scaleAspectFit
+        view.isOpaque = false
+        return view
+    }
+
+    func updateUIView(_ uiView: RTCMTLVideoView, context: Context) {
+        guard context.coordinator.track !== track else { return }
+        if let old = context.coordinator.track {
+            old.remove(uiView)
+        }
+        context.coordinator.track = track
+        if let track {
+            track.add(uiView)
+        }
+    }
+
+    static func dismantleUIView(_ uiView: RTCMTLVideoView, coordinator: Coordinator) {
+        coordinator.track?.remove(uiView)
+    }
+
+    final class Coordinator {
+        var track: RTCVideoTrack?
+    }
+}
+
+private extension MarbleWebRTCCapability {
+    var videoWidth: Int { width }
+    var videoHeight: Int { height }
+}

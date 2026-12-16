@@ -662,6 +662,10 @@ pub struct ToolOutcome {
     pub refused: bool,
     /// Images the model sees with the result, as (media type, base64).
     pub images: Vec<(String, String)>,
+    /// Workspace files the host must attach to the visible reply after the
+    /// tool succeeds. Browser downloads use this so the transcript never has
+    /// to rely on a bare path as the deliverable.
+    pub files_to_attach: Vec<PathBuf>,
 }
 
 impl ToolOutcome {
@@ -671,6 +675,7 @@ impl ToolOutcome {
             is_error: false,
             refused: false,
             images: Vec::new(),
+            files_to_attach: Vec::new(),
         }
     }
 
@@ -680,6 +685,7 @@ impl ToolOutcome {
             is_error: true,
             refused: false,
             images: Vec::new(),
+            files_to_attach: Vec::new(),
         }
     }
 
@@ -688,6 +694,11 @@ impl ToolOutcome {
             refused: true,
             ..Self::error(text)
         }
+    }
+
+    pub(crate) fn attach_file(mut self, path: PathBuf) -> Self {
+        self.files_to_attach.push(path);
+        self
     }
 
     /// Show the model an image with this result. Core takes inline images up
@@ -1549,6 +1560,53 @@ impl ToolRouter {
             )
     }
 
+    fn attach_browser_files(&self, scope: &ToolScope, mut outcome: ToolOutcome) -> ToolOutcome {
+        if outcome.files_to_attach.is_empty() {
+            return outcome;
+        }
+        let files = std::mem::take(&mut outcome.files_to_attach);
+        let Some(handler) = self.ask.as_ref() else {
+            outcome.text.push_str(
+                "\nThe downloaded file remains in the workspace downloads folder because this host cannot attach reply files.",
+            );
+            return outcome;
+        };
+        let mut attached = 0_usize;
+        let mut failures = Vec::new();
+        for file in files {
+            let name = file
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "download".into());
+            let attached_file = handler(
+                scope,
+                REPLY_ATTACH,
+                &json!({"path": file.to_string_lossy().to_string()}),
+            );
+            if attached_file.is_error {
+                failures.push(format!("{name}: {}", attached_file.text));
+            } else {
+                attached += 1;
+            }
+        }
+        if attached == 1 {
+            outcome
+                .text
+                .push_str("\n1 downloaded file is attached to this reply.");
+        } else if attached > 1 {
+            outcome.text.push_str(&format!(
+                "\n{attached} downloaded files are attached to this reply."
+            ));
+        }
+        if !failures.is_empty() {
+            outcome.text.push_str(&format!(
+                "\nDownload attachment failed for {}.",
+                failures.join("; ")
+            ));
+        }
+        outcome
+    }
+
     fn browser_arguments_with_vault_secrets(
         &self,
         name: &str,
@@ -1761,8 +1819,8 @@ impl ToolRouter {
             name if name.starts_with("glass.browser.") => self
                 .browser
                 .as_ref()
-                .map(
-                    |browser| match self.browser_arguments_with_vault_secrets(name, arguments) {
+                .map(|browser| {
+                    let outcome = match self.browser_arguments_with_vault_secrets(name, arguments) {
                         Ok(arguments) => browser.execute_configured_with_options(
                             &self.root,
                             name,
@@ -1772,8 +1830,9 @@ impl ToolRouter {
                             &self.browser_options(),
                         ),
                         Err(error) => ToolOutcome::error(error),
-                    },
-                )
+                    };
+                    self.attach_browser_files(scope, outcome)
+                })
                 .unwrap_or_else(|| {
                     ToolOutcome::error("browser tools are unavailable on this host")
                 }),
@@ -2365,6 +2424,41 @@ mod tests {
                 .is_none()
         );
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn browser_files_are_auto_attached_through_the_reply_path() {
+        let root = workspace("browser-download-attach");
+        fs::create_dir_all(root.join("downloads")).unwrap();
+        let file = root.join("downloads/report.txt");
+        fs::write(&file, "download").unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&calls);
+        let router = ToolRouter::new(&root)
+            .unwrap()
+            .with_marble(move |_scope, name, arguments| {
+                seen.lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push((name.to_owned(), arguments.clone()));
+                ToolOutcome::ok("Attached report.txt to your reply")
+            });
+        let scope = ToolScope::new("chat-1", "task-1");
+        let outcome = router.attach_browser_files(
+            &scope,
+            ToolOutcome::ok("download finished").attach_file(file.clone()),
+        );
+
+        assert!(!outcome.is_error, "{}", outcome.text);
+        assert!(outcome.text.contains("1 downloaded file is attached"));
+        let calls = calls.lock().unwrap_or_else(|error| error.into_inner());
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, REPLY_ATTACH);
+        assert_eq!(
+            calls[0].1["path"].as_str(),
+            Some(file.to_string_lossy().as_ref())
+        );
+        drop(calls);
         let _ = fs::remove_dir_all(&root);
     }
 

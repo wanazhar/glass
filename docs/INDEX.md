@@ -157,6 +157,9 @@ page, section, anchor, and body-only changes against a base commit.
   browser targets, actions, policies, observations, and live-site checks.
 - [Marble browser and desktop control](marble.md#browser-and-desktop-control) —
   host-owned browser tools, Linux desktop proxy, approvals, and safe attachments.
+- [Marble team boards and peer coordination](marble.md#team-boards-and-peer-coordination) —
+  durable per-task slices, structured handoffs, and guarded peer asks or
+  delegation inside group rounds.
 
 ## Orchestration, recovery, and review
 

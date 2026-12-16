@@ -622,6 +622,17 @@ pub fn label(name: &str) -> String {
 
 /// The tools one Marble holds right now, in manual order.
 pub fn effective_tools(tools: &AgentTools, is_lead: bool, browser: &[String]) -> Vec<ToolInfo> {
+    effective_tools_in_group(tools, is_lead, browser, false)
+}
+
+/// The tools one Marble holds in the current round shape. Delegation is a
+/// peer tool inside a group round while remaining Lead-only outside it.
+pub fn effective_tools_in_group(
+    tools: &AgentTools,
+    is_lead: bool,
+    browser: &[String],
+    group_round: bool,
+) -> Vec<ToolInfo> {
     let mut names: Vec<String> = Vec::new();
     for name in CORE_TOOLS {
         if tools.has_native(name) && (*name != "subagent" || tools.pebble_limit() > 0) {
@@ -651,7 +662,8 @@ pub fn effective_tools(tools: &AgentTools, is_lead: bool, browser: &[String]) ->
         } else {
             tools.allows(&tool.name)
         };
-        if held && (!lead_only || is_lead) {
+        let group_delegate = group_round && tool.name == MARBLE_DELEGATE;
+        if held && (!lead_only || is_lead || group_delegate) {
             names.push(tool.name);
         }
     }
@@ -843,7 +855,7 @@ pub fn manual(input: &ManualInput<'_>) -> String {
             others.join("; ")
         ));
         if input.group_round {
-            out.push_str("This is a group round: asking, handing off and delegating are refused here; @mention a Marble in your reply instead.\n");
+            out.push_str("This is a group round: ask or delegate to a teammate directly when their expertise helps; the request posts inline and you resume with the reply. Handing off is still refused here.\n");
         }
     }
     if input.is_lead {
@@ -858,7 +870,11 @@ pub fn manual(input: &ManualInput<'_>) -> String {
         };
         out.push_str(&format!("Routing, pick the fastest tool that gets the task done: shell/CLI for local or machine work, browser tools for web pages, and desktop tools for GUI-only work. Do it yourself when you hold the tools. Orchestrate (glass.marble.delegate) when several Marbles or a specialist genuinely help, and hand off (glass.marble.handoff) only when the person wants another Marble to own the conversation or an ongoing job; that Marble then replies directly. When you delegate, end your turn, and when you resume write the final answer yourself from the delegated findings, citing their sources. Answer directly when you can settle the request yourself. {page_routing} Prefer your bash tool over typing shell commands into a desktop terminal; use a desktop terminal only when the person needs to watch or a GUI terminal is required. In that case launch the terminal with app terminal or with command when arguments are needed, trust focused:true, then use one input call whose steps type the command ending in a newline; set thenScreenshot:true and attach:true so the final frame reaches the chat in the same tool result. Do not screenshot before launching, do not split type and Enter into separate calls, do not take a separate screenshot after input, and do not call glass.reply.attach when attachedToReply is true. After a hand-off or delegation write nothing else and do not wait, poll or sleep.\n"));
     } else if held(MARBLE_ASK) {
-        out.push_str("You can ask another Marble a question, but you cannot hand off, delegate or orchestrate; only Lead does that.\n");
+        if input.group_round && held(MARBLE_DELEGATE) {
+            out.push_str("You can ask another Marble a question or delegate parts of the group work to teammates, but you cannot hand off.\n");
+        } else {
+            out.push_str("You can ask another Marble a question, but you cannot hand off, delegate or orchestrate outside a group round; only Lead does that.\n");
+        }
     }
     if input.pebbles > 0 {
         out.push_str(&format!("You can run up to {} pebbles (helpers with your tools) at once with the subagent tool; pebbles cannot run pebbles. Use them for independent lookups or comparing sources, not for a single quick step. Give each pebble one narrow question and say what answer ends it, for example \"find the exchange notice for TOVX's reverse split and quote its ex-date and source URL\".\n", input.pebbles));
@@ -1045,6 +1061,39 @@ mod tests {
         });
         assert!(text.contains("yours to do directly with your browser tools"));
         assert!(!text.contains("You hold no browser tools"));
+    }
+
+    #[test]
+    fn group_rounds_expose_delegation_as_a_peer_tool_without_handoff() {
+        let policy = card(&[], &[MARBLE_ASK, MARBLE_DELEGATE]);
+        let outside = effective_tools(&policy, false, &[]);
+        assert!(
+            !outside.iter().any(|tool| tool.name == MARBLE_DELEGATE),
+            "delegation stays Lead-only outside a group round"
+        );
+
+        let inside = effective_tools_in_group(&policy, false, &[], true);
+        assert!(
+            inside.iter().any(|tool| tool.name == MARBLE_DELEGATE),
+            "a peer can delegate inside a group round"
+        );
+        assert!(
+            !inside.iter().any(|tool| tool.name == MARBLE_HANDOFF),
+            "handoff remains refused inside a group round"
+        );
+        let text = manual(&ManualInput {
+            name: "Researcher",
+            is_lead: false,
+            tools: &inside,
+            others: &[("Engineer".into(), "Implementation".into())],
+            tips: &[],
+            secret_names: &[],
+            budget: "",
+            group_round: true,
+            pebbles: 0,
+        });
+        assert!(text.contains("ask or delegate to a teammate directly"));
+        assert!(!text.contains("asking, handing off and delegating are refused"));
     }
 
     #[test]

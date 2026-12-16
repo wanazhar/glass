@@ -5218,6 +5218,11 @@
           "anchor": "prism-protocol-several-marbles-at-once"
         },
         {
+          "level": "3",
+          "title": "Team boards and peer coordination",
+          "anchor": "team-boards-and-peer-coordination"
+        },
+        {
           "level": "2",
           "title": "Tooling",
           "anchor": "tooling"

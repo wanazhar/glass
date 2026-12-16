@@ -956,7 +956,7 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
                     "workspace":{"type":"string","maxLength":4096,"description":"Existing host workspace directory for the CLI."},
                     "prompt":{"type":"string","maxLength":65536,"description":"Initial prompt for an agent CLI, or command arguments/input for shell tools."},
                     "model":{"type":"string","maxLength":160},
-                    "profile":{"type":"string","maxLength":160,"description":"Optional codex or claude profile backed by a verified isolated sw run launcher."}
+                    "profile":{"type":"string","maxLength":160,"description":"Optional saved sw codex or claude profile; the CLI runs with that profile as its isolated config home."}
                 },
                 "required":["cli","workspace","prompt"],
                 "additionalProperties":false

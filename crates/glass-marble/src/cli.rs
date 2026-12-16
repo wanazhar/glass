@@ -455,8 +455,32 @@ impl CliManager {
         })
     }
 
+    fn ensure_profile_not_busy(
+        &self,
+        cli: &str,
+        profile: &str,
+        exclude_session: Option<&str>,
+    ) -> Result<(), CliError> {
+        let inner = self.lock_inner();
+        if cli_profile_conflict(&inner, cli, profile, exclude_session) {
+            return Err(CliError::new(
+                "cli_profile_busy",
+                "another active Marble CLI session already uses this profile",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn create(&self, request: CliCreateRequest) -> Result<CliSession, CliError> {
         let prepared = validate_create(request)?;
+        if let Some(profile) = prepared
+            .profile
+            .as_deref()
+            .filter(|profile| !profile.is_empty())
+        {
+            self.ensure_profile_not_busy(&prepared.cli, profile, None)?;
+            ensure_sw_profile_credentials(&prepared.cli, profile)?;
+        }
         let quota_report = probe_cli_quota(
             &prepared.cli,
             prepared.model.as_deref(),
@@ -473,13 +497,6 @@ impl CliManager {
                 "cli_quota_exceeded",
                 quota_report.message.clone(),
             ));
-        }
-        if prepared
-            .profile
-            .as_deref()
-            .is_some_and(|profile| !profile.is_empty())
-        {
-            ensure_sw_profile_launcher(&prepared.cli)?;
         }
         let now = crate::worker::now_millis();
         let id = format!("cli-{}", crate::next_request_id());
@@ -509,6 +526,14 @@ impl CliManager {
         {
             let mut inner = self.lock_inner();
             prune_cli_sessions(&mut inner);
+            if let Some(profile) = session.profile.as_deref()
+                && cli_profile_conflict(&inner, &session.cli, profile, None)
+            {
+                return Err(CliError::new(
+                    "cli_profile_busy",
+                    "another active Marble CLI session already uses this profile",
+                ));
+            }
             let active = inner
                 .sessions
                 .values()
@@ -665,14 +690,30 @@ impl CliManager {
                 "CLI workspace is not a directory",
             ));
         }
-        self.update_session(id, |session| {
-            session.status = "starting".into();
-            session.waiting_reason = "none".into();
-            session.error.clear();
-            session.finished_at = 0;
-            session.pane_id = None;
-            session.terminal_id = None;
-        });
+        let updated = {
+            let mut inner = self.lock_inner();
+            if let Some(profile) = session.profile.as_deref()
+                && cli_profile_conflict(&inner, &session.cli, profile, Some(id))
+            {
+                return Err(CliError::new(
+                    "cli_profile_busy",
+                    "another active Marble CLI session already uses this profile",
+                ));
+            }
+            let Some(record) = inner.sessions.get_mut(id) else {
+                return Err(CliError::new("cli_not_found", "CLI session was not found"));
+            };
+            record.status = "starting".into();
+            record.waiting_reason = "none".into();
+            record.error.clear();
+            record.finished_at = 0;
+            record.pane_id = None;
+            record.terminal_id = None;
+            record.updated_at = crate::worker::now_millis();
+            record.clone()
+        };
+        self.sync_durable();
+        self.publish_session(&updated);
         self.mark_runtime_reset(id);
         let worker = self.clone();
         let worker_id = id.to_string();
@@ -818,7 +859,7 @@ impl CliManager {
                 .as_deref()
                 .filter(|profile| !profile.is_empty())
             {
-                let command = sw_run_command(&request.cli, profile, &agent_args)?;
+                let command = profile_launch_command(&request.cli, profile, &agent_args)?;
                 self.wait_for_shell_vehicle(id, &pane_id)?;
                 self.remember_submitted_input(id, &command);
                 self.herdr_json(
@@ -1818,95 +1859,66 @@ impl CliManager {
     }
 }
 
-fn sw_json_command(executable: &Path, args: &[String]) -> Option<Value> {
+fn sw_json_command(executable: &Path, args: &[String], timeout: Duration) -> Option<Value> {
     let program = executable.to_str()?;
-    let output = command_output(program, args, Duration::from_secs(8)).ok()?;
+    let output = command_output(program, args, timeout).ok()?;
+    if !output.status.success() {
+        return None;
+    }
     let stdout = String::from_utf8_lossy(&output.stdout);
     serde_json::from_str::<Value>(stdout.trim()).ok()
 }
 
-fn sw_status_snapshot(executable: &Path) -> Option<Value> {
-    let help = sw_help(executable, &["status", "--help"])?;
-    if !help.to_ascii_lowercase().contains("--json") {
-        return None;
-    }
-    let mut args = vec!["status".to_string(), "--json".to_string()];
-    if help.to_ascii_lowercase().contains("--no-metrics") {
-        args.push("--no-metrics".to_string());
-    }
-    sw_json_command(executable, &args)
-}
-
-fn sw_list_snapshot(executable: &Path, cli: &str) -> Option<Value> {
-    if let Some(help) = sw_help(executable, &[cli, "list", "--help"])
-        && help.to_ascii_lowercase().contains("--json")
-    {
-        let mut args = vec![cli.to_string(), "list".to_string(), "--json".to_string()];
-        if help.to_ascii_lowercase().contains("--skip-api") {
-            args.push("--skip-api".to_string());
+fn sw_quota_list_snapshot(executable: &Path, cli: &str, profile: Option<&str>) -> Option<Value> {
+    let help = sw_help(executable, &["quota", "list", "--help"])?;
+    for flag in ["--harness", "--profile", "--json"] {
+        if !sw_help_has_flag(&help, flag) {
+            return None;
         }
-        return sw_json_command(executable, &args);
     }
-    let help = sw_help(executable, &["list", "--help"])?;
-    let lower = help.to_ascii_lowercase();
-    if !lower.contains("--json") {
-        return None;
-    }
-    let mut args = vec!["list".to_string()];
-    if lower.contains("--provider") {
-        args.push("--provider".to_string());
-        args.push(cli.to_string());
+    let mut args = vec![
+        "quota".to_string(),
+        "list".to_string(),
+        "--harness".to_string(),
+        cli.to_string(),
+    ];
+    if let Some(profile) = profile {
+        args.push("--profile".to_string());
+        args.push(profile.to_string());
     }
     args.push("--json".to_string());
-    if lower.contains("--skip-api") {
-        args.push("--skip-api".to_string());
-    }
-    sw_json_command(executable, &args)
+    sw_json_command(executable, &args, Duration::from_secs(8))
 }
 
-fn profile_wanted(profile: Option<&str>) -> Option<&str> {
-    profile.map(|profile| profile.rsplit('/').next().unwrap_or(profile))
-}
-
-fn account_value_matches(value: Option<&Value>, wanted: &str) -> bool {
-    value
-        .and_then(Value::as_str)
-        .is_some_and(|candidate| candidate.eq_ignore_ascii_case(wanted))
-}
-
-fn sw_account_matches(account: &Value, profile: Option<&str>, active_number: Option<u64>) -> bool {
-    if let Some(wanted) = profile_wanted(profile) {
-        if account
-            .get("number")
-            .and_then(Value::as_u64)
-            .is_some_and(|number| number.to_string() == wanted)
-        {
-            return true;
+fn sw_quota_active_snapshot(
+    executable: &Path,
+    profile: Option<&str>,
+    refresh: bool,
+) -> Option<Value> {
+    let help = sw_help(executable, &["quota", "active", "--help"])?;
+    for flag in ["--profile", "--refresh", "--json"] {
+        if !sw_help_has_flag(&help, flag) {
+            return None;
         }
-        return [
-            "id",
-            "account_id",
-            "display_label",
-            "label",
-            "alias",
-            "email",
-        ]
-        .iter()
-        .any(|key| account_value_matches(account.get(key), wanted));
     }
-    if account
-        .get("active")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return true;
+    let mut args = vec!["quota".to_string(), "active".to_string()];
+    if let Some(profile) = profile {
+        args.push("--profile".to_string());
+        args.push(profile.to_string());
     }
-    active_number.is_some_and(|active| {
-        account
-            .get("number")
-            .and_then(Value::as_u64)
-            .is_some_and(|number| number == active)
-    })
+    if refresh {
+        args.push("--refresh".to_string());
+    }
+    args.push("--json".to_string());
+    sw_json_command(
+        executable,
+        &args,
+        if refresh {
+            Duration::from_secs(35)
+        } else {
+            Duration::from_secs(8)
+        },
+    )
 }
 
 fn quota_rank(status: &str) -> u8 {
@@ -1920,7 +1932,7 @@ fn quota_rank(status: &str) -> u8 {
 
 fn quota_report_from_windows(
     cli: &str,
-    windows: &[(String, Option<f64>, String)],
+    windows: &[(String, Option<f64>, String, Option<String>)],
     source: &str,
 ) -> CliQuotaReport {
     if windows.is_empty() {
@@ -1935,11 +1947,15 @@ fn quota_report_from_windows(
     let mut rank = 0_u8;
     let mut highest = 0.0_f64;
     let mut details = Vec::new();
-    for (window, percent, status) in windows.iter().take(4) {
+    for (window, percent, status, resets_at) in windows.iter().take(4) {
         rank = rank.max(quota_rank(status));
         if let Some(percent) = percent {
             highest = highest.max(*percent);
-            details.push(format!("{window} {percent:.0}% used"));
+            let mut detail = format!("{window} {percent:.0}% used");
+            if let Some(resets_at) = resets_at {
+                detail.push_str(&format!(", resets at {resets_at}"));
+            }
+            details.push(detail);
         } else {
             details.push(format!("{window} status {status}"));
         }
@@ -1948,7 +1964,7 @@ fn quota_report_from_windows(
         rank = rank.max(3);
     } else if highest >= 85.0 {
         rank = rank.max(2);
-    } else if rank == 0 && windows.iter().any(|(_, percent, _)| percent.is_some()) {
+    } else if rank == 0 && windows.iter().any(|(_, percent, _, _)| percent.is_some()) {
         rank = 1;
     }
     let (status, prefix) = match rank {
@@ -1961,178 +1977,354 @@ fn quota_report_from_windows(
         cli: cli.into(),
         available: true,
         status: status.into(),
+        message: format!("{prefix} in the {source} snapshot: {}", details.join("; ")),
+        free: false,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct SwQuotaWindow {
+    name: String,
+    used_percent: Option<f64>,
+    remaining_percent: Option<f64>,
+    resets_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct SwQuotaSnapshot {
+    status: String,
+    source: String,
+    cache_status: String,
+    fetched_at: Option<i64>,
+    missing_probe_identity: bool,
+    windows: Vec<SwQuotaWindow>,
+}
+
+fn json_text(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+fn clean_quota_metadata(value: &str) -> String {
+    let cleaned = value
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(96)
+        .collect::<String>();
+    glass_redaction::redact_text(&cleaned)
+}
+
+fn json_percent(value: Option<&Value>) -> Option<f64> {
+    value
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())
+}
+
+fn parse_timestamp_value(value: Option<&Value>) -> Option<i64> {
+    let value = value?;
+    if let Some(number) = value.as_i64() {
+        return Some(number);
+    }
+    if let Some(number) = value.as_f64() {
+        return Some(number as i64);
+    }
+    let text = value.as_str()?.trim();
+    if let Ok(number) = text.parse::<i64>() {
+        return Some(number);
+    }
+    chrono::DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|timestamp| timestamp.timestamp())
+}
+
+fn first_row_text(rows: &[&Value], key: &str) -> String {
+    rows.iter()
+        .find_map(|row| json_text(row, key))
+        .unwrap_or_default()
+}
+
+fn reset_text(value: Option<&Value>) -> Option<String> {
+    let value = value?;
+    if let Some(text) = value
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        if let Ok(seconds) = text.parse::<i64>()
+            && let Some(timestamp) = chrono::DateTime::from_timestamp(seconds, 0)
+        {
+            return Some(timestamp.format("%Y-%m-%dT%H:%M:%SZ").to_string());
+        }
+        return Some(clean_quota_metadata(text));
+    }
+    let seconds = value
+        .as_i64()
+        .or_else(|| value.as_f64().map(|number| number as i64))?;
+    chrono::DateTime::from_timestamp(seconds, 0)
+        .map(|timestamp| timestamp.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+}
+
+fn parse_sw_quota_rows(value: &Value) -> Option<SwQuotaSnapshot> {
+    let rows = value.as_array()?;
+    if rows.is_empty() {
+        return None;
+    }
+    let row_refs = rows.iter().collect::<Vec<_>>();
+    let windows = rows
+        .iter()
+        .map(|row| SwQuotaWindow {
+            name: json_text(row, "limit")
+                .or_else(|| json_text(row, "name"))
+                .map(|name| clean_quota_metadata(&name))
+                .unwrap_or_else(|| "quota".into()),
+            used_percent: json_percent(row.get("used_percent")),
+            remaining_percent: json_percent(row.get("remaining_percent")),
+            resets_at: reset_text(row.get("resets_at")),
+        })
+        .collect();
+    Some(SwQuotaSnapshot {
+        status: first_row_text(&row_refs, "status"),
+        source: first_row_text(&row_refs, "source"),
+        cache_status: first_row_text(&row_refs, "cache"),
+        fetched_at: rows
+            .iter()
+            .find_map(|row| parse_timestamp_value(row.get("fetched_at"))),
+        missing_probe_identity: false,
+        windows,
+    })
+}
+
+fn parse_sw_quota_active(value: &Value) -> Option<SwQuotaSnapshot> {
+    if !value.is_object() {
+        return None;
+    }
+    let windows = value
+        .get("limits")
+        .and_then(Value::as_array)
+        .map(|limits| {
+            limits
+                .iter()
+                .map(|limit| SwQuotaWindow {
+                    name: json_text(limit, "name")
+                        .map(|name| clean_quota_metadata(&name))
+                        .unwrap_or_else(|| "quota".into()),
+                    used_percent: json_percent(limit.get("used_percent")),
+                    remaining_percent: json_percent(limit.get("remaining_percent")),
+                    resets_at: reset_text(limit.get("resets_at")),
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let source = json_text(value, "source").unwrap_or_default();
+    let missing_probe_identity = source == "codex_app_server"
+        && value.get("app_server_url").is_none()
+        && value.get("codex_home").is_none();
+    Some(SwQuotaSnapshot {
+        status: json_text(value, "status").unwrap_or_default(),
+        source,
+        cache_status: json_text(value, "cache_status").unwrap_or_default(),
+        fetched_at: parse_timestamp_value(value.get("fetched_at")),
+        missing_probe_identity,
+        windows,
+    })
+}
+
+fn unix_time_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn sw_quota_cache_ttl_seconds() -> i64 {
+    let path = sw_state_dir().join("config.json");
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|content| serde_json::from_str::<Value>(&content).ok())
+        .and_then(|config| {
+            config
+                .get("codex")?
+                .get("quota_cache_ttl_seconds")?
+                .as_i64()
+        })
+        .filter(|ttl| *ttl > 0)
+        .unwrap_or(300)
+        .min(86_400)
+}
+
+fn sw_quota_snapshot_fresh(snapshot: &SwQuotaSnapshot) -> bool {
+    sw_quota_snapshot_fresh_with_ttl(snapshot, sw_quota_cache_ttl_seconds())
+}
+
+fn sw_quota_snapshot_fresh_with_ttl(snapshot: &SwQuotaSnapshot, ttl_seconds: i64) -> bool {
+    let Some(fetched_at) = snapshot.fetched_at else {
+        return false;
+    };
+    let age = unix_time_seconds().saturating_sub(fetched_at);
+    (-120..=ttl_seconds).contains(&age)
+}
+
+fn sw_quota_failed_refresh(snapshot: &SwQuotaSnapshot) -> bool {
+    snapshot.cache_status == "preserved_after_failed_refresh"
+}
+
+fn sw_unknown_quota_report(cli: &str, reason: &str) -> CliQuotaReport {
+    CliQuotaReport {
+        cli: cli.into(),
+        available: true,
+        status: "unknown".into(),
         message: format!(
-            "{prefix} in the read-only {source} snapshot: {}",
-            details.join("; ")
+            "sw reported {reason}; no trusted provider quota measurement is available"
         ),
         free: false,
     }
 }
 
-fn parse_subswap_status_account(
-    cli: &str,
-    profile: Option<&str>,
-    value: &Value,
-) -> Option<CliQuotaReport> {
-    let account = value.get("accounts")?.as_array()?.iter().find(|account| {
-        account.get("provider").and_then(Value::as_str) == Some(cli)
-            && sw_account_matches(account, profile, None)
-    })?;
-    if account.get("fetch_state").and_then(Value::as_str) != Some("ready") {
-        return Some(CliQuotaReport {
-            cli: cli.into(),
-            available: true,
-            status: "unknown".into(),
-            message: "the read-only sw status snapshot has no fresh trusted quota measurement"
-                .into(),
-            free: false,
-        });
+fn sw_quota_report_from_snapshot(cli: &str, snapshot: &SwQuotaSnapshot) -> CliQuotaReport {
+    let trusted_status = matches!(snapshot.status.as_str(), "ok" | "quota_known");
+    if !trusted_status {
+        let reason = if snapshot.status == "stale_legacy" {
+            "stale legacy quota data"
+        } else {
+            "unknown quota data"
+        };
+        return sw_unknown_quota_report(cli, reason);
     }
-    let quotas = account.get("quotas")?.as_array()?;
-    let windows = quotas
+    if snapshot.missing_probe_identity {
+        return sw_unknown_quota_report(cli, "stale legacy quota data");
+    }
+    if snapshot.source == "local_estimate" {
+        return sw_unknown_quota_report(cli, "only local run-count estimates");
+    }
+    if sw_quota_failed_refresh(snapshot) {
+        return sw_unknown_quota_report(cli, "that the latest quota refresh failed");
+    }
+    let windows = snapshot
+        .windows
         .iter()
-        .map(|quota| {
-            let used = quota.get("used").and_then(Value::as_f64).unwrap_or(0.0);
-            let limit = quota.get("limit").and_then(Value::as_f64).unwrap_or(0.0);
-            let percent = (limit > 0.0).then_some(used * 100.0 / limit);
-            (
-                quota
-                    .get("window")
-                    .and_then(Value::as_str)
-                    .unwrap_or("quota")
-                    .to_string(),
-                percent,
-                quota
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown")
-                    .to_string(),
-            )
+        .filter_map(|window| {
+            let used = window.used_percent.or_else(|| {
+                window
+                    .remaining_percent
+                    .filter(|remaining| remaining.is_finite())
+                    .map(|remaining| 100.0 - remaining)
+            })?;
+            if !used.is_finite() {
+                return None;
+            }
+            Some((
+                window.name.clone(),
+                Some(used),
+                "ok".to_string(),
+                window.resets_at.clone(),
+            ))
         })
         .collect::<Vec<_>>();
-    Some(quota_report_from_windows(cli, &windows, "sw status"))
+    if windows.is_empty() {
+        return sw_unknown_quota_report(cli, "no numeric provider usage windows");
+    }
+    quota_report_from_windows(cli, &windows, "sw quota")
 }
 
-fn ccswap_provider_section<'a>(cli: &str, value: &'a Value) -> Option<&'a Value> {
-    if value.get("accounts").is_some() {
-        return Some(value);
-    }
-    if let Some(section) = value.get(cli).filter(|section| section.is_object()) {
-        return Some(section);
-    }
-    value
-        .get("providers")?
-        .as_array()?
-        .iter()
-        .find(|section| section.get("id").and_then(Value::as_str) == Some(cli))
-}
-
-fn parse_ccswap_list_account(
-    cli: &str,
-    profile: Option<&str>,
-    value: &Value,
-) -> Option<CliQuotaReport> {
-    let section = ccswap_provider_section(cli, value)?;
-    let active_number = section.get("activeAccountNumber").and_then(Value::as_u64);
-    let account = section
-        .get("accounts")?
-        .as_array()?
-        .iter()
-        .find(|account| sw_account_matches(account, profile, active_number))?;
-    if account
-        .get("disabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return Some(CliQuotaReport {
-            cli: cli.into(),
-            available: true,
-            status: "unknown".into(),
-            message: "the requested sw account is disabled and has no usable quota measurement"
-                .into(),
-            free: false,
-        });
-    }
-    if account
-        .get("windowsSource")
-        .and_then(Value::as_str)
-        .is_some_and(|source| source != "usage")
-    {
-        return Some(CliQuotaReport {
-            cli: cli.into(),
-            available: true,
-            status: "unknown".into(),
-            message: "the read-only sw list snapshot only has stale quota data".into(),
-            free: false,
-        });
-    }
-    if account
-        .get("usageStatus")
-        .and_then(Value::as_str)
-        .is_some_and(|status| status != "ok")
-    {
-        return Some(CliQuotaReport {
-            cli: cli.into(),
-            available: true,
-            status: "unknown".into(),
-            message: "the read-only sw list snapshot has no trusted current quota measurement"
-                .into(),
-            free: false,
-        });
-    }
-    let mut windows = account
-        .get("windows")
-        .and_then(Value::as_array)
-        .map(|entries| {
-            entries
-                .iter()
-                .map(|window| {
-                    (
-                        window
-                            .get("label")
-                            .or_else(|| window.get("id"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("quota")
-                            .to_string(),
-                        window.get("pct").and_then(Value::as_f64),
-                        "ok".to_string(),
-                    )
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    if windows.is_empty()
-        && let Some(usage) = account.get("usage").and_then(Value::as_object)
-    {
-        for (key, value) in usage {
-            if let Some(percent) = value.get("pct").and_then(Value::as_f64) {
-                windows.push((key.clone(), Some(percent), "ok".to_string()));
-            }
-        }
-    }
-    if account
-        .get("usage")
-        .and_then(|usage| usage.get("spend"))
-        .and_then(|spend| spend.get("limitReached"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        windows.push(("spend".to_string(), Some(100.0), "exceeded".to_string()));
-    }
-    Some(quota_report_from_windows(cli, &windows, "sw list"))
+fn sw_profile_bare_name(cli: &str, profile: Option<&str>) -> Result<Option<String>, CliError> {
+    profile
+        .map(|profile| split_sw_profile(cli, profile).map(|(_, bare)| bare.to_string()))
+        .transpose()
 }
 
 fn sw_quota_report(cli: &str, profile: Option<&str>) -> Option<CliQuotaReport> {
     let executable = executable_path("sw")?;
-    if let Some(status) = sw_status_snapshot(&executable)
-        && let Some(report) = parse_subswap_status_account(cli, profile, &status)
-    {
-        return Some(report);
+    let bare_profile = match sw_profile_bare_name(cli, profile) {
+        Ok(profile) => profile,
+        Err(_) => return Some(profile_quota_unavailable(cli)),
+    };
+    if cli != "codex" {
+        let selected_profile = bare_profile.or_else(|| sw_active_profile(cli))?;
+        let cached = sw_quota_list_snapshot(&executable, cli, Some(&selected_profile));
+        return cached
+            .as_ref()
+            .and_then(parse_sw_quota_rows)
+            .as_ref()
+            .map(|snapshot| sw_quota_report_from_snapshot(cli, snapshot));
     }
-    if let Some(list) = sw_list_snapshot(&executable, cli) {
-        return parse_ccswap_list_account(cli, profile, &list);
+    let (parsed_cached, active_profile) = if let Some(profile) = bare_profile.as_deref() {
+        let cached = sw_quota_list_snapshot(&executable, cli, Some(profile));
+        (
+            cached.as_ref().and_then(parse_sw_quota_rows),
+            Some(profile.to_string()),
+        )
+    } else {
+        let cached = sw_quota_active_snapshot(&executable, None, false);
+        (cached.as_ref().and_then(parse_sw_quota_active), None)
+    };
+    if let Some(snapshot) = &parsed_cached
+        && (sw_quota_failed_refresh(snapshot)
+            || (sw_quota_snapshot_fresh(snapshot) && snapshot.status != "stale_legacy"))
+    {
+        return Some(sw_quota_report_from_snapshot(cli, snapshot));
+    }
+    if let Some(active) = sw_quota_active_snapshot(&executable, active_profile.as_deref(), true)
+        && let Some(snapshot) = parse_sw_quota_active(&active)
+    {
+        return Some(sw_quota_report_from_snapshot(cli, &snapshot));
+    }
+    if parsed_cached.is_some() {
+        return Some(sw_unknown_quota_report(
+            cli,
+            "that a fresh quota refresh did not return usable data",
+        ));
     }
     None
+}
+
+fn sw_state_dir() -> PathBuf {
+    if let Some(path) = std::env::var_os("SW_DIR") {
+        let path = PathBuf::from(path);
+        if let Some(text) = path.to_str()
+            && let Some(home) = std::env::var_os("HOME")
+        {
+            if text == "~" {
+                return PathBuf::from(home);
+            }
+            if let Some(rest) = text.strip_prefix("~/") {
+                return PathBuf::from(home).join(rest);
+            }
+        }
+        return path;
+    }
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".sw-cli")
+}
+
+fn sw_active_profile(cli: &str) -> Option<String> {
+    let path = sw_state_dir().join("harnesses").join(cli).join(".active");
+    std::fs::read_to_string(path).ok().and_then(|content| {
+        content
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|profile| !profile.is_empty())
+            .map(str::to_string)
+    })
+}
+
+fn codex_profile_is_global_active(profile: Option<&str>) -> bool {
+    let Some(profile) = profile else {
+        return true;
+    };
+    let Ok(Some(bare)) = sw_profile_bare_name("codex", Some(profile)) else {
+        return false;
+    };
+    match sw_active_profile("codex") {
+        Some(active) => active == bare,
+        None => bare == "default",
+    }
 }
 
 fn profile_quota_unavailable(cli: &str) -> CliQuotaReport {
@@ -2141,7 +2333,7 @@ fn profile_quota_unavailable(cli: &str) -> CliQuotaReport {
         available: true,
         status: "unknown".into(),
         message: format!(
-            "no verified read-only sw status or list probe exposed profile-specific {cli} quota; the active global account was not substituted"
+            "no trusted sw quota snapshot is available for this {cli} profile; the active global account was not substituted"
         ),
         free: false,
     }
@@ -2207,7 +2399,18 @@ pub fn probe_cli_quota(cli: &str, model: Option<&str>, profile: Option<&str>) ->
         }
         "codex" => {
             if profile.is_some() {
-                sw_quota_report(cli, profile).unwrap_or_else(|| profile_quota_unavailable(cli))
+                match sw_quota_report(cli, profile) {
+                    Some(report)
+                        if report.status != "unknown"
+                            || !codex_profile_is_global_active(profile) =>
+                    {
+                        report
+                    }
+                    _ if codex_profile_is_global_active(profile) => {
+                        probe_codex_quota(executable.as_deref())
+                    }
+                    _ => profile_quota_unavailable(cli),
+                }
             } else if let Some(report) =
                 sw_quota_report(cli, None).filter(|report| report.status != "unknown")
             {
@@ -2645,25 +2848,6 @@ fn shell_quote(value: &str) -> String {
     quoted
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SwRunStyle {
-    /// `sw run <provider> <account> -- <args>` (subswap).
-    ProviderFirst,
-    /// `sw run <provider/account> -- <args>`.
-    AccountReference,
-    /// `sw <provider> run <account> -- <args>` (ccswap codex).
-    ProviderNested,
-    /// `sw run <account> -- <args>` (ccswap claude).
-    ClaudeTopLevel,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SwRunSupport {
-    style: SwRunStyle,
-    require_session: bool,
-    qualified_account_refs: bool,
-}
-
 fn sw_help(executable: &Path, args: &[&str]) -> Option<String> {
     let program = executable.to_str()?;
     let args = args
@@ -2679,96 +2863,6 @@ fn sw_help(executable: &Path, args: &[&str]) -> Option<String> {
     Some(text)
 }
 
-fn usage_positional_token(token: &str) -> Option<String> {
-    let mut token = token
-        .trim_matches(|character| matches!(character, ',' | ';' | ':'))
-        .trim_end_matches("...");
-    while (token.starts_with('[') && token.ends_with(']'))
-        || (token.starts_with('(') && token.ends_with(')'))
-    {
-        token = &token[1..token.len() - 1];
-    }
-    if token.is_empty() || token.starts_with('-') {
-        return None;
-    }
-    let angle = token.starts_with('<') && token.ends_with('>');
-    let inner = token
-        .trim_start_matches('<')
-        .trim_end_matches('>')
-        .trim_end_matches("...");
-    if inner.is_empty() {
-        return None;
-    }
-    let lower = inner.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "options" | "flags" | "args" | "arguments" | "h" | "help"
-    ) {
-        return None;
-    }
-    let uppercase = inner
-        .chars()
-        .any(|character| character.is_ascii_uppercase())
-        && !inner
-            .chars()
-            .any(|character| character.is_ascii_lowercase());
-    let known = matches!(
-        lower.as_str(),
-        "provider"
-            | "id"
-            | "account"
-            | "account-ref"
-            | "account-reference"
-            | "identifier"
-            | "target"
-            | "num|email"
-    );
-    (angle || uppercase || known).then_some(lower)
-}
-
-struct RunUsageShape {
-    before_run: Vec<String>,
-    positionals: Vec<String>,
-}
-
-fn run_usage_shapes(help: &str) -> Vec<RunUsageShape> {
-    help.lines()
-        .filter(|line| line.trim_start().to_ascii_lowercase().starts_with("usage:"))
-        .filter_map(|line| {
-            let tokens = line.split_whitespace().collect::<Vec<_>>();
-            let run_index = tokens.iter().position(|token| *token == "run")?;
-            let before_run = tokens[..run_index]
-                .iter()
-                .map(|token| {
-                    token
-                        .trim_matches(|character| matches!(character, '[' | ']' | '<' | '>' | ':'))
-                        .to_ascii_lowercase()
-                })
-                .collect();
-            let positionals = tokens[run_index + 1..]
-                .iter()
-                .filter_map(|token| usage_positional_token(token))
-                .collect();
-            Some(RunUsageShape {
-                before_run,
-                positionals,
-            })
-        })
-        .collect()
-}
-
-fn sw_account_positional(token: &str) -> bool {
-    matches!(
-        token,
-        "id" | "account"
-            | "account-ref"
-            | "account-reference"
-            | "identifier"
-            | "target"
-            | "num|email"
-    )
-}
-
 fn sw_help_has_flag(help: &str, flag: &str) -> bool {
     help.split_whitespace().any(|token| {
         token.trim_matches(|character| matches!(character, '[' | ']' | '(' | ')' | ',' | '.'))
@@ -2776,176 +2870,148 @@ fn sw_help_has_flag(help: &str, flag: &str) -> bool {
     })
 }
 
-fn sw_help_proves_qualified_account_ref(help: &str) -> bool {
-    let lower = help.to_ascii_lowercase();
-    [
-        "<provider>/<id>",
-        "<provider>/<account>",
-        "provider/id",
-        "provider/account",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
-}
-
-fn detect_sw_run_support(
-    cli: &str,
-    top_help: Option<&str>,
-    nested_help: Option<&str>,
-) -> Option<SwRunSupport> {
-    if let Some(help) = top_help {
-        let shapes = run_usage_shapes(help);
-        let require_session = sw_help_has_flag(help, "--require-session");
-        let qualified_account_refs = sw_help_proves_qualified_account_ref(help);
-        if shapes.iter().any(|shape| {
-            shape.positionals.len() >= 2
-                && shape.positionals[0] == "provider"
-                && sw_account_positional(&shape.positionals[1])
-        }) {
-            return Some(SwRunSupport {
-                style: SwRunStyle::ProviderFirst,
-                require_session,
-                qualified_account_refs,
-            });
-        }
-        if qualified_account_refs
-            && shapes.iter().any(|shape| {
-                shape
-                    .positionals
-                    .first()
-                    .is_some_and(|token| sw_account_positional(token))
-            })
-        {
-            return Some(SwRunSupport {
-                style: SwRunStyle::AccountReference,
-                require_session,
-                qualified_account_refs: true,
-            });
-        }
-        if cli == "claude"
-            && help.to_ascii_lowercase().contains("claude")
-            && shapes.iter().any(|shape| {
-                shape
-                    .positionals
-                    .first()
-                    .is_some_and(|token| sw_account_positional(token))
-            })
-        {
-            return Some(SwRunSupport {
-                style: SwRunStyle::ClaudeTopLevel,
-                require_session,
-                qualified_account_refs,
-            });
-        }
+fn validate_sw_profile_component(cli: &str, account: &str) -> Result<(), CliError> {
+    if account.is_empty()
+        || account == "."
+        || account == ".."
+        || account.contains('/')
+        || account.contains('\\')
+        || account.chars().any(char::is_control)
+    {
+        return Err(CliError::new(
+            "invalid_cli_profile",
+            format!("profile must be a bare account reference or {cli}/<account>"),
+        ));
     }
-    let help = nested_help?;
-    let require_session = sw_help_has_flag(help, "--require-session");
-    let qualified_account_refs = sw_help_proves_qualified_account_ref(help);
-    run_usage_shapes(help)
-        .iter()
-        .any(|shape| {
-            shape.before_run.iter().any(|token| token == cli)
-                && shape
-                    .positionals
-                    .first()
-                    .is_some_and(|token| sw_account_positional(token))
-        })
-        .then_some(SwRunSupport {
-            style: SwRunStyle::ProviderNested,
-            require_session,
-            qualified_account_refs,
-        })
-}
-
-fn sw_run_support(cli: &str) -> Option<SwRunSupport> {
-    let executable = executable_path("sw")?;
-    let top_help = sw_help(&executable, &["run", "--help"]);
-    let nested_help = sw_help(&executable, &[cli, "run", "--help"]);
-    detect_sw_run_support(cli, top_help.as_deref(), nested_help.as_deref())
-}
-
-fn ensure_sw_profile_launcher(cli: &str) -> Result<(), CliError> {
-    if sw_run_support(cli).is_some() {
-        return Ok(());
-    }
-    Err(CliError::new(
-        "cli_profile_unavailable",
-        format!(
-            "the installed sw command does not expose a verified isolated run launcher for {cli}"
-        ),
-    ))
+    Ok(())
 }
 
 fn split_sw_profile<'a>(cli: &str, profile: &'a str) -> Result<(bool, &'a str), CliError> {
     if let Some((provider, account)) = profile.split_once('/') {
-        if provider != cli || account.is_empty() || account.contains('/') {
+        if provider != cli {
             return Err(CliError::new(
                 "invalid_cli_profile",
                 format!("profile must be a bare account reference or {cli}/<account>"),
             ));
         }
+        validate_sw_profile_component(cli, account)?;
         return Ok((true, account));
     }
+    validate_sw_profile_component(cli, profile)?;
     Ok((false, profile))
 }
 
-fn sw_account_argument(
+fn normalized_profile_key(cli: &str, profile: &str) -> String {
+    split_sw_profile(cli, profile)
+        .map(|(_, bare)| bare.to_string())
+        .unwrap_or_else(|_| profile.to_string())
+}
+
+fn cli_profile_conflict(
+    inner: &CliManagerInner,
     cli: &str,
     profile: &str,
-    support: SwRunSupport,
-) -> Result<String, CliError> {
-    let (qualified, bare) = split_sw_profile(cli, profile)?;
-    if qualified && !support.qualified_account_refs {
-        return Err(CliError::new(
-            "cli_profile_unavailable",
-            format!(
-                "the installed sw isolated run launcher for {cli} does not document provider-qualified account references"
-            ),
-        ));
-    }
-    Ok(match support.style {
-        SwRunStyle::AccountReference if !qualified => format!("{cli}/{bare}"),
-        _ => profile.to_string(),
+    exclude_session: Option<&str>,
+) -> bool {
+    let wanted = normalized_profile_key(cli, profile);
+    inner.sessions.values().any(|session| {
+        session.active()
+            && Some(session.id.as_str()) != exclude_session
+            && session.cli == cli
+            && session
+                .profile
+                .as_deref()
+                .is_some_and(|existing| normalized_profile_key(cli, existing) == wanted)
     })
 }
 
-fn sw_run_command(cli: &str, profile: &str, agent_args: &[String]) -> Result<String, CliError> {
-    let support = sw_run_support(cli).ok_or_else(|| {
+fn sw_profile_dir(cli: &str, profile: &str) -> Result<PathBuf, CliError> {
+    let (_, bare) = split_sw_profile(cli, profile)?;
+    let profile_dir = sw_state_dir()
+        .join("harnesses")
+        .join(cli)
+        .join("profiles")
+        .join(bare);
+    let metadata = std::fs::metadata(&profile_dir).map_err(|_| {
         CliError::new(
             "cli_profile_unavailable",
-            format!(
-                "the installed sw command does not expose a verified isolated run launcher for {cli}"
-            ),
+            format!("the requested {cli} profile is not saved in sw"),
         )
     })?;
-    let executable = executable_path("sw").ok_or_else(|| {
+    if !metadata.is_dir() {
+        return Err(CliError::new(
+            "cli_profile_unavailable",
+            format!("the requested {cli} profile is not a saved sw profile"),
+        ));
+    }
+    profile_dir.canonicalize().map_err(|_| {
         CliError::new(
             "cli_profile_unavailable",
-            "sw is not installed on this host",
+            format!("the requested {cli} profile path is not usable"),
+        )
+    })
+}
+
+fn sw_profile_credential_file(cli: &str) -> &'static str {
+    match cli {
+        "codex" => "auth.json",
+        "claude" => ".credentials.json",
+        _ => "",
+    }
+}
+
+fn ensure_sw_profile_credentials(cli: &str, profile: &str) -> Result<(), CliError> {
+    let profile_dir = sw_profile_dir(cli, profile)?;
+    let credential_file = sw_profile_credential_file(cli);
+    if credential_file.is_empty() || !profile_dir.join(credential_file).is_file() {
+        return Err(CliError::new(
+            "cli_profile_unavailable",
+            format!("the requested {cli} profile has no saved credentials in sw"),
+        ));
+    }
+    Ok(())
+}
+
+fn profile_launch_command(
+    cli: &str,
+    profile: &str,
+    agent_args: &[String],
+) -> Result<String, CliError> {
+    // The sw profile directory is the canonical miniature CLI home. Copying
+    // credentials into a longer-lived private home would fork one-time
+    // rotating OAuth tokens, so the CLI writes refresh state back here.
+    let profile_dir = sw_profile_dir(cli, profile)?;
+    let executable = executable_path(cli).ok_or_else(|| {
+        CliError::new(
+            "cli_unavailable",
+            format!("{cli} is not installed on this host"),
         )
     })?;
-    let account = sw_account_argument(cli, profile, support)?;
-    let mut words = vec![shell_quote(&executable.display().to_string())];
-    match support.style {
-        SwRunStyle::ProviderFirst => {
-            words.push("run".into());
-            words.push(shell_quote(cli));
-            words.push(shell_quote(&account));
+    profile_launch_command_for_paths(cli, &profile_dir, &executable, agent_args)
+}
+
+fn profile_launch_command_for_paths(
+    cli: &str,
+    profile_dir: &Path,
+    executable: &Path,
+    agent_args: &[String],
+) -> Result<String, CliError> {
+    let environment_key = match cli {
+        "codex" => "CODEX_HOME",
+        "claude" => "CLAUDE_CONFIG_DIR",
+        _ => {
+            return Err(CliError::new(
+                "invalid_cli",
+                format!("{cli} does not support sw profile launch"),
+            ));
         }
-        SwRunStyle::AccountReference | SwRunStyle::ClaudeTopLevel => {
-            words.push("run".into());
-            words.push(shell_quote(&account));
-        }
-        SwRunStyle::ProviderNested => {
-            words.push(shell_quote(cli));
-            words.push("run".into());
-            words.push(shell_quote(&account));
-        }
-    }
-    if support.require_session {
-        words.push("--require-session".into());
-    }
-    words.push("--".into());
+    };
+    let profile_dir = profile_dir.display().to_string();
+    let mut words = vec![
+        "env".to_string(),
+        format!("{}={}", environment_key, shell_quote(&profile_dir)),
+        shell_quote(&executable.display().to_string()),
+    ];
     words.extend(agent_args.iter().map(|arg| shell_quote(arg)));
     Ok(words.join(" "))
 }
@@ -3650,47 +3716,118 @@ mod tests {
     }
 
     #[test]
-    fn subswap_status_quota_uses_non_secret_window_data() {
-        let snapshot = serde_json::json!({
-            "accounts":[{
-                "id":"account-secret-identifier",
-                "provider":"codex",
-                "display_label":"private-account-label",
-                "active":true,
-                "fetch_state":"ready",
-                "quotas":[{"window":"five_hour","used":20,"limit":100,"status":"ok"}]
-            }]
-        });
-        let report = parse_subswap_status_account(
-            "codex",
-            Some("codex/account-secret-identifier"),
-            &snapshot,
-        )
-        .expect("matching account report");
+    fn sw_quota_rows_use_only_non_secret_window_data() {
+        let rows = serde_json::json!([{
+            "harness":"codex",
+            "profile":"work",
+            "status":"ok",
+            "source":"codex_app_server",
+            "fetched_at":"2099-01-01T00:00:00Z",
+            "limit":"codex:primary",
+            "used_percent":20.0,
+            "remaining_percent":80.0,
+            "resets_at":1799999999,
+            "account_email":"private@example.invalid"
+        }]);
+        let snapshot = parse_sw_quota_rows(&rows).expect("quota rows");
+        let report = sw_quota_report_from_snapshot("codex", &snapshot);
         assert_eq!(report.status, "ok");
-        assert!(report.message.contains("five_hour 20% used"));
-        assert!(!report.message.contains("account-secret-identifier"));
-        assert!(!report.message.contains("private-account-label"));
+        assert!(report.message.contains("codex:primary 20% used"));
+        assert!(report.message.contains("resets at 2027-01-15T07:59:59Z"));
+        assert!(!report.message.contains("private@example.invalid"));
+        assert!(!report.message.contains("account_email"));
     }
 
     #[test]
-    fn ccswap_list_quota_marks_exhausted_windows() {
-        let snapshot = serde_json::json!({
-            "schemaVersion":1,
-            "activeAccountNumber":1,
-            "accounts":[{
-                "number":1,
-                "email":"private@example.invalid",
-                "active":true,
-                "usageStatus":"ok",
-                "windowsSource":"usage",
-                "windows":[{"id":"weekly","label":"weekly","pct":100.0}]
+    fn sw_quota_marks_local_estimates_and_failed_refreshes_unknown() {
+        let local = serde_json::json!({
+            "status":"quota_unknown",
+            "source":"local_estimate",
+            "limits":[{
+                "name":"local_runs",
+                "used_percent":null,
+                "remaining_percent":null,
+                "resets_at":null,
+                "count":2
             }]
         });
-        let report = parse_ccswap_list_account("codex", None, &snapshot).expect("active account");
+        let snapshot = parse_sw_quota_active(&local).expect("local estimate");
+        assert_eq!(
+            sw_quota_report_from_snapshot("claude", &snapshot).status,
+            "unknown"
+        );
+
+        let preserved = serde_json::json!({
+            "status":"ok",
+            "source":"codex_app_server",
+            "cache_status":"preserved_after_failed_refresh",
+            "limits":[{
+                "name":"codex:primary",
+                "used_percent":20.0,
+                "remaining_percent":80.0,
+                "resets_at":null
+            }]
+        });
+        let snapshot = parse_sw_quota_active(&preserved).expect("preserved quota");
+        assert_eq!(
+            sw_quota_report_from_snapshot("codex", &snapshot).status,
+            "unknown"
+        );
+
+        let legacy = serde_json::json!({
+            "status":"ok",
+            "source":"codex_app_server",
+            "cache_status":"fresh",
+            "limits":[{
+                "name":"codex:primary",
+                "used_percent":20.0,
+                "remaining_percent":80.0,
+                "resets_at":null
+            }]
+        });
+        let snapshot = parse_sw_quota_active(&legacy).expect("legacy quota");
+        assert!(snapshot.missing_probe_identity);
+        assert_eq!(
+            sw_quota_report_from_snapshot("codex", &snapshot).status,
+            "unknown"
+        );
+    }
+
+    #[test]
+    fn sw_quota_marks_exhausted_normalized_windows() {
+        let rows = serde_json::json!([{
+            "status":"ok",
+            "source":"codex_app_server",
+            "limit":"codex:weekly",
+            "used_percent":100.0,
+            "remaining_percent":0.0,
+            "resets_at":null
+        }]);
+        let snapshot = parse_sw_quota_rows(&rows).expect("quota rows");
+        let report = sw_quota_report_from_snapshot("codex", &snapshot);
         assert_eq!(report.status, "exceeded");
-        assert!(report.message.contains("weekly 100% used"));
-        assert!(!report.message.contains("private@example.invalid"));
+        assert!(report.message.contains("codex:weekly 100% used"));
+    }
+
+    #[test]
+    fn sw_quota_cache_freshness_uses_the_sw_cache_window() {
+        let snapshot = |fetched_at| SwQuotaSnapshot {
+            status: "ok".into(),
+            source: "codex_app_server".into(),
+            cache_status: String::new(),
+            fetched_at,
+            missing_probe_identity: false,
+            windows: Vec::new(),
+        };
+        assert!(sw_quota_snapshot_fresh_with_ttl(
+            &snapshot(Some(unix_time_seconds())),
+            300
+        ));
+        assert!(!sw_quota_snapshot_fresh_with_ttl(
+            &snapshot(Some(unix_time_seconds() - 301)),
+            300
+        ));
+        assert!(!sw_quota_snapshot_fresh_with_ttl(&snapshot(None), 300));
     }
 
     #[test]
@@ -3740,60 +3877,86 @@ mod tests {
     }
 
     #[test]
-    fn subswap_run_shape_uses_exact_provider_and_account_positionals() {
-        let help = "Launch isolated.\nUsage: subswap run [OPTIONS] <PROVIDER> <ID> [ARGS]...\n\nArguments:\n  <PROVIDER>  Provider to launch\n  <ID>        Account index, id, label, or `<provider>/<id>`\n";
-        let support =
-            detect_sw_run_support("codex", Some(help), None).expect("provider-first subswap shape");
-        assert_eq!(support.style, SwRunStyle::ProviderFirst);
-        assert!(support.qualified_account_refs);
+    fn sw_profile_validation_rejects_wrong_provider_and_path_segments() {
         assert_eq!(
-            sw_account_argument("codex", "backup", support).unwrap(),
-            "backup"
+            split_sw_profile("codex", "codex/backup").expect("qualified profile"),
+            (true, "backup")
         );
         assert_eq!(
-            sw_account_argument("codex", "codex/backup", support).unwrap(),
-            "codex/backup"
+            split_sw_profile("codex", "backup").expect("bare profile"),
+            (false, "backup")
         );
-
-        let prose = "Usage: subswap run [OPTIONS]\nProvider codex is mentioned only in prose.";
-        assert!(detect_sw_run_support("codex", Some(prose), None).is_none());
+        assert!(split_sw_profile("codex", "claude/backup").is_err());
+        assert!(split_sw_profile("codex", "../backup").is_err());
+        assert!(split_sw_profile("codex", "backup/../other").is_err());
+        assert!(split_sw_profile("codex", "backup\\other").is_err());
     }
 
     #[test]
-    fn account_reference_run_shape_normalizes_only_documented_bare_profiles() {
-        let help = "Usage: sw run [OPTIONS] <ACCOUNT> [ARGS]...\n\nArguments:\n  <ACCOUNT>  Account index, id, label, or `<provider>/<id>`\n";
-        let support =
-            detect_sw_run_support("codex", Some(help), None).expect("account-reference shape");
-        assert_eq!(support.style, SwRunStyle::AccountReference);
-        assert_eq!(
-            sw_account_argument("codex", "backup", support).unwrap(),
-            "codex/backup"
-        );
-        assert_eq!(
-            sw_account_argument("codex", "codex/backup", support).unwrap(),
-            "codex/backup"
-        );
+    fn active_profile_sessions_conflict_across_normalized_profile_forms() {
+        let session = CliSession {
+            id: "cli-one".into(),
+            marble_id: "marble".into(),
+            conversation_id: None,
+            task_id: None,
+            cli: "codex".into(),
+            model: String::new(),
+            profile: Some("codex/work".into()),
+            workspace: "/tmp".into(),
+            pane_id: None,
+            terminal_id: None,
+            status: "running".into(),
+            waiting_reason: "none".into(),
+            error: String::new(),
+            prompt_preview: String::new(),
+            result: None,
+            usage: CliUsage::default(),
+            quota: CliQuota::default(),
+            created_at: 1,
+            updated_at: 1,
+            finished_at: 0,
+        };
+        let mut inner = CliManagerInner::default();
+        inner.sessions.insert(session.id.clone(), session);
+        assert!(cli_profile_conflict(&inner, "codex", "work", None));
+        assert!(cli_profile_conflict(&inner, "codex", "codex/work", None));
+        assert!(!cli_profile_conflict(
+            &inner,
+            "codex",
+            "work",
+            Some("cli-one")
+        ));
+        assert!(!cli_profile_conflict(&inner, "claude", "work", None));
     }
 
     #[test]
-    fn ccswap_nested_and_claude_run_shapes_are_not_substring_guesses() {
-        let claude =
-            "Run Claude.\nusage: ccswap run [-h] [--require-session] [--] [NUM|EMAIL] ...\n";
-        let support =
-            detect_sw_run_support("claude", Some(claude), None).expect("top-level Claude shape");
-        assert_eq!(support.style, SwRunStyle::ClaudeTopLevel);
-        assert!(support.require_session);
-
-        let codex =
-            "usage: ccswap codex run [-h] [--require-session] [--shared] [--] [NUM|EMAIL] ...\n";
-        let support =
-            detect_sw_run_support("codex", None, Some(codex)).expect("nested Codex shape");
-        assert_eq!(support.style, SwRunStyle::ProviderNested);
-        assert!(support.require_session);
-        assert!(sw_account_argument("codex", "codex/backup", support).is_err());
+    fn profile_launch_uses_profile_home_without_sw_run() {
+        let profile_dir = Path::new("/tmp/sw profiles/codex backup");
+        let executable = Path::new("/opt/codex/bin/codex");
+        let command = profile_launch_command_for_paths(
+            "codex",
+            profile_dir,
+            executable,
+            &["--model".to_string(), "gpt-5.3-codex".to_string()],
+        )
+        .expect("codex launch command");
         assert_eq!(
-            sw_account_argument("codex", "backup", support).unwrap(),
-            "backup"
+            command,
+            "env CODEX_HOME='/tmp/sw profiles/codex backup' /opt/codex/bin/codex --model gpt-5.3-codex"
+        );
+        assert!(!command.contains(" sw "));
+        assert!(!command.contains(" run "));
+
+        let command = profile_launch_command_for_paths(
+            "claude",
+            Path::new("/tmp/claude-profile"),
+            Path::new("/usr/local/bin/claude"),
+            &[],
+        )
+        .expect("claude launch command");
+        assert_eq!(
+            command,
+            "env CLAUDE_CONFIG_DIR=/tmp/claude-profile /usr/local/bin/claude"
         );
     }
 

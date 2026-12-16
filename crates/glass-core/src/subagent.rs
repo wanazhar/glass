@@ -99,6 +99,44 @@ pub struct ChildEvent {
     pub data: serde_json::Value,
 }
 
+/// Cooperative control for one running child. Cancellation is the empty
+/// interruption Core already understands; steering is the next user correction
+/// injected through the same pump a parent turn uses.
+#[derive(Clone, Default)]
+pub struct ChildControl {
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    steers: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+}
+
+impl ChildControl {
+    pub fn cancel(&self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn steer(&self, text: String) {
+        if let Ok(mut steers) = self.steers.lock() {
+            steers.push_back(text);
+        }
+    }
+
+    pub(crate) fn pump(&self, slot: &mut Option<String>) {
+        if self.cancel.load(std::sync::atomic::Ordering::Acquire) {
+            *slot = Some(String::new());
+            return;
+        }
+        if slot.is_none()
+            && let Some(text) = self
+                .steers
+                .lock()
+                .ok()
+                .and_then(|mut steers| steers.pop_front())
+        {
+            *slot = Some(text);
+        }
+    }
+}
+
 pub(crate) struct ParentContext<'a> {
     pub prompt: Option<&'a str>,
     pub secrets: &'a crate::secrets::SecretVault,
@@ -420,6 +458,7 @@ fn valid_session_id(value: &str) -> bool {
 /// Run one delegated task and report its real child session lifecycle and
 /// child Agent progress to an observer. The returned report remains the
 /// extension tool result; the observer receives only read-only feed events.
+#[cfg(test)]
 pub fn run_task_observed(
     task: &SubagentTask,
     workspace: &Path,
@@ -428,6 +467,29 @@ pub fn run_task_observed(
     parent: ParentContext<'_>,
     link: ChildLink,
     observer: &(dyn Fn(ChildEvent) + Sync),
+) -> String {
+    run_task_observed_with_control(
+        task,
+        workspace,
+        scratch,
+        make_provider,
+        parent,
+        link,
+        observer,
+        ChildControl::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_task_observed_with_control(
+    task: &SubagentTask,
+    workspace: &Path,
+    scratch: &Path,
+    make_provider: &MakeProvider<'_>,
+    parent: ParentContext<'_>,
+    link: ChildLink,
+    observer: &(dyn Fn(ChildEvent) + Sync),
+    control: ChildControl,
 ) -> String {
     // A parent-known value must not be copied into a child prompt/transcript.
     // Keep the task that the child actually receives as the card's assignment.
@@ -572,7 +634,18 @@ pub fn run_task_observed(
                 agent = agent.with_native_tools(Some(allow), browser);
             }
             if let Some(hub)=&parent_hub {agent=hub.inherit_hosted(agent,child_session_id.clone(),task.read_only);}
-            let turn_result = agent.run_turn(|_| {});
+            // Steering is a correction inside the same child turn, not a
+            // terminal failure. As in the parent runtime loop, the agent has
+            // already appended the follow-up when it returns `Steered`; run
+            // the next provider round with that enlarged context. Only a
+            // cancellation, completion, budget stop, or real error settles
+            // the child.
+            let turn_result = loop {
+                let outcome = agent.run_turn(|slot| control.pump(slot));
+                if !matches!(outcome, Ok((_, crate::agent::Stop::Steered))) {
+                    break outcome;
+                }
+            };
             drop(agent);
             let mut text_buffer = text_buffer.into_inner();
             emit_ready_child_text(&mut text_buffer, parent.secrets, true, &emit);
@@ -583,7 +656,9 @@ pub fn run_task_observed(
                 Ok((out, crate::agent::Stop::Finished | crate::agent::Stop::ToolBudget)) => {
                     Ok((format!("{}{note}", out.text), "completed"))
                 }
-                Ok((_, crate::agent::Stop::Steered)) => Err("subagent turn was interrupted".into()),
+                Ok((_, crate::agent::Stop::Steered)) => {
+                    unreachable!("steered child turns continue inside the same worker")
+                }
                 Err(error) => Err(error.to_string()),
             }
         })()

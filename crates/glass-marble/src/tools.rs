@@ -70,6 +70,18 @@ pub const TRANSCRIPT_SEARCH: &str = "glass.transcript.search";
 pub const CONNECTOR_OAUTH_START: &str = "glass.connector.oauth.start";
 /// Ask the owner to complete browser sign-in inside the live desktop frame.
 pub const BROWSER_SIGN_IN_HANDOFF: &str = "glass.browser.sign_in_handoff";
+/// Create one durable board task and optionally run it on a worker.
+pub const TASK_CREATE: &str = "glass.task.create";
+/// List durable board tasks visible to this Marble.
+pub const TASK_LIST: &str = "glass.task.list";
+/// Update owner-controlled board task progress or settlement.
+pub const TASK_UPDATE: &str = "glass.task.update";
+/// List active and durable workers.
+pub const WORKER_LIST: &str = "glass.worker.list";
+/// Correct one running worker without stopping it.
+pub const WORKER_STEER: &str = "glass.worker.steer";
+/// Stop one running worker cooperatively.
+pub const WORKER_STOP: &str = "glass.worker.stop";
 
 /// Tools the Marble host answers itself; none of them touches the workspace
 /// beyond its own reply artifacts, so they need no approval card.
@@ -97,6 +109,12 @@ pub const MARBLE_TOOLS: &[&str] = &[
     MEMORY_RECALL,
     MEMORY_REMEMBER,
     TRANSCRIPT_SEARCH,
+    TASK_CREATE,
+    TASK_LIST,
+    TASK_UPDATE,
+    WORKER_LIST,
+    WORKER_STEER,
+    WORKER_STOP,
     crate::desktop::DESKTOP_STATUS,
     crate::desktop::DESKTOP_SCREENSHOT,
     crate::desktop::DESKTOP_OBSERVE,
@@ -215,6 +233,7 @@ impl AgentTools {
     pub(crate) fn allows_host_tool(&self, name: &str) -> bool {
         self.allows(name)
             || (name.starts_with("glass.browser.")
+                && name != BROWSER_SIGN_IN_HANDOFF
                 && if crate::browser::is_act_tool(name) {
                     self.browser_act()
                 } else {
@@ -289,6 +308,10 @@ pub fn is_write_tool(name: &str) -> bool {
                 | CONNECTOR_CALL
                 | CONNECTOR_OAUTH_START
                 | MEMORY_REMEMBER
+                | TASK_CREATE
+                | TASK_UPDATE
+                | WORKER_STEER
+                | WORKER_STOP
         )
 }
 
@@ -745,6 +768,85 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
                     "metadata":{"type":"object","description":"Safe structured provenance such as confidence, repositories, state, names, or roles; never credentials."}
                 },
                 "required":["text"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: TASK_CREATE.into(),
+            description: "Create one durable board task. worker=current tracks work on your own lane; worker=new starts an isolated worker when dependencies allow."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "title":{"type":"string","maxLength":120},
+                    "prompt":{"type":"string","maxLength":16000},
+                    "worker":{"type":"string","enum":["new","current"]},
+                    "dependsOn":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":160}}
+                },
+                "required":["title","prompt"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: TASK_LIST.into(),
+            description: "List durable board tasks visible to this Marble, newest first."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "status":{"type":"string","enum":["queued","running","waiting","blocked","succeeded","failed","cancelled","completed"]},
+                    "includeItems":{"type":"boolean"}
+                },
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: TASK_UPDATE.into(),
+            description: "Update progress, status, or a short operator-visible message for a task this Marble owns."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "id":{"type":"string","maxLength":160},
+                    "status":{"type":"string","enum":["queued","running","waiting","blocked","succeeded","failed","cancelled"]},
+                    "progress":{"type":"object"},
+                    "message":{"type":"string","maxLength":500}
+                },
+                "required":["id"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: WORKER_LIST.into(),
+            description: "List Marble lanes and durable pebble workers with their task ids and status."
+                .into(),
+            input_schema: json!({"type":"object","properties":{},"additionalProperties":false}),
+        },
+        ToolDefinition {
+            name: WORKER_STEER.into(),
+            description: "Send a new instruction to one running worker or pebble without stopping its parent turn."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "worker":{"type":"string","maxLength":160},
+                    "message":{"type":"string","maxLength":16000}
+                },
+                "required":["worker","message"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: WORKER_STOP.into(),
+            description: "Stop one running worker or pebble cooperatively."
+                .into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "worker":{"type":"string","maxLength":160},
+                    "reason":{"type":"string","maxLength":500}
+                },
+                "required":["worker"],
                 "additionalProperties":false
             }),
         },

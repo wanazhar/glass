@@ -14,8 +14,8 @@ use crate::tools::{
     BROWSER_SIGN_IN_HANDOFF, CHART_CREATE, CONNECTOR_CALL, CONNECTOR_LIST, CONNECTOR_OAUTH_START,
     MARBLE_ASK, MARBLE_DELEGATE, MARBLE_HANDOFF, MARBLE_LIST, MEMORY_RECALL, MEMORY_REMEMBER,
     REPLY_ATTACH, ROUTINE_CREATE, ROUTINE_DELETE, ROUTINE_LIST, ROUTINE_UPDATE, SCREEN_CAPTURE,
-    SKILL_RUN, SKILL_SAVE, TOOLS_DESCRIBE, TOOLS_LIST, TOOLS_TIP, TRANSCRIPT_SEARCH, ToolOutcome,
-    ToolScope,
+    SKILL_RUN, SKILL_SAVE, TASK_CREATE, TASK_LIST, TASK_UPDATE, TOOLS_DESCRIBE, TOOLS_LIST,
+    TOOLS_TIP, TRANSCRIPT_SEARCH, ToolOutcome, ToolScope, WORKER_LIST, WORKER_STEER, WORKER_STOP,
 };
 use crate::worker::now_millis;
 use serde_json::{Value, json};
@@ -107,6 +107,9 @@ pub(crate) struct Ticket {
     /// Attachments produced by routed teammates, carried into the follow-up's
     /// own reply so a screenshot or file is not lost inside a private ticket.
     pub attachments: Vec<crate::attachments::AttachmentRecord>,
+    /// Durable board controller this routed worker belongs to, empty for an
+    /// ordinary ask/delegate ticket.
+    pub board_task_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,6 +185,130 @@ fn context_block(original_request: &str) -> String {
         "The person's original request is not available in the transcript; use the ticket below as the complete request context.".to_owned()
     } else {
         format!("The person's original request, verbatim:\n{original_request}")
+    }
+}
+
+pub(crate) fn board_task_worker_started(
+    state: &mut crate::state::ProductState,
+    board_task_id: &str,
+    worker_task_id: &str,
+    marble_id: &str,
+) {
+    if board_task_id.is_empty() {
+        return;
+    }
+    let now = now_millis();
+    state.set_task_status(board_task_id, "running");
+    let worker_id = format!("worker-task-{board_task_id}");
+    if let Some(details) = state
+        .task_details
+        .iter_mut()
+        .find(|details| details.task_id == board_task_id)
+    {
+        details.worker_id = worker_id.clone();
+        details.owner_marble_id = marble_id.into();
+        details.updated_at = now;
+        if details.started_at == 0 {
+            details.started_at = now;
+        }
+        let item = json!({
+            "id": worker_task_id,
+            "title": details.title,
+            "status": "running",
+            "updatedAt": now,
+        });
+        if let Some(existing) = details
+            .items
+            .iter_mut()
+            .find(|existing| existing["id"].as_str() == Some(worker_task_id))
+        {
+            *existing = item;
+        } else {
+            details.items.push(item);
+        }
+        details.progress = json!({"workerTaskId":worker_task_id,"state":"running"});
+    }
+    match state
+        .workers
+        .iter_mut()
+        .find(|worker| worker.id == worker_id)
+    {
+        Some(worker) => {
+            worker.status = "running".into();
+            worker.updated_at = now;
+            if !worker.task_ids.iter().any(|id| id == worker_task_id) {
+                worker.task_ids.push(worker_task_id.into());
+            }
+        }
+        None => state.workers.push(crate::state::WorkerRecord {
+            id: worker_id,
+            marble_id: marble_id.into(),
+            kind: "delegate".into(),
+            status: "running".into(),
+            task_ids: vec![worker_task_id.into()],
+            created_at: now,
+            updated_at: now,
+            last_error: String::new(),
+        }),
+    }
+}
+
+pub(crate) fn board_task_worker_settled(
+    state: &mut crate::state::ProductState,
+    board_task_id: &str,
+    worker_task_id: &str,
+    status: &str,
+    error: &str,
+) {
+    if board_task_id.is_empty() {
+        return;
+    }
+    let now = now_millis();
+    let internal = if status == "succeeded" {
+        "completed"
+    } else {
+        status
+    };
+    state.set_task_status(board_task_id, internal);
+    if let Some(details) = state
+        .task_details
+        .iter_mut()
+        .find(|details| details.task_id == board_task_id)
+    {
+        details.updated_at = now;
+        details.finished_at = now;
+        details.error = glass_redaction::redact_text(error);
+        let item_status = if internal == "completed" {
+            "succeeded"
+        } else {
+            internal
+        };
+        if let Some(existing) = details
+            .items
+            .iter_mut()
+            .find(|existing| existing["id"].as_str() == Some(worker_task_id))
+        {
+            existing["status"] = json!(item_status);
+            existing["updatedAt"] = json!(now);
+            if !details.error.is_empty() {
+                existing["error"] = json!(details.error);
+            }
+        }
+        details.progress = json!({"workerTaskId":worker_task_id,"state":item_status});
+    }
+    let worker_id = format!("worker-task-{board_task_id}");
+    if let Some(worker) = state
+        .workers
+        .iter_mut()
+        .find(|worker| worker.id == worker_id)
+    {
+        worker.status = "stopped".into();
+        worker.updated_at = now;
+        worker.last_error = if internal == "failed" {
+            glass_redaction::redact_text(error)
+        } else {
+            String::new()
+        };
     }
 }
 
@@ -380,6 +507,12 @@ impl PrismPool {
             MEMORY_RECALL => self.memory_recall(&marble, scope, arguments),
             MEMORY_REMEMBER => self.memory_remember(&marble, scope, arguments),
             TRANSCRIPT_SEARCH => self.transcript_search(arguments),
+            TASK_CREATE => self.task_create(&marble, scope, arguments),
+            TASK_LIST => self.task_list(&marble, scope, arguments),
+            TASK_UPDATE => self.task_update(&marble, scope, arguments),
+            WORKER_LIST => self.worker_list(),
+            WORKER_STEER => self.worker_control(&marble, arguments, false),
+            WORKER_STOP => self.worker_control(&marble, arguments, true),
             name if crate::desktop::DESKTOP_TOOLS.contains(&name) => self
                 .desktop
                 .as_ref()
@@ -593,6 +726,764 @@ impl PrismPool {
         self.events
             .publish("", "", "routine.deleted", json!({"id":id,"deleted":true}));
         ToolOutcome::ok(json!({"ok":true,"deleted":true}).to_string())
+    }
+
+    pub(crate) fn publish_board_task(&self, board_task_id: &str, kind: &str) {
+        if board_task_id.is_empty() {
+            return;
+        }
+        let (task, worker) = {
+            let state = self.lock_state();
+            let task = state
+                .tasks
+                .iter()
+                .find(|task| task.id == board_task_id)
+                .map(|task| state.task_document(task));
+            let worker_id = format!("worker-task-{board_task_id}");
+            let worker = state
+                .worker_documents()
+                .into_iter()
+                .find(|worker| worker["id"].as_str() == Some(worker_id.as_str()));
+            (task, worker)
+        };
+        if let Some(task) = task {
+            let conversation = task["conversationId"].as_str().unwrap_or_default();
+            self.events
+                .publish(conversation, board_task_id, kind, json!({"task":task}));
+        }
+        if let Some(worker) = worker {
+            self.events.publish(
+                "",
+                board_task_id,
+                "worker.updated",
+                json!({"worker":worker}),
+            );
+        }
+    }
+
+    fn task_create(
+        self: &Arc<Self>,
+        marble: &PrismMarble,
+        scope: &ToolScope,
+        arguments: &Value,
+    ) -> ToolOutcome {
+        let title = arguments["title"].as_str().unwrap_or_default().trim();
+        let prompt = arguments["prompt"].as_str().unwrap_or_default().trim();
+        if title.is_empty() || prompt.is_empty() {
+            return ToolOutcome::error("title and prompt are required");
+        }
+        if prompt.len() > 16 * 1024 {
+            return ToolOutcome::error("prompt exceeds 16 KiB");
+        }
+        let worker_mode = arguments
+            .get("worker")
+            .and_then(Value::as_str)
+            .unwrap_or("current");
+        if !matches!(worker_mode, "current" | "new") {
+            return ToolOutcome::error("worker must be current or new");
+        }
+        let dependencies = arguments
+            .get("dependsOn")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if dependencies.len() > 8 || dependencies.iter().any(|id| id.is_empty()) {
+            return ToolOutcome::error("dependsOn accepts at most eight task ids");
+        }
+        let board_id = format!("task-board-{}", crate::next_request_id());
+        let now = now_millis();
+        let worker_id = if worker_mode == "new" {
+            format!("worker-task-{board_id}")
+        } else {
+            format!("worker-{}", marble.id)
+        };
+        let (waiting, dependency_failed) = {
+            let state = self.lock_state();
+            let mut waiting = false;
+            let mut failed = false;
+            for id in &dependencies {
+                match state
+                    .tasks
+                    .iter()
+                    .find(|task| task.id == *id)
+                    .map(|task| task.status.as_str())
+                {
+                    Some("completed") => {}
+                    Some("failed" | "cancelled" | "interrupted") => failed = true,
+                    _ => waiting = true,
+                }
+            }
+            (waiting, failed)
+        };
+        let unknown_dependency = {
+            let state = self.lock_state();
+            dependencies
+                .iter()
+                .find(|id| !state.tasks.iter().any(|task| task.id == **id))
+                .cloned()
+        };
+        if let Some(id) = unknown_dependency {
+            return ToolOutcome::error(format!("unknown dependency task {id}"));
+        }
+        let status = if worker_mode == "current" {
+            "running"
+        } else if dependency_failed {
+            "failed"
+        } else if waiting {
+            "waiting"
+        } else {
+            "queued"
+        };
+        let document = {
+            let mut state = self.lock_state();
+            state.upsert_task(crate::state::TaskRecord {
+                id: board_id.clone(),
+                conversation_id: scope.conversation_id.clone(),
+                marble_id: marble.id.clone(),
+                status: status.into(),
+                owner: if worker_mode == "new" {
+                    "delegate"
+                } else {
+                    "agent"
+                }
+                .into(),
+                prompt: prompt.to_string(),
+                at: now,
+                routine_id: String::new(),
+            });
+            if let Some(details) = state
+                .task_details
+                .iter_mut()
+                .find(|details| details.task_id == board_id)
+            {
+                details.title = title.chars().take(120).collect();
+                details.kind = "board".into();
+                details.owner_marble_id = marble.id.clone();
+                details.worker_id = worker_id.clone();
+                details.progress = json!({
+                    "dependsOn": dependencies,
+                    "message": if dependency_failed {
+                        "a dependency did not succeed"
+                    } else if waiting {
+                        "waiting for dependencies"
+                    } else {
+                        ""
+                    },
+                });
+                if status == "running" {
+                    details.started_at = now;
+                }
+            }
+            if worker_mode == "new" {
+                state.workers.push(crate::state::WorkerRecord {
+                    id: worker_id.clone(),
+                    marble_id: marble.id.clone(),
+                    kind: "delegate".into(),
+                    status: if dependency_failed {
+                        "stopped"
+                    } else if waiting {
+                        "waiting"
+                    } else {
+                        "idle"
+                    }
+                    .into(),
+                    task_ids: vec![board_id.clone()],
+                    created_at: now,
+                    updated_at: now,
+                    last_error: if dependency_failed {
+                        "a dependency did not succeed".into()
+                    } else {
+                        String::new()
+                    },
+                });
+            }
+            state.bump();
+            let snapshot = state.clone();
+            let document = state
+                .tasks
+                .iter()
+                .find(|task| task.id == board_id)
+                .map(|task| state.task_document(task));
+            drop(state);
+            self.persist(&snapshot);
+            document
+        };
+        let Some(document) = document else {
+            return ToolOutcome::error("the board task could not be persisted");
+        };
+        self.events.publish(
+            &scope.conversation_id,
+            &board_id,
+            "task.created",
+            json!({"task":document}),
+        );
+        if worker_mode == "new" {
+            self.publish_worker_event(&worker_id);
+        }
+        if worker_mode == "new" && !dependency_failed {
+            self.launch_board_worker(
+                marble.clone(),
+                scope.clone(),
+                board_id.clone(),
+                title.to_string(),
+                prompt.to_string(),
+                waiting,
+            );
+        }
+        ToolOutcome::ok(json!({"ok":true,"task":document}).to_string())
+    }
+
+    fn launch_board_worker(
+        self: &Arc<Self>,
+        marble: PrismMarble,
+        scope: ToolScope,
+        board_id: String,
+        title: String,
+        prompt: String,
+        waiting: bool,
+    ) {
+        let pool = Arc::clone(self);
+        std::thread::spawn(move || {
+            if waiting {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    let (ready, failed) = {
+                        let state = pool.lock_state();
+                        let dependencies = state
+                            .task_details
+                            .iter()
+                            .find(|details| details.task_id == board_id)
+                            .and_then(|details| details.progress.get("dependsOn").cloned())
+                            .and_then(|value| value.as_array().cloned())
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter_map(|value| value.as_str().map(str::to_owned))
+                            .collect::<Vec<_>>();
+                        if state
+                            .tasks
+                            .iter()
+                            .find(|task| task.id == board_id)
+                            .is_none_or(|task| {
+                                matches!(
+                                    task.status.as_str(),
+                                    "completed" | "failed" | "cancelled" | "interrupted"
+                                )
+                            })
+                        {
+                            return;
+                        }
+                        let mut ready = true;
+                        let mut failed = false;
+                        for dependency in dependencies {
+                            match state
+                                .tasks
+                                .iter()
+                                .find(|task| task.id == dependency)
+                                .map(|task| task.status.as_str())
+                            {
+                                Some("completed") => {}
+                                Some("failed" | "cancelled" | "interrupted") | None => {
+                                    ready = false;
+                                    failed = true;
+                                    break;
+                                }
+                                _ => {
+                                    ready = false;
+                                    break;
+                                }
+                            }
+                        }
+                        (ready, failed)
+                    };
+                    if failed {
+                        let mut state = pool.lock_state();
+                        state.set_task_status(&board_id, "failed");
+                        if let Some(details) = state
+                            .task_details
+                            .iter_mut()
+                            .find(|details| details.task_id == board_id)
+                        {
+                            details.error = "a dependency did not succeed".into();
+                            details.progress["message"] = json!("a dependency did not succeed");
+                        }
+                        if let Some(worker) = state
+                            .workers
+                            .iter_mut()
+                            .find(|worker| worker.id == format!("worker-task-{board_id}"))
+                        {
+                            worker.status = "stopped".into();
+                            worker.updated_at = now_millis();
+                            worker.last_error = "a dependency did not succeed".into();
+                        }
+                        state.bump();
+                        let snapshot = state.clone();
+                        drop(state);
+                        pool.persist(&snapshot);
+                        pool.publish_board_task(&board_id, "task.settled");
+                        return;
+                    }
+                    if ready {
+                        break;
+                    }
+                }
+            }
+            if waiting {
+                let snapshot = {
+                    let mut state = pool.lock_state();
+                    state.set_task_status(&board_id, "queued");
+                    if let Some(worker) = state
+                        .workers
+                        .iter_mut()
+                        .find(|worker| worker.id == format!("worker-task-{board_id}"))
+                    {
+                        worker.status = "idle".into();
+                        worker.updated_at = now_millis();
+                    }
+                    if let Some(details) = state
+                        .task_details
+                        .iter_mut()
+                        .find(|details| details.task_id == board_id)
+                    {
+                        details.progress["message"] = json!("");
+                        details.updated_at = now_millis();
+                    }
+                    state.bump();
+                    state.clone()
+                };
+                pool.persist(&snapshot);
+                pool.publish_board_task(&board_id, "task.updated");
+            }
+            let already_settled = {
+                let state = pool.lock_state();
+                state
+                    .tasks
+                    .iter()
+                    .find(|task| task.id == board_id)
+                    .is_none_or(|task| {
+                        matches!(
+                            task.status.as_str(),
+                            "completed" | "failed" | "cancelled" | "interrupted"
+                        )
+                    })
+            };
+            if already_settled {
+                return;
+            }
+            let thread = format!("board-{board_id}");
+            let entry = HandoffEntry {
+                batch_id: format!("ticket-{}", crate::next_request_id()),
+                worker_task_id: String::new(),
+                thread_id: thread.clone(),
+                from: marble.id.clone(),
+                from_name: marble.name.clone(),
+                to: marble.id.clone(),
+                to_name: marble.name.clone(),
+                instruction: title.clone(),
+                status: "asked".into(),
+                summary: String::new(),
+                mode: RouteMode::Delegate.name().into(),
+                note: format!("{} started board task {}.", marble.name, title),
+            };
+            let ticket = Ticket {
+                mode: RouteMode::Delegate,
+                asker_id: marble.id.clone(),
+                asker_task: scope.task_id.clone(),
+                asker_conversation: scope.conversation_id.clone(),
+                entry,
+                chain: vec![marble.id.clone()],
+                device_time_zone: scope.device_time_zone.clone(),
+                everyone: false,
+                everyone_thread: Some(thread.clone()),
+                original_request: prompt.clone(),
+                attachments: Vec::new(),
+                board_task_id: board_id.clone(),
+            };
+            let worker_prompt = format!(
+                "[Marble board task]
+
+Title: {title}
+
+Complete this durable board task and report the result. Do not create another board task for the same work.
+
+Task:
+{prompt}"
+            );
+            pool.spawn_routed(marble, worker_prompt, Some(thread), ticket);
+        });
+    }
+
+    fn task_list(&self, marble: &PrismMarble, scope: &ToolScope, arguments: &Value) -> ToolOutcome {
+        let status = arguments
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let include_items = arguments
+            .get("includeItems")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let state = self.lock_state();
+        let tasks = state
+            .tasks
+            .iter()
+            .rev()
+            .filter(|task| {
+                (task.conversation_id == scope.conversation_id
+                    || task.marble_id == marble.id
+                    || state
+                        .task_details
+                        .iter()
+                        .find(|details| details.task_id == task.id)
+                        .is_some_and(|details| details.owner_marble_id == marble.id))
+                    && (status.is_empty()
+                        || task.status == status
+                        || (status == "succeeded" && task.status == "completed"))
+            })
+            .take(100)
+            .map(|task| {
+                let mut document = state.task_document(task);
+                if !include_items && let Some(object) = document.as_object_mut() {
+                    object.remove("items");
+                }
+                document
+            })
+            .collect::<Vec<_>>();
+        ToolOutcome::ok(json!({"ok":true,"tasks":tasks}).to_string())
+    }
+
+    fn task_update(
+        &self,
+        marble: &PrismMarble,
+        scope: &ToolScope,
+        arguments: &Value,
+    ) -> ToolOutcome {
+        let id = arguments["id"].as_str().unwrap_or_default().trim();
+        if id.is_empty() {
+            return ToolOutcome::error("id is required");
+        }
+        let now = now_millis();
+        let outcome = {
+            let mut state = self.lock_state();
+            let Some(index) = state.tasks.iter().position(|task| task.id == id) else {
+                return ToolOutcome::error("unknown task");
+            };
+            let owned = state.tasks[index].marble_id == marble.id
+                || marble.id == "lead"
+                || state
+                    .task_details
+                    .iter()
+                    .find(|details| details.task_id == id)
+                    .is_some_and(|details| details.owner_marble_id == marble.id);
+            if !owned {
+                return ToolOutcome::error("this task belongs to another worker");
+            }
+            let board_task = state
+                .task_details
+                .iter()
+                .find(|details| details.task_id == id)
+                .is_some_and(|details| details.kind == "board");
+            if !board_task {
+                return ToolOutcome::error("only durable board tasks can be updated");
+            }
+            if let Some(status) = arguments.get("status").and_then(Value::as_str) {
+                if !matches!(
+                    status,
+                    "queued"
+                        | "running"
+                        | "waiting"
+                        | "blocked"
+                        | "succeeded"
+                        | "failed"
+                        | "cancelled"
+                ) {
+                    return ToolOutcome::error("unknown task status");
+                }
+                let internal = if status == "succeeded" {
+                    "completed"
+                } else {
+                    status
+                };
+                state.tasks[index].status = internal.into();
+            }
+            state.sync_task_details(id);
+            if let Some(details) = state
+                .task_details
+                .iter_mut()
+                .find(|details| details.task_id == id)
+            {
+                if let Some(progress) = arguments.get("progress").and_then(Value::as_object) {
+                    if !details.progress.is_object() {
+                        details.progress = json!({});
+                    }
+                    if let Some(existing) = details.progress.as_object_mut() {
+                        for (key, value) in progress {
+                            existing.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
+                if let Some(message) = arguments.get("message").and_then(Value::as_str) {
+                    if !details.progress.is_object() {
+                        details.progress = json!({});
+                    }
+                    details.progress["message"] = json!(glass_redaction::redact_text(message));
+                }
+                details.updated_at = now;
+            }
+            state.bump();
+            let snapshot = state.clone();
+            let document = state
+                .tasks
+                .iter()
+                .find(|task| task.id == id)
+                .map(|task| state.task_document(task));
+            drop(state);
+            self.persist(&snapshot);
+            document
+        };
+        let Some(document) = outcome else {
+            return ToolOutcome::error("the task disappeared");
+        };
+        let settled = matches!(
+            document["status"].as_str(),
+            Some("succeeded" | "failed" | "cancelled")
+        );
+        self.events.publish(
+            &scope.conversation_id,
+            id,
+            if settled {
+                "task.settled"
+            } else {
+                "task.updated"
+            },
+            json!({"task":document}),
+        );
+        ToolOutcome::ok(json!({"ok":true,"task":document}).to_string())
+    }
+
+    fn worker_list(&self) -> ToolOutcome {
+        let state = self.lock_state();
+        ToolOutcome::ok(json!({"ok":true,"workers":state.worker_documents()}).to_string())
+    }
+
+    fn worker_control(&self, marble: &PrismMarble, arguments: &Value, stop: bool) -> ToolOutcome {
+        let wanted = arguments["worker"].as_str().unwrap_or_default().trim();
+        if wanted.is_empty() {
+            return ToolOutcome::error("worker is required");
+        }
+        let message = if stop {
+            arguments
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        } else {
+            arguments["message"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        };
+        if !stop && message.is_empty() {
+            return ToolOutcome::error("message is required");
+        }
+        let target = {
+            let state = self.lock_state();
+            state
+                .worker_documents()
+                .into_iter()
+                .find(|worker| {
+                    worker["id"].as_str() == Some(wanted)
+                        || worker["marbleId"].as_str() == Some(wanted)
+                        || state.prism.marbles.iter().any(|candidate| {
+                            candidate.name.eq_ignore_ascii_case(wanted)
+                                && worker["marbleId"].as_str() == Some(candidate.id.as_str())
+                        })
+                })
+                .and_then(|worker| {
+                    let task_id = worker["taskIds"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .rev()
+                        .find(|id| {
+                            state.tasks.iter().any(|task| {
+                                task.id == *id
+                                    && (matches!(task.status.as_str(), "queued" | "running")
+                                        || (stop
+                                            && matches!(
+                                                task.status.as_str(),
+                                                "waiting" | "blocked"
+                                            )))
+                            })
+                        })?
+                        .to_string();
+                    Some((
+                        worker["id"].as_str().unwrap_or_default().to_string(),
+                        worker["marbleId"].as_str().unwrap_or_default().to_string(),
+                        task_id,
+                    ))
+                })
+        };
+        let Some((target_worker, target_marble, task_id)) = target else {
+            return ToolOutcome::error("that worker has no running task");
+        };
+        if target_marble != marble.id && marble.id != "lead" {
+            return ToolOutcome::error("only Lead controls another Marble's workers");
+        }
+        if stop {
+            let direct_cancel = {
+                let mut state = self.lock_state();
+                let cancellable = state
+                    .tasks
+                    .iter()
+                    .find(|task| task.id == task_id)
+                    .is_some_and(|task| {
+                        matches!(task.status.as_str(), "waiting" | "blocked")
+                            || (task.id.starts_with("task-board-")
+                                && task.status == "queued"
+                                && state
+                                    .task_details
+                                    .iter()
+                                    .find(|details| details.task_id == task.id)
+                                    .is_none_or(|details| {
+                                        details
+                                            .progress
+                                            .get("workerTaskId")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or_default()
+                                            .is_empty()
+                                    }))
+                    });
+                if !cancellable {
+                    false
+                } else {
+                    state.set_task_status(&task_id, "cancelled");
+                    state.record_task_control(&task_id, "stop", &message);
+                    if let Some(worker) = state
+                        .workers
+                        .iter_mut()
+                        .find(|worker| worker.id == target_worker)
+                    {
+                        worker.status = "stopped".into();
+                        worker.updated_at = now_millis();
+                    }
+                    state.bump();
+                    let snapshot = state.clone();
+                    drop(state);
+                    self.persist(&snapshot);
+                    true
+                }
+            };
+            if direct_cancel {
+                if task_id.starts_with("task-board-") {
+                    self.publish_board_task(&task_id, "task.settled");
+                } else {
+                    self.publish_task_event(&task_id, "task.settled");
+                    self.publish_worker_event(&target_worker);
+                }
+                let state = self.lock_state();
+                let worker = state
+                    .worker_documents()
+                    .into_iter()
+                    .find(|worker| worker["id"].as_str() == Some(target_worker.as_str()))
+                    .unwrap_or_else(
+                        || json!({"id":target_worker,"marbleId":target_marble,"status":"stopped"}),
+                    );
+                return ToolOutcome::ok(json!({"ok":true,"worker":worker}).to_string());
+            }
+        }
+        let (request, child_pebble) = {
+            let state = self.lock_state();
+            if task_id.starts_with("pebble-") {
+                let details = state
+                    .task_details
+                    .iter()
+                    .find(|details| details.task_id == task_id);
+                let parent_id = details
+                    .map(|details| details.parent_id.clone())
+                    .unwrap_or_default();
+                let child_id = details
+                    .and_then(|details| details.progress.get("childTaskId").and_then(Value::as_str))
+                    .map(str::to_owned)
+                    .or_else(|| task_id.strip_prefix("pebble-").map(str::to_owned))
+                    .unwrap_or_default();
+                let parent = state.tasks.iter().find(|task| task.id == parent_id);
+                if child_id.is_empty() || parent.is_none() {
+                    return ToolOutcome::error("the pebble's parent turn is not running");
+                }
+                let parent = parent.unwrap();
+                (
+                    crate::conversation::SteerRequest {
+                        conversation_id: parent.conversation_id.clone(),
+                        task_id: parent.id.clone(),
+                        text: message.clone(),
+                        pebble: Some(crate::conversation::PebbleControlRequest {
+                            task_id: child_id,
+                            action: if stop { "stop".into() } else { "steer".into() },
+                            text: message.clone(),
+                        }),
+                    },
+                    true,
+                )
+            } else {
+                (
+                    crate::conversation::SteerRequest {
+                        conversation_id: state
+                            .tasks
+                            .iter()
+                            .find(|task| task.id == task_id)
+                            .map(|task| task.conversation_id.clone())
+                            .unwrap_or_default(),
+                        task_id: task_id.clone(),
+                        text: message.clone(),
+                        pebble: None,
+                    },
+                    false,
+                )
+            }
+        };
+        let queued = if stop && !child_pebble {
+            self.cancels.request(&task_id)
+        } else {
+            self.steer(&target_marble, request)
+        };
+        if !queued {
+            return ToolOutcome::error("the worker lane is unavailable");
+        }
+        let snapshot = {
+            let mut state = self.lock_state();
+            state.record_task_control(&task_id, if stop { "stop" } else { "steer" }, &message);
+            state.bump();
+            state.clone()
+        };
+        self.persist(&snapshot);
+        if task_id.starts_with("task-board-") {
+            self.publish_board_task(&task_id, "task.updated");
+        } else {
+            self.publish_task_event(&task_id, "task.updated");
+        }
+        self.publish_worker_event(&target_worker);
+        self.events.publish(
+            "",
+            &task_id,
+            if stop { "worker.stop" } else { "worker.steer" },
+            json!({"worker":wanted,"taskId":task_id}),
+        );
+        let state = self.lock_state();
+        let worker = state
+            .worker_documents()
+            .into_iter()
+            .find(|worker| worker["id"].as_str() == Some(target_worker.as_str()))
+            .unwrap_or_else(
+                || json!({"id":target_worker,"marbleId":target_marble,"status":"running"}),
+            );
+        ToolOutcome::ok(json!({"ok":true,"worker":worker}).to_string())
     }
 
     fn memory_recall(
@@ -1751,6 +2642,7 @@ impl PrismPool {
                 everyone_thread: everyone_thread.clone(),
                 original_request: original_request.clone(),
                 attachments: Vec::new(),
+                board_task_id: String::new(),
             };
             crate::diagnostics::log(
                 "routing_decision",
@@ -2178,6 +3070,7 @@ impl PrismPool {
             everyone_thread: batch.everyone_thread.clone(),
             original_request: batch.original_request.clone(),
             attachments,
+            board_task_id: String::new(),
         };
         let follow_thread = follow.everyone_thread.clone();
         crate::diagnostics::log(

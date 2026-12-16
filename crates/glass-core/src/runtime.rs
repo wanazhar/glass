@@ -582,12 +582,18 @@ fn conceal_child_private_records(page: &mut Value) {
 
 struct ActiveSubagentGuard {
     tasks: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, u64>>>,
+    controls: std::sync::Arc<
+        std::sync::Mutex<std::collections::HashMap<String, crate::subagent::ChildControl>>,
+    >,
     task_id: String,
 }
 
 impl ActiveSubagentGuard {
     fn new(
         tasks: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, u64>>>,
+        controls: std::sync::Arc<
+            std::sync::Mutex<std::collections::HashMap<String, crate::subagent::ChildControl>>,
+        >,
         task_id: String,
     ) -> Self {
         match tasks.lock() {
@@ -598,7 +604,11 @@ impl ActiveSubagentGuard {
                 poisoned.into_inner().insert(task_id.clone(), 0);
             }
         }
-        Self { tasks, task_id }
+        Self {
+            tasks,
+            controls,
+            task_id,
+        }
     }
 }
 
@@ -607,6 +617,14 @@ impl Drop for ActiveSubagentGuard {
         match self.tasks.lock() {
             Ok(mut active) => {
                 active.remove(&self.task_id);
+            }
+            Err(poisoned) => {
+                poisoned.into_inner().remove(&self.task_id);
+            }
+        }
+        match self.controls.lock() {
+            Ok(mut controls) => {
+                controls.remove(&self.task_id);
             }
             Err(poisoned) => {
                 poisoned.into_inner().remove(&self.task_id);
@@ -635,9 +653,11 @@ struct Wire {
     human_input_counter: u64,
     pending_human_input: Option<PendingHumanInput>,
     subagent_query: Option<std::sync::Arc<SubagentQuery>>,
+    subagent_control: Option<std::sync::Arc<SubagentControl>>,
 }
 
 type SubagentQuery = dyn Fn(&str, &str, &Value) -> Result<Value, String> + Send + Sync;
+type SubagentControl = dyn Fn(&str, &str, &Value) -> Result<Value, String> + Send + Sync;
 
 struct PendingHumanInput {
     question: bool,
@@ -1069,6 +1089,24 @@ impl Wire {
             }
         }
         match m["method"].as_str() {
+            Some("runtime/subagents/steer" | "runtime/subagents/cancel")
+                if p["sessionId"].as_str() == Some(session) =>
+            {
+                if p.get("turnId").is_some_and(|value| value != turn) {
+                    error(&id, -32602, "turnId does not identify the active turn");
+                    return;
+                }
+                let method = m["method"].as_str().unwrap_or_default();
+                let result = self
+                    .subagent_control
+                    .as_ref()
+                    .ok_or_else(|| "subagent control is unavailable".to_string())
+                    .and_then(|control| control(method, session, p));
+                match result {
+                    Ok(value) => reply(&id, value),
+                    Err(message) => error(&id, -32602, message),
+                }
+            }
             Some(
                 "runtime/subagents/list" | "runtime/subagents/entries" | "runtime/subagents/entry",
             ) if p["sessionId"].as_str() == Some(session) => {
@@ -1820,6 +1858,7 @@ pub fn serve(cfg: config::Config) -> Result<(), String> {
         human_input_counter: 0,
         pending_human_input: None,
         subagent_query: None,
+        subagent_control: None,
     }));
     let mut root: Option<PathBuf> = None;
     let mut conversations = BTreeMap::<String, Conversation>::new();
@@ -1988,7 +2027,7 @@ pub fn serve(cfg: config::Config) -> Result<(), String> {
                     "actionApproval":wire.borrow().action_approval_supported,
                     "resume":true,"fork":true,"rewind":"context_only","compact":true,"sessionConfigure":true,
                     "hostInteractions":"host tools provide workspace capabilities and structured questions; Glass does not re-decide Core tool permissions","concurrentTurns":false,
-                    "imagePrompt":true,"completion":true,"typedContext":true,"structuredResults":true,"toolProgress":true,"toolCancellationAck":true,"incrementalEntries":true,"modelDiscovery":true,"authenticationReadiness":true,"structuredEntries":true,"sessionNames":true,"statistics":true,"lineage":true,"completionCancellation":true,"safeResumeById":true,"processCompletionNotifications":true,"toolReconciliation":true,"commandDiscovery":true,"commandDispatch":true,"subagentsReadOnly":true},
+                    "imagePrompt":true,"completion":true,"typedContext":true,"structuredResults":true,"toolProgress":true,"toolCancellationAck":true,"incrementalEntries":true,"modelDiscovery":true,"authenticationReadiness":true,"structuredEntries":true,"sessionNames":true,"statistics":true,"lineage":true,"completionCancellation":true,"safeResumeById":true,"processCompletionNotifications":true,"toolReconciliation":true,"commandDiscovery":true,"commandDispatch":true,"subagentsReadOnly":true,"subagentsControl":true},
                 "limits":{"frameBytes":MAX_FRAME,"toolResultBytes":512*1024,"queuedFollowUps":MAX_PENDING},
                 "storageDir":root});
             if text_blocks {
@@ -2780,6 +2819,46 @@ fn run(
         String,
         u64,
     >::new()));
+    let subagent_controls =
+        std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
+            String,
+            crate::subagent::ChildControl,
+        >::new()));
+    let control_children = subagent_controls.clone();
+    let control_secrets = c.session.secrets.clone();
+    wire.borrow_mut().subagent_control =
+        Some(std::sync::Arc::new(move |method, _parent, params| {
+            let task_id = params["taskId"]
+                .as_str()
+                .filter(|task| !task.is_empty() && task.len() <= 128)
+                .ok_or_else(|| "taskId must identify one running child".to_string())?;
+            let control = control_children
+                .lock()
+                .map_err(|_| "subagent control state is unavailable".to_string())?
+                .get(task_id)
+                .cloned()
+                .ok_or_else(|| "child is not running".to_string())?;
+            match method {
+                "runtime/subagents/cancel" => {
+                    control.cancel();
+                    Ok(json!({"accepted":true,"taskId":task_id}))
+                }
+                "runtime/subagents/steer" => {
+                    let text = params["text"]
+                        .as_str()
+                        .or_else(|| params["message"].as_str())
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                        .ok_or_else(|| "steering text is required".to_string())?;
+                    if text.len() > 16 * 1024 {
+                        return Err("steering text exceeds 16 KiB".into());
+                    }
+                    control.steer(control_secrets.redact(text));
+                    Ok(json!({"accepted":true,"taskId":task_id}))
+                }
+                _ => Err("unknown subagent control method".into()),
+            }
+        }));
     let query_active_children = active_children.clone();
     let query_parent_secrets = c.session.secrets.clone();
     wire.borrow_mut().subagent_query = Some(std::sync::Arc::new(move |method, parent, params| {
@@ -2799,6 +2878,7 @@ fn run(
     let parent_turn = turn_id.clone();
     let event_scratch = subagent_scratch.clone();
     let event_active_children = active_children.clone();
+    let event_subagent_controls = subagent_controls.clone();
     let event_parent_secrets = parent_secrets.clone();
     let child_workspace = c.cfg.workspace.clone();
     let child_budget = budget.clone();
@@ -2817,6 +2897,7 @@ fn run(
         let parent_session = parent_session.clone();
         let parent_turn = parent_turn.clone();
         let active_children = event_active_children.clone();
+        let subagent_controls = event_subagent_controls.clone();
         let parent_secrets = event_parent_secrets.clone();
         let budget = child_budget.clone();
         let parent_factory = child_parent_factory.clone();
@@ -2871,8 +2952,13 @@ fn run(
                 {
                     return format!("subagent not admitted: {error}");
                 }
+                let control = crate::subagent::ChildControl::default();
+                if let Ok(mut controls) = subagent_controls.lock() {
+                    controls.insert(link.task_id.clone(), control.clone());
+                }
                 let _active = ActiveSubagentGuard::new(
                     std::sync::Arc::clone(&active_children),
+                    std::sync::Arc::clone(&subagent_controls),
                     link.task_id.clone(),
                 );
                 let sink_session = parent_session.clone();
@@ -2887,7 +2973,7 @@ fn run(
                     }
                     event(&sink_session, &sink_turn, "subagent", child.data);
                 };
-                crate::subagent::run_task_observed(
+                crate::subagent::run_task_observed_with_control(
                     task,
                     &workspace,
                     &scratch,
@@ -2899,6 +2985,7 @@ fn run(
                     },
                     link,
                     &sink,
+                    control,
                 )
             })
         })
@@ -3527,6 +3614,7 @@ mod tests {
                 response: None,
             }),
             subagent_query: None,
+            subagent_control: None,
         }
     }
 
@@ -4401,6 +4489,7 @@ mod tests {
             human_input_counter: 0,
             pending_human_input: None,
             subagent_query: None,
+            subagent_control: None,
         };
 
         assert!(matches!(
@@ -4449,6 +4538,7 @@ mod tests {
             human_input_counter: 0,
             pending_human_input: None,
             subagent_query: None,
+            subagent_control: None,
         };
 
         let result = wire.tool(

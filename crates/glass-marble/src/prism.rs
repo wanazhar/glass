@@ -1592,6 +1592,68 @@ impl RoundScope {
     }
 }
 
+/// Rebuild the route for a stopped Everyone round. Older states only know the
+/// one retried target; newer transcript rows carry the host's routing decision,
+/// so unfinished members of an explicitly parallel first wave can resume with
+/// it while completed members stay captured context instead of new work.
+fn retry_everyone_route(
+    state: &ProductState,
+    thread: &str,
+    task: &TaskRecord,
+) -> crate::everyone::Route {
+    let prompt = glass_redaction::redact_text(&task.prompt);
+    let names = state
+        .transcript
+        .iter()
+        .rev()
+        .find(|entry| {
+            entry.thread_id.as_deref() == Some(thread)
+                && entry.kind == "user"
+                && entry.text == prompt
+                && (task.at == 0 || entry.at <= task.at)
+        })
+        .and_then(|entry| entry.routing.as_ref())
+        .map(|routing| routing.names.clone())
+        .unwrap_or_default();
+    let mut ids = Vec::new();
+    for name in names {
+        let id = if name.eq_ignore_ascii_case(&state.prism.default_marble().name) {
+            "marble"
+        } else {
+            state
+                .prism
+                .marbles
+                .iter()
+                .find(|agent| agent.name == name || agent.id == name)
+                .map(|agent| agent.id.as_str())
+                .unwrap_or_default()
+        };
+        if !id.is_empty() && !ids.iter().any(|known| known == id) {
+            ids.push(id.to_owned());
+        }
+    }
+    if !ids.iter().any(|id| id == &task.marble_id) {
+        ids.insert(0, task.marble_id.clone());
+    }
+    let mut unfinished = Vec::new();
+    for id in ids {
+        let session = crate::everyone::session_id(&id, Some(thread));
+        let latest = state.tasks.iter().rev().find(|candidate| {
+            candidate.marble_id == id
+                && candidate.conversation_id == session
+                && candidate.prompt == task.prompt
+        });
+        let completed = latest.is_some_and(|candidate| candidate.status == "completed");
+        if id == task.marble_id || !completed {
+            unfinished.push(id);
+        }
+    }
+    crate::everyone::Route {
+        ids: unfinished,
+        mode: crate::everyone::RoutingMode::Mentioned,
+    }
+}
+
 struct RoundCandidate {
     agent: PrismMarble,
     handoff_source: String,
@@ -1672,10 +1734,18 @@ fn select_round_wave(
     let mut selected = Vec::new();
 
     if let Some(task) = retry {
-        if first_wave && let Some(agent) = agents.iter().find(|agent| agent.id == task.marble_id) {
-            push_round_candidate(agent, String::new(), visited, &mut selected, capacity);
+        if !first_wave {
+            return selected;
         }
-        return selected;
+        if pending_route.len() <= 1 {
+            if let Some(agent) = agents.iter().find(|agent| agent.id == task.marble_id) {
+                push_round_candidate(agent, String::new(), visited, &mut selected, capacity);
+            }
+            return selected;
+        }
+        // A stopped explicitly parallel round resumes the unfinished members of
+        // that same first phase together. Completed members remain recovered
+        // context rather than being started again.
     }
 
     // A handoff in one completed wave names work for the next wave. One reply
@@ -2233,10 +2303,7 @@ impl PrismPool {
             let route = if matches!(scope, RoundScope::Everyone(_)) {
                 crate::everyone::ensure_conversation(&mut state);
                 Some(match &source {
-                    RoundSource::Retry(task) => crate::everyone::Route {
-                        ids: vec![task.marble_id.clone()],
-                        mode: crate::everyone::RoutingMode::Mentioned,
-                    },
+                    RoundSource::Retry(task) => retry_everyone_route(&state, scope.thread(), task),
                     _ => crate::everyone::plan(&state, &text),
                 })
             } else {
@@ -5055,6 +5122,98 @@ mod tests {
             MARBLE_ENGINES,
         );
         assert!(next.is_empty());
+    }
+
+    #[test]
+    fn retry_route_restores_only_unfinished_parallel_members() {
+        let mut state = ProductState::default();
+        state.prism.install_template();
+        let thread = "thread-retry";
+        let prompt = "compare the options";
+        state.push_transcript(TranscriptEntry {
+            conversation_id: crate::everyone::EVERYONE_CONVERSATION.into(),
+            kind: "user".into(),
+            text: prompt.into(),
+            thread_id: Some(thread.into()),
+            routing: Some(crate::everyone::RoutingNote {
+                mode: crate::everyone::RoutingMode::Mentioned,
+                names: vec!["Researcher".into(), "Engineer".into(), "Reviewer".into()],
+            }),
+            at: 10,
+            ..Default::default()
+        });
+        for (marble, status, at) in [
+            ("researcher", "completed", 20),
+            ("engineer", "interrupted", 21),
+            ("reviewer", "interrupted", 22),
+        ] {
+            state.upsert_task(TaskRecord {
+                id: format!("task-{marble}"),
+                conversation_id: crate::everyone::session_id(marble, Some(thread)),
+                marble_id: marble.into(),
+                status: status.into(),
+                owner: "prism".into(),
+                prompt: prompt.into(),
+                at,
+                ..Default::default()
+            });
+        }
+        let retry = state
+            .tasks
+            .iter()
+            .find(|task| task.marble_id == "engineer")
+            .unwrap()
+            .clone();
+
+        let route = retry_everyone_route(&state, thread, &retry);
+        assert_eq!(route.ids, ["engineer", "reviewer"]);
+
+        state.transcript.clear();
+        let route = retry_everyone_route(&state, thread, &retry);
+        assert_eq!(route.ids, ["engineer"]);
+    }
+
+    #[test]
+    fn retrying_an_explicitly_parallel_round_selects_the_unfinished_wave() {
+        let mut state = ProductState::default();
+        state.prism.install_template();
+        let group = GroupThread {
+            members: vec![
+                "marble".into(),
+                "lead".into(),
+                "researcher".into(),
+                "engineer".into(),
+                "reviewer".into(),
+            ],
+            ..GroupThread::default()
+        };
+        let retry = TaskRecord {
+            marble_id: "engineer".into(),
+            ..TaskRecord::default()
+        };
+        let mut visited = Vec::new();
+        let mut pending_route: VecDeque<String> = vec!["engineer".into(), "reviewer".into()]
+            .into_iter()
+            .collect();
+
+        let wave = select_round_wave(
+            &state,
+            &group,
+            true,
+            Some(&retry),
+            &mut pending_route,
+            &mut VecDeque::new(),
+            "continue the round",
+            &mut visited,
+            &[],
+            true,
+            MARBLE_ENGINES,
+        );
+        let ids: Vec<&str> = wave
+            .iter()
+            .map(|candidate| candidate.agent.id.as_str())
+            .collect();
+        assert_eq!(ids, ["engineer", "reviewer"]);
     }
 
     #[test]

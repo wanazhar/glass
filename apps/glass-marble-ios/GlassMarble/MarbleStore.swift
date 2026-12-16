@@ -3643,6 +3643,18 @@ final class MarbleStore: ObservableObject {
         )
     }
 
+    @discardableResult
+    private func resolveMemoryPruningTranscriptAction(proposal: MarblePruningProposal?, id: String, status: String) -> Bool {
+        resolveEntityTranscriptActions(
+            kind: "memoryConsent",
+            identifiers: [id],
+            payloadKeys: ["pruningId", "memoryConsentId", "memoryConsent", "requestId", "request", "id"],
+            status: status,
+            conversationId: proposal?.conversationId,
+            threadId: proposal?.threadId
+        )
+    }
+
     private func fallbackTranscriptAction(
         kinds: [String],
         conversationId: String?,
@@ -4053,7 +4065,32 @@ final class MarbleStore: ObservableObject {
     ) async {
         guard let client else { return }
         let consent = memory.consentRequests?.first { $0.id == id }
+        let pruning = memory.pruningProposals?.first { $0.id == id }
         let succeeded = await perform { state.memory = try await client.updateKnowledge(id: id, action, input) }
+        if succeeded, action == .confirmPruning {
+            let status = (input.selected?.isEmpty ?? true) ? "declined" : "approved"
+            let resolvedTranscriptAction = resolveMemoryPruningTranscriptAction(
+                proposal: pruning,
+                id: id,
+                status: status
+            )
+            if !resolvedTranscriptAction, let pruning {
+                insertLegacyHumanActionReceipt(
+                    id: id,
+                    kind: "memoryConsent",
+                    status: status,
+                    title: "Memory cleanup",
+                    body: "Marble proposes forgetting \(pruning.itemIds.count) saved \(pruning.itemIds.count == 1 ? "item" : "items"); review the list before anything is deleted.",
+                    conversationId: pruning.conversationId,
+                    threadId: pruning.threadId,
+                    turnId: pruning.taskId,
+                    taskId: pruning.taskId,
+                    payload: ["memoryConsentId": id, "pruningId": id, "decision": "pruneMemory"],
+                    speaker: pruning.agentId ?? "",
+                    speakerName: pruning.agentName ?? ""
+                )
+            }
+        }
         if succeeded, action == .resolveConsent {
             let status = input.factId?.isEmpty == false ? "approved" : "declined"
             let resolvedTranscriptAction = resolveMemoryConsentTranscriptAction(

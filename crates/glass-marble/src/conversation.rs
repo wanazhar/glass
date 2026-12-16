@@ -4032,6 +4032,14 @@ impl Conversation {
                     if tools.observe(&recorded_event) {
                         self.record_tool_rows(&tools);
                     }
+                    if event.kind == "usage" {
+                        // Runtime usage events are per-response increments. Record
+                        // each when it arrives rather than re-adding the turn's
+                        // aggregate at settlement, so usage spent before a failed
+                        // or retried turn remains accounted exactly once.
+                        let task_id = self.active_task.clone();
+                        self.record_usage(&task_id, Some(&event.data));
+                    }
                     if let Some(budget) = budget.as_deref_mut() {
                         budget.observe(&event);
                     }

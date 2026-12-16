@@ -722,7 +722,6 @@ fn run_attempt(
         group_action,
         knowledge_action,
     };
-    conversation.record_usage(&reply.task_id, reply.usage.as_ref());
     conversation.publish(
         "settled",
         serde_json::json!({

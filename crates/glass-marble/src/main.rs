@@ -482,6 +482,16 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
             .map_err(glass_marble::MarbleError::Protocol)?,
     );
     store.install_connector_broker(broker);
+    // Saved browser logins are vault records behind their own scoped ticket
+    // broker; lane children receive only a ticket for their marble's profile
+    // scope, so cookies and localStorage never persist as plaintext files.
+    let login_broker = std::sync::Arc::new(
+        glass_marble::login_broker::LoginBroker::start(std::sync::Arc::clone(&vault))
+            .map_err(glass_marble::MarbleError::Protocol)?,
+    );
+    if let Some(browser) = browser.as_ref() {
+        browser.install_login_broker(std::sync::Arc::clone(&login_broker));
+    }
     // Marble's own credential stores are never a legitimate agent target, in
     // either posture: engines inherit this process environment (and the
     // scrubbed confined environment keeps non-sensitive names), so Core's

@@ -54,6 +54,22 @@ fn dynamic_redactions() -> &'static Mutex<Secrets> {
     SECRETS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+/// Register exact values that must never print, regardless of any
+/// placeholder: brokered login cookies and localStorage values pass through
+/// this process transiently and are not tied to a `{{secret:NAME}}` name.
+/// Values shorter than the ordinary minimum are still registered here: a
+/// cookie value is sensitive at any length, and redaction is exact-match.
+pub(crate) fn register_exact_redactions(values: Vec<String>) {
+    let secrets: Secrets = values
+        .into_iter()
+        .filter(|value| !value.is_empty())
+        .map(|value| ("login".to_owned(), value))
+        .collect();
+    if !secrets.is_empty() {
+        remember_dynamic_redactions(&secrets);
+    }
+}
+
 fn remember_dynamic_redactions(secrets: &Secrets) {
     let mut remembered = dynamic_redactions()
         .lock()

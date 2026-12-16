@@ -41,6 +41,7 @@ pub mod learning;
 pub mod link_preview;
 pub mod live;
 pub mod lock;
+pub mod login_broker;
 pub(crate) mod media;
 pub mod memory;
 pub mod normalize;

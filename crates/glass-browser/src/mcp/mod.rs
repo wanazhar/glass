@@ -5,6 +5,7 @@
 //! with policy-gated execution and bounded response sizes.
 
 pub(crate) mod agent_tools;
+pub(crate) mod login_store;
 pub mod prompts;
 pub mod resources;
 pub(crate) mod secrets;

@@ -1,0 +1,106 @@
+name: Marble iOS IPA
+
+# Manual unsigned device build. This workflow is intentionally dispatch-only:
+# producing an IPA is a release artifact operation, not continuous integration.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    name: Unsigned Release IPA
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Select the newest installed Xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)/Contents/Developer"
+          xcodebuild -version
+
+      - name: Require an iOS 26 device SDK
+        run: |
+          sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iphoneos SDK: $sdk_version"
+          major="${sdk_version%%.*}"
+          if [ "$major" -lt 26 ]; then
+            echo "::error::This Mac needs an Xcode with the iOS 26 SDK; found $sdk_version."
+            exit 1
+          fi
+
+      - name: Build the unsigned Release app
+        run: |
+          MARBLE_GIT_COMMIT="$(git rev-parse HEAD)"
+          MARBLE_SOURCE_TREE="$(git rev-parse HEAD:crates/glass-marble)"
+          xcodebuild \
+            -project apps/glass-marble-ios/GlassMarble.xcodeproj \
+            -scheme "Glass Marble" \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "$RUNNER_TEMP/GlassMarbleDerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            MARBLE_GIT_COMMIT="$MARBLE_GIT_COMMIT" \
+            MARBLE_SOURCE_TREE="$MARBLE_SOURCE_TREE" \
+            build
+
+      - name: Package the Release IPA
+        run: |
+          set -euo pipefail
+          products="$RUNNER_TEMP/GlassMarbleDerivedData/Build/Products/Release-iphoneos"
+          source_app="$products/Glass Marble.app"
+          test -d "$source_app"
+          test -f "$source_app/Info.plist"
+          executable_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$source_app/Info.plist")"
+          test -n "$executable_name"
+          test -f "$source_app/$executable_name"
+          test -f "$source_app/Assets.car"
+          test -d "$source_app/MarbleAvatarAssets"
+          test -f "$source_app/Inter-Regular.ttf"
+          test -f "$source_app/Inter-Medium.ttf"
+          test -f "$source_app/Inter-SemiBold.ttf"
+          test -f "$source_app/Inter-Bold.ttf"
+          test -f "$source_app/Inter-Italic.ttf"
+          test -d "$source_app/Base.lproj/MarbleLaunchScreen.storyboardc"
+          test -d "$source_app/Base.lproj/LaunchScreen.storyboardc"
+          test -d "$source_app/PlugIns/MarbleLiveActivity.appex"
+          test ! -e "$source_app/embedded.mobileprovision"
+          test ! -e "$source_app/_CodeSignature"
+          test ! -e "$source_app/PlugIns/MarbleLiveActivity.appex/_CodeSignature"
+          lipo -info "$source_app/$executable_name" | grep -q arm64
+          test "$(/usr/libexec/PlistBuddy -c 'Print :MarbleGitCommit' "$source_app/Info.plist")" = "$(git rev-parse HEAD)"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :MarbleSourceTree' "$source_app/Info.plist")" = "$(git rev-parse HEAD:crates/glass-marble)"
+
+          shortsha="$(git rev-parse --short=9 HEAD)"
+          staging="$RUNNER_TEMP/marble-ipa-payload"
+          ipa="$RUNNER_TEMP/GlassMarble-$shortsha.ipa"
+          rm -rf "$staging"
+          mkdir -p "$staging/Payload"
+          cp -R "$source_app" "$staging/Payload/GlassMarble.app"
+          rm -f "$ipa"
+          (cd "$staging" && ditto -c -k --sequesterRsrc --keepParent Payload "$ipa")
+          test -s "$ipa"
+          unzip -l "$ipa" | grep -qF "Payload/GlassMarble.app/$executable_name"
+          unzip -l "$ipa" | grep -q 'Payload/GlassMarble.app/Assets.car'
+          unzip -l "$ipa" | grep -q 'Payload/GlassMarble.app/MarbleAvatarAssets/'
+          unzip -l "$ipa" | grep -q 'Payload/GlassMarble.app/Inter-Regular.ttf'
+          unzip -l "$ipa" | grep -q 'Payload/GlassMarble.app/Base.lproj/MarbleLaunchScreen.storyboardc/'
+          unzip -l "$ipa" | grep -q 'Payload/GlassMarble.app/Base.lproj/LaunchScreen.storyboardc/'
+          unzip -l "$ipa" | grep -q 'Payload/GlassMarble.app/PlugIns/MarbleLiveActivity.appex/'
+          echo "ipa=$ipa" >> "$GITHUB_OUTPUT"
+          echo "IPA size: $(stat -f %z "$ipa") bytes"
+
+        id: package
+
+      - name: Upload the unsigned IPA
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: GlassMarble-${{ github.sha }}
+          path: ${{ steps.package.outputs.ipa }}
+          if-no-files-found: error
+          compression-level: 0

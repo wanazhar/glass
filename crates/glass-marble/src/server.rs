@@ -735,6 +735,7 @@ fn cli_error_response(error: CliError) -> Response {
         | "cli_resume_unsupported"
         | "cli_resume_unavailable"
         | "cli_profile_unavailable"
+        | "cli_profile_busy"
         | "cli_unavailable"
         | "cli_input_uncertain" => 409,
         "cli_capacity_reached" | "cli_quota_exceeded" => 429,

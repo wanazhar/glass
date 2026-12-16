@@ -2351,6 +2351,10 @@ pub struct QueuedTurn {
     /// schedule is paused, but this firing was asked for, so it still runs.
     #[serde(default)]
     pub routine_override: bool,
+    /// Set when an event trigger rather than the clock admitted this firing,
+    /// so resuming it does not move the routine's schedule cadence.
+    #[serde(default)]
+    pub routine_event: bool,
     /// Uploaded attachments carried by this queued message (A14).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<crate::attachments::AttachmentRecord>,
@@ -2780,7 +2784,7 @@ impl ControlState {
         conversation_id: Option<String>,
         text: impl Into<String>,
     ) -> Result<QueuedTurn, String> {
-        self.enqueue_turn(conversation_id, None, false, text, None)
+        self.enqueue_turn(conversation_id, None, false, false, text, None)
     }
 
     pub fn enqueue_marble(
@@ -2789,7 +2793,7 @@ impl ControlState {
         conversation_id: Option<String>,
         text: String,
     ) -> Result<QueuedTurn, String> {
-        self.enqueue_turn(conversation_id, None, false, text, Some(marble_id))
+        self.enqueue_turn(conversation_id, None, false, false, text, Some(marble_id))
     }
 
     /// Hold one routine firing while admission is paused, keeping its routine.
@@ -2803,11 +2807,13 @@ impl ControlState {
         conversation_id: Option<String>,
         text: impl Into<String>,
         override_pause: bool,
+        routine_event: bool,
     ) -> Result<QueuedTurn, String> {
         let mut entry = self.enqueue_turn(
             conversation_id,
             Some(routine_id.into()),
             override_pause,
+            routine_event,
             text,
             None,
         )?;
@@ -2823,6 +2829,7 @@ impl ControlState {
         conversation_id: Option<String>,
         routine_id: Option<String>,
         routine_override: bool,
+        routine_event: bool,
         text: impl Into<String>,
         marble_id: Option<String>,
     ) -> Result<QueuedTurn, String> {
@@ -2844,6 +2851,7 @@ impl ControlState {
             routine_id,
             routine_marble_id: None,
             routine_override,
+            routine_event,
             attachments: Vec::new(),
         };
         self.queue.push(entry.clone());

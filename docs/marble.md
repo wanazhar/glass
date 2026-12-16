@@ -703,7 +703,9 @@ current one; Marble's own pause queue already covers that, so it is not wired.
 
 ## Routines
 
-A routine is a saved prompt plus a schedule. The wire shape is a tagged object:
+A routine is a saved prompt plus a durable schedule, durable event triggers, or
+both. A trigger-only routine omits `schedule`. The schedule wire shape is a
+tagged object:
 
 ```json
 {"kind":"interval","everySeconds":900,"startAt":0,"endAt":0}
@@ -715,13 +717,41 @@ Interval bounds (`startAt`, `endAt`) are optional millisecond timestamps; a
 `once` routine fires a single time and then expires. The legacy text aliases
 `every:30m`, `every:2h`, `every:1d`, and `daily:09:30` are still accepted
 everywhere a schedule is entered and are normalized to the object shape when
-the routine is saved. Event triggers (webhook, GitHub, email, Devin session)
-are a later-wave surface: wave 1 routine objects carry no triggers, and the
-create routes and tool schemas do not accept them.
+the routine is saved.
+
+Event triggers are durable objects belonging to one routine and are returned in
+that routine's `triggers` array. A webhook trigger has a generated opaque path
+token; its shared secret is generated into the host vault and state carries only
+the credential's `secretRef`. `POST /api/trigger-events/{pathToken}` is the
+unauthenticated receiver external services call. It accepts at most 64 KiB,
+requires `X-Marble-Trigger-Secret` when `hmacRequired` is true (the default),
+and admits the owning routine through the ordinary control queue. The owner can
+rotate the vault-backed secret with `POST /api/triggers/{id}/rotate-secret`;
+deleting a trigger or its routine removes both the metadata and vault material.
+
+Polling triggers use the same durable object shape. GitHub triggers poll pull
+requests, merges, and the repository's Actions workflow-run state for the
+`check_suite` event kind; email triggers poll a managed Gmail connector without
+putting message snippets into the event prompt; Devin session triggers poll the
+session status through the Devin API. A polling trigger's first successful poll
+establishes a baseline rather than firing for everything that already exists.
+Cursor state is bounded provider metadata only — never tokens — and event-fired
+runs count as routine runs without moving the routine's clock cadence.
+
+Trigger configs are small objects. Webhooks use
+`{"pathToken":"…","hmacRequired":true}`; the path token is generated when the
+trigger is created and cannot be edited. GitHub polling uses `owner`, `repo`,
+`events` (`pull_request`, `check_suite`, `merge`), `intervalSeconds`, and an
+optional `credentialRef`, plus optional `connectorId` or `branch`. Email polling
+uses a Gmail `connectorId`, `query`, and `intervalSeconds`. Devin-session
+polling uses `sessionId`, `statuses`, `intervalSeconds`, and an optional
+`credentialRef` or `orgId`. Changing a polling trigger's event source resets its
+cursor so the next successful poll establishes a fresh baseline; changing only
+`intervalSeconds` keeps the existing cursor.
 
 The scheduler wakes every 20 seconds, finds the routines that are due, and admits
 each one through the same turn channel and pause queue as a typed message, tagged
-with the routine that fired it. Minimum interval is 60 seconds, and at most 32
+with the routine that fired it. Minimum interval is 60 seconds, and at most 64
 routines are kept. `Run now` fires one immediately from either surface.
 
 Routine work is durable: a restart recomputes the next run from the schedule, and
@@ -767,7 +797,7 @@ grants a Marble has given it. Secrets live in the host vault, never in the
 connector config: the config carries `{vault}` references, and a per-process
 ticket broker serves them to the connector bridge over a same-UID Unix socket.
 A ticket never outlives the shortest-lived credential it serves, and a
-credential in use cannot be deleted. Brokered values are exact-registered for
+credential or connector in use cannot be deleted. Brokered values are exact-registered for
 redaction the moment the vault seals or opens them, so ticket, key and
 credential bytes are scrubbed out of every host surface — transcript, event
 stream, state document, push copy and logs — whatever prints them; the model
@@ -913,13 +943,18 @@ recognition rather than falling back to a network service.
 | `/api/memory/{id}/update` | POST | Correct one fact in place (`text`, optional `kind`) |
 | `/api/memory/{id}/forget` | POST | Forget one fact |
 | `/api/memory/{id}/accept` and `/dismiss` | POST | Decide one suggestion |
-| `/api/routines` | GET/POST | Read routines, or add one (`title`, `prompt`, `schedule`, optional `offsetMinutes`) |
+| `/api/routines` | GET/POST | Read routines, or add one (`title`, `prompt`, optional `schedule` and `offsetMinutes`); omitting `schedule` creates a trigger-only routine |
+| `/api/routines/{id}/update` | POST | Update writable routine fields; explicit `schedule: null` removes the clock schedule so the routine is trigger-only |
 | `/api/routines/offset` | POST | Set the UTC offset `daily:HH:MM` is interpreted in |
 | `/api/routines/quiet` | POST | Hold scheduled work inside a window (`enabled`, `startMinute`, `endMinute`, `offsetMinutes`) |
 | `/api/routines/{id}/run` | POST | Fire a routine now, queueing it when admission is paused; a disabled routine's run answers with `override: true` |
 | `/api/routines/{id}/enable` and `/disable` | POST | Pause or resume a routine |
-| `/api/routines/{id}/remove` | POST | Delete a routine |
+| `/api/routines/{id}/delete` and `/remove` | POST | Delete a routine and its triggers |
 | `/api/routines/{id}/catch-up` | POST | Run the first tick after a gap, or skip to the next run (`enabled`) |
+| `/api/routines/{id}/triggers` | POST | Add one webhook, GitHub, email, or Devin-session trigger (`type`, `config`, optional `enabled`) |
+| `/api/triggers?routineId=…` | GET | List durable triggers, optionally for one routine |
+| `/api/triggers/{id}/update` `/delete` `/rotate-secret` | POST | Update or delete a trigger, or rotate a webhook trigger's vault-backed secret |
+| `/api/trigger-events/{pathToken}` | POST | Unauthenticated inbound webhook receiver; requires `X-Marble-Trigger-Secret` when the trigger requires it and accepts at most 64 KiB |
 | `/api/notifications` | GET/POST | Read or update notification settings; webhook URLs are write-only and read back only as masked display values |
 | `/api/notifications/test` | POST | Deliver a test notification and report each channel |
 | `/api/diagnostics/ios` | POST | Accept a bounded batch of redacted iOS diagnostic records for the host's private journal |

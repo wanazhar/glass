@@ -432,6 +432,14 @@ struct RequestLog<'a> {
     elapsed: Duration,
 }
 
+fn request_log_path(path: &str) -> &str {
+    if path.starts_with("/api/trigger-events/") {
+        "/api/trigger-events/<redacted>"
+    } else {
+        path
+    }
+}
+
 impl RequestLog<'_> {
     fn line(&self) -> String {
         let agent: String = self.user_agent.chars().take(60).collect();
@@ -1240,6 +1248,15 @@ impl MarbleServer {
             }
             return self.oauth_callback(head);
         }
+        if head.method == "POST"
+            && let Some(token) = path.strip_prefix("/api/trigger-events/")
+        {
+            // This endpoint is intentionally outside cookie/token auth: it is
+            // the URL external webhook providers call. The trigger's opaque
+            // path token and vault-backed shared secret are its credentials,
+            // and the route still enforces the 64 KiB event cap itself.
+            return self.receive_trigger_event(&decode_path_segment(token), head, body, raw_body);
+        }
         if !self.policy.authorize(head) {
             return Response::error(401, "unauthorized");
         }
@@ -1806,6 +1823,22 @@ impl MarbleServer {
         if head.method == "POST" && path == "/api/routines" {
             return self.add_routine(body);
         }
+        if head.method == "GET" && path == "/api/triggers" {
+            return self.triggers_response(head);
+        }
+        if head.method == "POST"
+            && let Some(rest) = path.strip_prefix("/api/triggers/")
+        {
+            if let Some(id) = rest.strip_suffix("/update") {
+                return self.update_trigger(&decode_path_segment(id), body);
+            }
+            if let Some(id) = rest.strip_suffix("/delete") {
+                return self.delete_trigger(&decode_path_segment(id));
+            }
+            if let Some(id) = rest.strip_suffix("/rotate-secret") {
+                return self.rotate_trigger_secret(&decode_path_segment(id));
+            }
+        }
         if head.method == "POST" && path == "/api/routines/offset" {
             return self.set_routine_offset(body);
         }
@@ -1815,6 +1848,9 @@ impl MarbleServer {
         if head.method == "POST"
             && let Some(rest) = path.strip_prefix("/api/routines/")
         {
+            if let Some(id) = rest.strip_suffix("/triggers") {
+                return self.add_trigger(&decode_path_segment(id), body);
+            }
             if let Some(id) = rest.strip_suffix("/run") {
                 return self.run_routine(&decode_path_segment(id));
             }
@@ -2310,11 +2346,21 @@ impl MarbleServer {
     }
 
     fn delete_credential(&self, id: &str) -> Response {
-        if self.lock_state().connectors.iter().any(|connector| {
+        let state = self.lock_state();
+        let connector_uses = state.connectors.iter().any(|connector| {
             crate::connectors::credential_references(connector)
                 .iter()
                 .any(|used| used == id)
-        }) {
+        });
+        let trigger_uses = state.routines.triggers.iter().any(|trigger| {
+            crate::connectors::credential_id_from_ref(&trigger.secret_ref) == Some(id)
+                || trigger.config["credentialRef"]
+                    .as_str()
+                    .and_then(crate::connectors::credential_id_from_ref)
+                    == Some(id)
+        });
+        drop(state);
+        if connector_uses || trigger_uses {
             return Response::json(409, json!({"error":"credential_in_use","credentialId":id}));
         }
         let removed = {
@@ -2789,6 +2835,17 @@ impl MarbleServer {
             else {
                 return Response::error(404, "unknown_connector");
             };
+            let oauth_credential_id = crate::oauth::oauth_credential_id(id);
+            let trigger_uses = guard.routines.triggers.iter().any(|trigger| {
+                trigger.config["connectorId"].as_str() == Some(id)
+                    || trigger.config["credentialRef"]
+                        .as_str()
+                        .and_then(crate::connectors::credential_id_from_ref)
+                        == Some(oauth_credential_id.as_str())
+            });
+            if trigger_uses {
+                return Response::json(409, json!({"error":"connector_in_use","connectorId":id}));
+            }
             let before = guard.clone();
             let connector = guard.connectors.remove(index);
             for credential in guard.credentials.iter_mut().filter(|credential| {
@@ -3157,7 +3214,30 @@ impl MarbleServer {
         }
         let removed = {
             let mut guard = self.lock_state();
+            let owner_routines = guard
+                .routines
+                .routines
+                .iter()
+                .filter(|routine| routine.marble_id == id)
+                .map(|routine| routine.id.clone())
+                .collect::<Vec<_>>();
+            let removed_triggers = guard
+                .routines
+                .triggers
+                .iter()
+                .filter(|trigger| {
+                    trigger.kind == crate::triggers::TriggerType::Webhook
+                        && owner_routines.contains(&trigger.routine_id)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
             let removed_routines = guard.routines.remove_owner(id);
+            for trigger in &removed_triggers {
+                guard.credentials.retain(|credential| {
+                    credential.secret_ref != trigger.secret_ref
+                        || credential.kind != "triggerSecret"
+                });
+            }
             if !removed_routines.is_empty() {
                 guard.control.queue.retain(|entry| {
                     entry
@@ -3213,13 +3293,22 @@ impl MarbleServer {
                         }
                     }
                     guard.bump();
-                    Ok((conversation, deleted, removed_routines, routine_tasks))
+                    Ok((
+                        conversation,
+                        deleted,
+                        removed_routines,
+                        routine_tasks,
+                        removed_triggers,
+                    ))
                 }
                 Err(message) => Err(message),
             }
         };
         match removed {
-            Ok((conversation, deleted, removed_routines, routine_tasks)) => {
+            Ok((conversation, deleted, removed_routines, routine_tasks, removed_triggers)) => {
+                for trigger in &removed_triggers {
+                    self.delete_trigger_secret(trigger);
+                }
                 for routine in &removed_routines {
                     self.events.publish(
                         "",
@@ -6298,14 +6387,18 @@ impl MarbleServer {
             .get("prompt")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let Some(schedule) = parsed
-            .get("schedule")
-            .and_then(crate::routine::parse_schedule_value)
-        else {
-            return Response::json(
-                400,
-                json!({"error":"invalid_routine","message":"schedule must be a tagged interval/cron/once object or a legacy schedule string"}),
-            );
+        let schedule = match parsed.get("schedule") {
+            None => None,
+            Some(value) if value.is_null() => None,
+            Some(value) => match crate::routine::parse_schedule_value(value) {
+                Some(schedule) => Some(schedule),
+                None => {
+                    return Response::json(
+                        400,
+                        json!({"error":"invalid_routine","message":"schedule must be a tagged interval/cron/once object or a legacy schedule string"}),
+                    );
+                }
+            },
         };
         let marble_id = parsed
             .get("marbleId")
@@ -6346,7 +6439,7 @@ impl MarbleServer {
                 // also fixes what `local` means on this host.
                 guard.routines.set_offset(offset as i32);
             }
-            let outcome = guard.routines.add_schedule(
+            let outcome = guard.routines.add_with_optional_schedule(
                 &marble_id,
                 title,
                 prompt,
@@ -6363,12 +6456,9 @@ impl MarbleServer {
         match outcome {
             Ok(routine) => {
                 self.save_state();
-                self.events.publish(
-                    "",
-                    "",
-                    "routine.created",
-                    serde_json::to_value(&routine).unwrap_or(Value::Null),
-                );
+                let detail = self.lock_state().routines.routine_document(&routine);
+                self.events
+                    .publish("", "", "routine.created", detail.clone());
                 self.events.publish(
                     "",
                     "",
@@ -6377,7 +6467,7 @@ impl MarbleServer {
                 );
                 Response::json(
                     202,
-                    json!({"ok": true, "routine": routine, "routines": self.lock_state().routines.document()}),
+                    json!({"ok": true, "routine": detail, "routines": self.lock_state().routines.document()}),
                 )
             }
             Err(reason) => {
@@ -6393,8 +6483,9 @@ impl MarbleServer {
         };
         let schedule = match parsed.get("schedule") {
             None => None,
+            Some(value) if value.is_null() => Some(None),
             Some(value) => match crate::routine::parse_schedule_value(value) {
-                Some(schedule) => Some(schedule),
+                Some(schedule) => Some(Some(schedule)),
                 None => {
                     return Response::json(
                         400,
@@ -6460,15 +6551,12 @@ impl MarbleServer {
         match outcome {
             Ok(routine) => {
                 self.save_state();
-                self.events.publish(
-                    "",
-                    "",
-                    "routine.updated",
-                    serde_json::to_value(&routine).unwrap_or(Value::Null),
-                );
+                let detail = self.lock_state().routines.routine_document(&routine);
+                self.events
+                    .publish("", "", "routine.updated", detail.clone());
                 Response::json(
                     200,
-                    json!({"ok": true, "routine": routine, "routines": self.lock_state().routines.document()}),
+                    json!({"ok": true, "routine": detail, "routines": self.lock_state().routines.document()}),
                 )
             }
             Err(reason) if reason == "unknown routine" => {
@@ -6529,6 +6617,7 @@ impl MarbleServer {
                     routine.conversation_id.clone(),
                     routine.prompt.clone(),
                     overrides_pause,
+                    false,
                 );
                 if outcome.is_ok() {
                     guard.routines.note_run(&routine.id, "", now_millis());
@@ -6634,20 +6723,29 @@ impl MarbleServer {
     }
 
     fn set_routine_enabled(&self, id: &str, enabled: bool) -> Response {
-        let changed = {
+        let routine = {
             let mut guard = self.lock_state();
             let changed = guard.routines.set_enabled(id, enabled);
             if changed {
                 guard.bump();
             }
-            changed
+            if changed {
+                guard.routines.get(id).cloned()
+            } else {
+                None
+            }
         };
-        if changed {
+        if let Some(routine) = routine {
             self.save_state();
+            let state = self.lock_state();
+            return Response::json(
+                200,
+                json!({"ok": true, "routine": state.routines.routine_document(&routine), "routines": state.routines.document()}),
+            );
         }
         Response::json(
-            if changed { 200 } else { 404 },
-            json!({"ok": changed, "routines": self.lock_state().routines.document()}),
+            404,
+            json!({"ok": false, "error":"unknown_routine", "id":id, "routines": self.lock_state().routines.document()}),
         )
     }
 
@@ -6679,15 +6777,30 @@ impl MarbleServer {
     }
 
     fn remove_routine(&self, id: &str) -> Response {
-        let removed = {
+        let (removed, removed_triggers) = {
             let mut guard = self.lock_state();
+            let triggers = guard
+                .routines
+                .triggers_for_routine(id)
+                .into_iter()
+                .filter(|trigger| trigger.kind == crate::triggers::TriggerType::Webhook)
+                .collect::<Vec<_>>();
             let removed = guard.routines.remove(id);
             if removed {
+                for trigger in &triggers {
+                    guard.credentials.retain(|credential| {
+                        credential.secret_ref != trigger.secret_ref
+                            || credential.kind != "triggerSecret"
+                    });
+                }
                 guard.bump();
             }
-            removed
+            (removed, triggers)
         };
         if removed {
+            for trigger in &removed_triggers {
+                self.delete_trigger_secret(trigger);
+            }
             self.save_state();
             self.events
                 .publish("", "", "routine.deleted", json!({"id":id,"deleted":true}));
@@ -6696,6 +6809,550 @@ impl MarbleServer {
             if removed { 200 } else { 404 },
             json!({"ok": removed, "deleted": removed, "routines": self.lock_state().routines.document()}),
         )
+    }
+
+    fn parse_trigger_type(value: Option<&Value>) -> Option<crate::triggers::TriggerType> {
+        match value.and_then(Value::as_str) {
+            Some("webhook") => Some(crate::triggers::TriggerType::Webhook),
+            Some("github") => Some(crate::triggers::TriggerType::GitHub),
+            Some("email") => Some(crate::triggers::TriggerType::Email),
+            Some("devinSession") => Some(crate::triggers::TriggerType::DevinSession),
+            _ => None,
+        }
+    }
+
+    /// `GET /api/triggers?routineId=…`.
+    fn triggers_response(&self, head: &RequestHead) -> Response {
+        let routine_id = head.query_param("routineId");
+        let state = self.cached_state();
+        let triggers = state
+            .routines
+            .triggers
+            .iter()
+            .filter(|trigger| {
+                routine_id
+                    .as_deref()
+                    .is_none_or(|routine| trigger.routine_id == routine)
+            })
+            .map(crate::triggers::RoutineTrigger::document)
+            .collect::<Vec<_>>();
+        Response::json(200, json!({"triggers": triggers})).with_header("Cache-Control", "no-store")
+    }
+
+    /// `POST /api/routines/{routineId}/triggers`.
+    fn add_trigger(&self, routine_id: &str, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let Some(kind) = Self::parse_trigger_type(parsed.get("type")) else {
+            return Response::json(400, json!({"error":"invalid_trigger_type"}));
+        };
+        let enabled = match parsed.get("enabled") {
+            None | Some(Value::Null) => true,
+            Some(value) => match value.as_bool() {
+                Some(enabled) => enabled,
+                None => return Response::json(400, json!({"error":"invalid_trigger_enabled"})),
+            },
+        };
+        let input_config = parsed.get("config").cloned().unwrap_or_else(|| json!({}));
+        if !input_config.is_object() {
+            return Response::json(400, json!({"error":"invalid_trigger_config"}));
+        }
+        let snapshot = self.lock_state().clone();
+        let Some(routine) = snapshot.routines.get(routine_id).cloned() else {
+            return Response::json(404, json!({"error":"unknown_routine","id":routine_id}));
+        };
+        let (path_token, webhook_secret) = if kind == crate::triggers::TriggerType::Webhook {
+            match crate::triggers::generate_webhook_material() {
+                Ok((path_token, secret)) => (Some(path_token), Some(secret)),
+                Err(error) => {
+                    return Response::json(
+                        503,
+                        json!({"error":"randomness_unavailable","message":error}),
+                    );
+                }
+            }
+        } else {
+            (None, None)
+        };
+        let config = match crate::triggers::validate_config(
+            kind,
+            &input_config,
+            &snapshot,
+            &routine.marble_id,
+            path_token.as_deref(),
+        ) {
+            Ok(config) => config,
+            Err(message) => {
+                return Response::json(
+                    400,
+                    json!({"error":"invalid_trigger_config","message":message}),
+                );
+            }
+        };
+
+        let mut credential = None;
+        let mut secret_ref = String::new();
+        if kind == crate::triggers::TriggerType::Webhook {
+            let label = format!("Trigger secret: {}", routine.title);
+            let metadata = match crate::connectors::new_credential(
+                &label,
+                "triggerSecret",
+                Some(routine.marble_id.clone()),
+                None,
+                None,
+            ) {
+                Ok(metadata) => metadata,
+                Err(message) => {
+                    return Response::json(
+                        400,
+                        json!({"error":"invalid_credential","message":message}),
+                    );
+                }
+            };
+            let vault = match self.open_vault() {
+                Ok(vault) => vault,
+                Err(error) => {
+                    return Response::json(
+                        503,
+                        json!({"error":"vault_unavailable","message":error}),
+                    );
+                }
+            };
+            let secret = webhook_secret.expect("webhook triggers always generate a secret");
+            if let Err(error) = vault.put(&metadata.id, secret.as_bytes()) {
+                return Response::json(500, json!({"error":"vault_write_failed","message":error}));
+            }
+            secret_ref = metadata.secret_ref.clone();
+            credential = Some((metadata, vault));
+        }
+
+        let trigger =
+            crate::triggers::RoutineTrigger::new(routine_id, kind, config, enabled, secret_ref);
+        let outcome = {
+            let mut guard = self.lock_state();
+            let outcome = guard.routines.add_trigger(trigger);
+            if outcome.is_ok()
+                && let Some((metadata, _)) = credential.as_ref()
+            {
+                guard.credentials.push(metadata.clone());
+            }
+            if outcome.is_ok() {
+                guard.bump();
+            }
+            outcome
+        };
+        match outcome {
+            Ok(trigger) => {
+                self.save_state();
+                let document = trigger.document();
+                self.events
+                    .publish("", "", "trigger.created", json!({"trigger": document}));
+                let webhook_url = if kind == crate::triggers::TriggerType::Webhook {
+                    json!(format!(
+                        "/api/trigger-events/{}",
+                        trigger.config["pathToken"].as_str().unwrap_or_default()
+                    ))
+                } else {
+                    Value::Null
+                };
+                Response::json(
+                    202,
+                    json!({"ok":true,"trigger":document,"webhookUrl":webhook_url}),
+                )
+                .with_header("Cache-Control", "no-store")
+            }
+            Err(message) => {
+                if let Some((metadata, vault)) = credential {
+                    let _ = vault.delete(&metadata.id);
+                }
+                Response::json(
+                    if message == "unknown routine" {
+                        404
+                    } else {
+                        409
+                    },
+                    json!({"error":"trigger_not_created","message":message}),
+                )
+            }
+        }
+    }
+
+    /// `POST /api/triggers/{triggerId}/update`.
+    fn update_trigger(&self, id: &str, body: &str) -> Response {
+        let parsed: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => return Response::error(400, "invalid_json"),
+        };
+        let (existing, snapshot) = {
+            let state = self.lock_state().clone();
+            let existing = state.routines.trigger(id).cloned();
+            (existing, state)
+        };
+        let Some(existing) = existing else {
+            return Response::json(404, json!({"error":"unknown_trigger","id":id}));
+        };
+        let enabled = match parsed.get("enabled") {
+            None => None,
+            Some(value) => match value.as_bool() {
+                Some(enabled) => Some(enabled),
+                None => return Response::json(400, json!({"error":"invalid_trigger_enabled"})),
+            },
+        };
+        let config = match parsed.get("config") {
+            None => None,
+            Some(value) if value.is_null() => None,
+            Some(value) => {
+                let Some(patch) = value.as_object() else {
+                    return Response::json(400, json!({"error":"invalid_trigger_config"}));
+                };
+                let mut merged = existing.config.clone();
+                if let Some(target) = merged.as_object_mut() {
+                    for (key, value) in patch {
+                        if value.is_null() {
+                            target.remove(key);
+                        } else {
+                            target.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
+                let webhook_token = if existing.kind == crate::triggers::TriggerType::Webhook {
+                    existing.config["pathToken"].as_str()
+                } else {
+                    None
+                };
+                let routine_marble_id = snapshot
+                    .routines
+                    .get(&existing.routine_id)
+                    .map(|routine| routine.marble_id.clone())
+                    .unwrap_or_else(|| "marble".into());
+                match crate::triggers::validate_config(
+                    existing.kind,
+                    &merged,
+                    &snapshot,
+                    &routine_marble_id,
+                    webhook_token,
+                ) {
+                    Ok(config) => Some(config),
+                    Err(message) => {
+                        return Response::json(
+                            400,
+                            json!({"error":"invalid_trigger_config","message":message}),
+                        );
+                    }
+                }
+            }
+        };
+        let outcome = {
+            let mut guard = self.lock_state();
+            let outcome = guard.routines.update_trigger(id, enabled, config);
+            if outcome.is_ok() {
+                guard.bump();
+            }
+            outcome
+        };
+        match outcome {
+            Ok(trigger) => {
+                self.save_state();
+                let document = trigger.document();
+                self.events
+                    .publish("", "", "trigger.updated", json!({"trigger": document}));
+                Response::json(
+                    200,
+                    json!({"ok":true,"trigger":document,"routines":self.lock_state().routines.document()}),
+                )
+                .with_header("Cache-Control", "no-store")
+            }
+            Err(message) => Response::json(
+                if message == "unknown trigger" {
+                    404
+                } else {
+                    400
+                },
+                json!({"error":"invalid_trigger","message":message}),
+            ),
+        }
+    }
+
+    /// Remove vault material owned by one webhook trigger after its metadata
+    /// has been removed from product state.
+    fn delete_trigger_secret(&self, trigger: &crate::triggers::RoutineTrigger) {
+        crate::triggers::delete_webhook_secret(self.store.as_deref(), trigger);
+    }
+
+    /// `POST /api/triggers/{triggerId}/delete`.
+    fn delete_trigger(&self, id: &str) -> Response {
+        let removed = {
+            let mut guard = self.lock_state();
+            let removed = guard.routines.remove_trigger(id);
+            if let Some(trigger) = removed.as_ref() {
+                if trigger.kind == crate::triggers::TriggerType::Webhook {
+                    guard.credentials.retain(|credential| {
+                        credential.secret_ref != trigger.secret_ref
+                            || credential.kind != "triggerSecret"
+                    });
+                }
+                guard.bump();
+            }
+            removed
+        };
+        let Some(trigger) = removed else {
+            return Response::json(404, json!({"error":"unknown_trigger","id":id}));
+        };
+        self.delete_trigger_secret(&trigger);
+        self.save_state();
+        self.events.publish(
+            "",
+            "",
+            "trigger.deleted",
+            json!({"triggerId":id,"routineId":trigger.routine_id,"deleted":true}),
+        );
+        Response::json(200, json!({"ok":true,"deleted":true}))
+    }
+
+    /// `POST /api/triggers/{triggerId}/rotate-secret`.
+    fn rotate_trigger_secret(&self, id: &str) -> Response {
+        let trigger = self.lock_state().routines.trigger(id).cloned();
+        let Some(trigger) = trigger else {
+            return Response::json(404, json!({"error":"unknown_trigger","id":id}));
+        };
+        if trigger.kind != crate::triggers::TriggerType::Webhook {
+            return Response::json(400, json!({"error":"not_a_webhook_trigger","triggerId":id}));
+        }
+        let Some(credential_id) = crate::connectors::credential_id_from_ref(&trigger.secret_ref)
+        else {
+            return Response::json(
+                409,
+                json!({"error":"trigger_secret_missing","triggerId":id}),
+            );
+        };
+        if !self
+            .lock_state()
+            .credentials
+            .iter()
+            .any(|credential| credential.id == credential_id)
+        {
+            return Response::json(
+                409,
+                json!({"error":"trigger_secret_missing","triggerId":id}),
+            );
+        }
+        let vault = match self.open_vault() {
+            Ok(vault) => vault,
+            Err(error) => {
+                return Response::json(503, json!({"error":"vault_unavailable","message":error}));
+            }
+        };
+        let (_, secret) = match crate::triggers::generate_webhook_material() {
+            Ok(material) => material,
+            Err(error) => {
+                return Response::json(
+                    503,
+                    json!({"error":"randomness_unavailable","message":error}),
+                );
+            }
+        };
+        if let Err(error) = vault.put(credential_id, secret.as_bytes()) {
+            return Response::json(500, json!({"error":"vault_write_failed","message":error}));
+        }
+        let outcome = {
+            let mut guard = self.lock_state();
+            let mut credential_found = false;
+            if let Some(credential) = guard
+                .credentials
+                .iter_mut()
+                .find(|credential| credential.id == credential_id)
+            {
+                credential.updated_at = now_millis();
+                credential_found = true;
+            }
+            if !credential_found {
+                let _ = vault.delete(credential_id);
+                return Response::json(
+                    409,
+                    json!({"error":"trigger_secret_missing","triggerId":id}),
+                );
+            }
+            if let Some(trigger) = guard.routines.trigger_mut(id) {
+                trigger.updated_at = now_millis();
+                trigger.last_error.clear();
+            }
+            let trigger = guard.routines.trigger(id).cloned();
+            guard.bump();
+            trigger
+        };
+        let Some(trigger) = outcome else {
+            let _ = vault.delete(credential_id);
+            return Response::json(404, json!({"error":"unknown_trigger","id":id}));
+        };
+        self.save_state();
+        self.events.publish(
+            "",
+            "",
+            "trigger.secret_rotated",
+            json!({"triggerId":id,"routineId":trigger.routine_id}),
+        );
+        Response::json(200, json!({"ok":true,"trigger":trigger.document()}))
+            .with_header("Cache-Control", "no-store")
+    }
+
+    /// Unauthenticated inbound webhook endpoint. The path token selects the
+    /// armed trigger and the shared vault secret authenticates the event when
+    /// the trigger requires it; no Marble session cookie is involved.
+    fn receive_trigger_event(
+        &self,
+        path_token: &str,
+        head: &RequestHead,
+        body: &str,
+        raw_body: Option<&[u8]>,
+    ) -> Response {
+        let payload_bytes = raw_body.map(<[u8]>::len).unwrap_or(body.len());
+        if payload_bytes > crate::triggers::TRIGGER_EVENT_LIMIT {
+            return Response::json(
+                413,
+                json!({"error":"trigger_event_too_large","limit":crate::triggers::TRIGGER_EVENT_LIMIT}),
+            );
+        }
+        let now = now_millis();
+        let found = {
+            let guard = self.lock_state();
+            guard
+                .routines
+                .triggers
+                .iter()
+                .filter(|trigger| {
+                    trigger.enabled && trigger.kind == crate::triggers::TriggerType::Webhook
+                })
+                .find(|trigger| {
+                    let expected = trigger.config["pathToken"].as_str().unwrap_or_default();
+                    !expected.is_empty()
+                        && crate::triggers::secrets_match(expected.as_bytes(), path_token)
+                })
+                .cloned()
+                .and_then(|trigger| {
+                    guard
+                        .routines
+                        .get(&trigger.routine_id)
+                        .cloned()
+                        .map(|routine| {
+                            let marble_exists = routine.marble_id == "marble"
+                                || guard.prism.get(&routine.marble_id).is_some();
+                            (trigger, routine, marble_exists)
+                        })
+                })
+        };
+        let Some((trigger, routine, marble_exists)) = found else {
+            return Response::json(404, json!({"error":"unknown_trigger_event_path"}));
+        };
+        if trigger.config["hmacRequired"].as_bool().unwrap_or(true) {
+            let Some(credential_id) =
+                crate::connectors::credential_id_from_ref(&trigger.secret_ref)
+            else {
+                return Response::json(503, json!({"error":"trigger_secret_unavailable"}));
+            };
+            let vault = match self.open_vault() {
+                Ok(vault) => vault,
+                Err(_) => {
+                    return Response::json(503, json!({"error":"trigger_secret_unavailable"}));
+                }
+            };
+            let secret = match vault.get(credential_id) {
+                Ok(secret) => secret,
+                Err(_) => {
+                    return Response::json(503, json!({"error":"trigger_secret_unavailable"}));
+                }
+            };
+            let provided = head.header("x-marble-trigger-secret").unwrap_or_default();
+            if provided.is_empty() || !crate::triggers::secrets_match(&secret, provided) {
+                return Response::json(401, json!({"error":"invalid_trigger_secret"}));
+            }
+        }
+
+        let event_id = format!("event-{}", crate::next_request_id());
+        let payload = serde_json::from_str::<Value>(body)
+            .unwrap_or_else(|_| json!({"body": glass_redaction::redact_text(body)}));
+        let event = json!({
+            "eventId": event_id,
+            "type": "webhook",
+            "receivedAt": now,
+            "payloadBytes": payload_bytes,
+            "payload": payload,
+        });
+        let can_admit = routine.enabled && marble_exists;
+        {
+            let mut guard = self.lock_state();
+            if let Some(stored) = guard.routines.trigger_mut(&trigger.id) {
+                stored.last_event_at = now;
+                stored.last_status = if can_admit { "fired" } else { "skipped" }.into();
+                stored.last_error.clear();
+                stored.updated_at = now;
+            }
+            guard.bump();
+        }
+        self.save_state();
+
+        if !can_admit {
+            let reason = if !routine.enabled {
+                "routine_disabled"
+            } else {
+                "routine_marble_missing"
+            };
+            self.events.publish(
+                "",
+                "",
+                "trigger.event",
+                json!({
+                    "triggerId": trigger.id,
+                    "routineId": routine.id,
+                    "type": "webhook",
+                    "eventId": event_id,
+                    "admitted": false,
+                    "reason": reason,
+                }),
+            );
+            return Response::json(
+                202,
+                json!({"ok":true,"eventId":event_id,"admitted":false,"reason":reason}),
+            );
+        }
+
+        let prompt = crate::triggers::event_prompt(&routine, "webhook", &event);
+        match crate::triggers::admit_triggered_routine(
+            &self.state,
+            self.store.as_deref(),
+            &self.events,
+            &self.turn_tx,
+            &routine,
+            &trigger,
+            &event_id,
+            prompt,
+        ) {
+            Ok(outcome) => {
+                let queued = matches!(outcome, crate::triggers::TriggerAdmission::Queued { .. });
+                Response::json(
+                    202,
+                    json!({"ok":true,"eventId":event_id,"admitted":true,"queued":queued}),
+                )
+            }
+            Err(error) => {
+                let error = glass_redaction::redact_text(&error);
+                {
+                    let mut guard = self.lock_state();
+                    if let Some(stored) = guard.routines.trigger_mut(&trigger.id) {
+                        stored.last_status = "error".into();
+                        stored.last_error = error.chars().take(300).collect();
+                        stored.updated_at = now_millis();
+                    }
+                    guard.bump();
+                }
+                self.save_state();
+                Response::json(
+                    if error.contains("at most") { 409 } else { 503 },
+                    json!({"error":"trigger_admission_failed","message":error}),
+                )
+            }
+        }
     }
 
     fn notifications_response(&self) -> Response {
@@ -7333,6 +7990,7 @@ impl MarbleServer {
                 // routine keeps its override through the queue.
                 request = request.counted_routine(routine_id);
                 request.routine_override = entry.routine_override;
+                request.routine_event = entry.routine_event;
             }
             requests.push(request);
         }
@@ -9332,6 +9990,8 @@ This turn retries stopped work. Use every captured teammate result below instead
             }
             let max_body = if head.method == "POST" && head.path() == "/api/attachments" {
                 MAX_ATTACHMENT_BODY_BYTES
+            } else if head.method == "POST" && head.path().starts_with("/api/trigger-events/") {
+                crate::triggers::TRIGGER_EVENT_LIMIT
             } else {
                 MAX_BODY_BYTES
             };
@@ -9541,12 +10201,13 @@ This turn retries stopped work. Use every captured teammate result below instead
             .header("content-length")
             .and_then(|value| value.trim().parse::<usize>().ok())
             .unwrap_or(0);
+        let path = request_log_path(head.path());
         tracing::info!(
             "{}",
             RequestLog {
                 peer,
                 method: &head.method,
-                path: head.path(),
+                path,
                 status,
                 auth: auth_kind(head),
                 tls,
@@ -10152,6 +10813,25 @@ mod tests {
             cancels: crate::worker::CancelRegistry::default(),
         })
         .with_desktop(desktop)
+    }
+
+    fn test_server_with_store_and_policy(
+        data_dir: &std::path::Path,
+        token: Option<&str>,
+    ) -> MarbleServer {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (steer_tx, _steer_rx) = mpsc::channel();
+        MarbleServer::new(MarbleServerParts {
+            listener,
+            state: Arc::new(Mutex::new(ProductState::default())),
+            store: Some(Arc::new(StateStore::in_data_dir(data_dir))),
+            approvals: ApprovalInbox::default(),
+            events: EventBus::default(),
+            turn_tx: crate::worker::TurnSender::detached(),
+            steer_tx,
+            policy: AccessPolicy::new(token.map(str::to_owned)),
+            cancels: crate::worker::CancelRegistry::default(),
+        })
     }
 
     fn everyone_action_surface_fixture() -> ProductState {
@@ -10914,6 +11594,11 @@ mod tests {
         assert!(line.contains("path=<binary>"), "{line}");
         assert_eq!(printable("GET"), "GET");
         assert_eq!(printable("/api/state"), "/api/state");
+        assert_eq!(
+            request_log_path("/api/trigger-events/opaque-token"),
+            "/api/trigger-events/<redacted>"
+        );
+        assert_eq!(request_log_path("/api/state"), "/api/state");
     }
 
     #[test]
@@ -10935,6 +11620,227 @@ mod tests {
         let policy = AccessPolicy::new(None);
         assert!(!policy.requires_token());
         assert!(policy.authorize(&RequestHead::new("GET", "/api/state")));
+    }
+
+    #[test]
+    fn webhook_trigger_route_admits_a_paused_trigger_only_routine() {
+        let unique = format!(
+            "glass-marble-trigger-test-{}-{}",
+            std::process::id(),
+            now_millis()
+        );
+        let data_dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let server = test_server_with_store_and_policy(&data_dir, Some("owner-token"));
+
+        let create_head = RequestHead::new("POST", "/api/routines")
+            .with_header("authorization", "Bearer owner-token");
+        let (status, body) = server
+            .handle_request(
+                &create_head,
+                &json!({"title":"Deploy watch","prompt":"report the webhook event"}).to_string(),
+            )
+            .into_parts();
+        assert_eq!(status, 202, "{body}");
+        let created: Value = serde_json::from_str(&body).unwrap();
+        let routine_id = created["routine"]["id"].as_str().unwrap().to_string();
+        assert!(created["routine"].get("schedule").is_none());
+        assert_eq!(created["routine"]["triggers"], json!([]));
+
+        let trigger_head =
+            RequestHead::new("POST", &format!("/api/routines/{routine_id}/triggers"))
+                .with_header("authorization", "Bearer owner-token");
+        let (status, body) = server
+            .handle_request(
+                &trigger_head,
+                &json!({"type":"webhook","config":{}}).to_string(),
+            )
+            .into_parts();
+        assert_eq!(status, 202, "{body}");
+        let created_trigger: Value = serde_json::from_str(&body).unwrap();
+        let trigger = &created_trigger["trigger"];
+        let trigger_id = trigger["id"].as_str().unwrap().to_string();
+        let webhook_url = created_trigger["webhookUrl"].as_str().unwrap().to_string();
+        assert!(webhook_url.starts_with("/api/trigger-events/"));
+        let credential_id =
+            crate::connectors::credential_id_from_ref(trigger["secretRef"].as_str().unwrap())
+                .unwrap()
+                .to_string();
+        let vault = crate::vault::Vault::open(&data_dir.join("vault")).unwrap();
+        let secret_bytes = vault.get(&credential_id).unwrap();
+        let secret = String::from_utf8(secret_bytes).unwrap();
+        assert!(!body.contains(&secret));
+
+        let list_head = RequestHead::new("GET", "/api/routines")
+            .with_header("authorization", "Bearer owner-token");
+        let (status, body) = server.handle_request(&list_head, "").into_parts();
+        assert_eq!(status, 200, "{body}");
+        let routines: Value = serde_json::from_str(&body).unwrap();
+        assert!(routines.get("triggers").is_none());
+        assert_eq!(
+            routines["routines"][0]["triggers"][0]["id"]
+                .as_str()
+                .unwrap(),
+            trigger_id
+        );
+        let trigger_list_head =
+            RequestHead::new("GET", &format!("/api/triggers?routineId={routine_id}"))
+                .with_header("authorization", "Bearer owner-token");
+        let (status, body) = server.handle_request(&trigger_list_head, "").into_parts();
+        assert_eq!(status, 200, "{body}");
+        let triggers: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(triggers["triggers"].as_array().unwrap().len(), 1);
+        assert!(triggers["triggers"][0].get("cursor").is_none());
+
+        let missing_secret = RequestHead::new("POST", &webhook_url)
+            .with_header("origin", "https://unrelated.example");
+        let (status, _) = server
+            .handle_request(&missing_secret, &json!({"ok":true}).to_string())
+            .into_parts();
+        assert_eq!(status, 401);
+
+        let oversized = "x".repeat(crate::triggers::TRIGGER_EVENT_LIMIT + 1);
+        let oversized_head =
+            RequestHead::new("POST", &webhook_url).with_header("x-marble-trigger-secret", &secret);
+        let (status, _) = server
+            .handle_request(&oversized_head, &oversized)
+            .into_parts();
+        assert_eq!(status, 413);
+
+        server.lock_state().control.paused = true;
+        let event_head = RequestHead::new("POST", &webhook_url)
+            .with_header("x-marble-trigger-secret", &secret)
+            .with_header("origin", "https://unrelated.example");
+        let (status, body) = server
+            .handle_request(&event_head, &json!({"deployment":"finished"}).to_string())
+            .into_parts();
+        assert_eq!(status, 202, "{body}");
+        let event_response: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(event_response["ok"], json!(true));
+        assert_eq!(event_response["admitted"], json!(true));
+        assert_eq!(event_response["queued"], json!(true));
+
+        {
+            let state = server.lock_state();
+            let routine = state.routines.get(&routine_id).unwrap();
+            assert_eq!(routine.runs, 1);
+            assert_eq!(routine.next_run_at, 0);
+            assert_eq!(routine.last_status, "queued");
+            assert!(state.control.queue.iter().any(|entry| {
+                entry.routine_event
+                    && entry.routine_id.as_deref() == Some(routine.id.as_str())
+                    && entry.text.contains("[Routine trigger event: webhook]")
+            }));
+            let encoded_state = serde_json::to_string(&*state).unwrap();
+            assert!(!encoded_state.contains(&secret));
+            let trigger = state.routines.trigger(&trigger_id).unwrap();
+            assert!(trigger.last_event_at > 0);
+            assert_eq!(trigger.last_status, "fired");
+        }
+
+        let rotate_head =
+            RequestHead::new("POST", &format!("/api/triggers/{trigger_id}/rotate-secret"))
+                .with_header("authorization", "Bearer owner-token");
+        let (status, body) = server.handle_request(&rotate_head, "").into_parts();
+        assert_eq!(status, 200, "{body}");
+        let rotated = vault.get(&credential_id).unwrap();
+        assert_ne!(rotated, secret.as_bytes());
+        let rotated_text = String::from_utf8(rotated.clone()).unwrap();
+        assert!(!body.contains(&rotated_text));
+        let rotated_head = RequestHead::new("POST", &webhook_url)
+            .with_header("x-marble-trigger-secret", &rotated_text);
+        let (status, _) = server
+            .handle_request(&rotated_head, &json!({"deployment":"rotated"}).to_string())
+            .into_parts();
+        assert_eq!(status, 202);
+        let old_secret_head =
+            RequestHead::new("POST", &webhook_url).with_header("x-marble-trigger-secret", &secret);
+        let (status, _) = server
+            .handle_request(&old_secret_head, &json!({"deployment":"again"}).to_string())
+            .into_parts();
+        assert_eq!(status, 401);
+
+        let credential_delete_head =
+            RequestHead::new("POST", &format!("/api/credentials/{credential_id}/delete"))
+                .with_header("authorization", "Bearer owner-token");
+        let (status, _) = server
+            .handle_request(&credential_delete_head, "")
+            .into_parts();
+        assert_eq!(status, 409);
+
+        let delete_head = RequestHead::new("POST", &format!("/api/triggers/{trigger_id}/delete"))
+            .with_header("authorization", "Bearer owner-token");
+        let (status, body) = server.handle_request(&delete_head, "").into_parts();
+        assert_eq!(status, 200, "{body}");
+        assert!(vault.get(&credential_id).is_err());
+        assert!(
+            server
+                .lock_state()
+                .credentials
+                .iter()
+                .all(|credential| credential.id != credential_id)
+        );
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn connector_used_by_a_trigger_cannot_be_deleted() {
+        let unique = format!(
+            "glass-marble-connector-trigger-test-{}-{}",
+            std::process::id(),
+            now_millis()
+        );
+        let data_dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let server = test_server_with_store_and_policy(&data_dir, Some("owner-token"));
+        let connector = crate::connectors::new_connector(
+            "marble",
+            "gmail",
+            "Gmail",
+            crate::oauth::default_transport(),
+            None,
+            None,
+        );
+        let connector_id = connector.id.clone();
+        {
+            let mut state = server.lock_state();
+            let routine = state
+                .routines
+                .add_with_optional_schedule(
+                    "marble",
+                    "Mail watch",
+                    "report new mail",
+                    None,
+                    None,
+                    crate::routine::RoutineDelivery::default(),
+                    true,
+                )
+                .unwrap();
+            state.connectors.push(connector);
+            state
+                .routines
+                .add_trigger(crate::triggers::RoutineTrigger::new(
+                    &routine.id,
+                    crate::triggers::TriggerType::Email,
+                    json!({"connectorId":connector_id,"query":"is:unread","intervalSeconds":300}),
+                    true,
+                    String::new(),
+                ))
+                .unwrap();
+        }
+        let delete_head =
+            RequestHead::new("POST", &format!("/api/connectors/{connector_id}/delete"))
+                .with_header("authorization", "Bearer owner-token");
+        let (status, _) = server.handle_request(&delete_head, "").into_parts();
+        assert_eq!(status, 409);
+        assert!(
+            server
+                .lock_state()
+                .connectors
+                .iter()
+                .any(|connector| connector.id == connector_id)
+        );
+        let _ = std::fs::remove_dir_all(&data_dir);
     }
 
     #[test]

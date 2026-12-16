@@ -151,6 +151,7 @@ fn run_tick_with_browser(
                     routine.conversation_id.clone(),
                     routine.prompt.clone(),
                     false,
+                    false,
                 ) {
                     Ok(entry) => {
                         guard.routines.note_run(&routine.id, "", now);

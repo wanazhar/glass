@@ -84,6 +84,9 @@ pub struct TurnRequest {
     /// Set when a person ran the routine by hand while it was disabled. The
     /// schedule is paused, but this firing was asked for, so it still runs.
     pub routine_override: bool,
+    /// Set when an event trigger admitted this firing. It still counts as a
+    /// routine run, but unlike a clock/manual run it does not move the schedule.
+    pub routine_event: bool,
     /// Uploaded attachments included with this user message (A14).
     pub attachments: Vec<crate::attachments::AttachmentRecord>,
     /// Optional sending client render capabilities (`glass-ui` schema v1).
@@ -1287,6 +1290,8 @@ fn run_command(
                     // The firing was counted when admission held it, so record
                     // which task carries it instead of counting it twice.
                     guard.routines.note_admitted(routine_id, task_id);
+                } else if request.routine_event {
+                    guard.routines.note_event_run(routine_id, task_id, now);
                 } else {
                     guard.routines.note_run(routine_id, task_id, now);
                 }
@@ -1521,6 +1526,10 @@ fn run_command(
                     if let Some(routine_id) = request.routine_id.as_deref() {
                         if request.routine_counted {
                             guard.routines.note_admitted(routine_id, &queued_id);
+                        } else if request.routine_event {
+                            guard
+                                .routines
+                                .note_event_run(routine_id, &queued_id, now_millis());
                         } else {
                             guard
                                 .routines
@@ -1647,6 +1656,7 @@ impl TurnRequest {
             routine_id: None,
             routine_counted: false,
             routine_override: false,
+            routine_event: false,
             attachments: Vec::new(),
             client_render: None,
         }

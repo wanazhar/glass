@@ -553,13 +553,17 @@ impl PrismPool {
     ) -> ToolOutcome {
         let title = arguments["title"].as_str().unwrap_or_default();
         let prompt = arguments["prompt"].as_str().unwrap_or_default();
-        let Some(schedule) = arguments
-            .get("schedule")
-            .and_then(crate::routine::parse_schedule_value)
-        else {
-            return ToolOutcome::error(
-                "schedule must be a tagged interval/cron/once object or a legacy schedule string",
-            );
+        let schedule = match arguments.get("schedule") {
+            None => None,
+            Some(value) if value.is_null() => None,
+            Some(value) => match crate::routine::parse_schedule_value(value) {
+                Some(schedule) => Some(schedule),
+                None => {
+                    return ToolOutcome::error(
+                        "schedule must be a tagged interval/cron/once object or a legacy schedule string",
+                    );
+                }
+            },
         };
         let delivery = match arguments.get("delivery").cloned() {
             None => crate::routine::RoutineDelivery::on_result(),
@@ -580,7 +584,7 @@ impl PrismPool {
             .unwrap_or(true);
         let outcome = {
             let mut state = self.lock_state();
-            let outcome = state.routines.add_schedule(
+            let outcome = state.routines.add_with_optional_schedule(
                 &marble.id,
                 title,
                 prompt,
@@ -598,13 +602,14 @@ impl PrismPool {
         match outcome {
             Ok(routine) => {
                 self.persist(&snapshot);
+                let detail = snapshot.routines.routine_document(&routine);
                 self.events.publish(
                     &scope.conversation_id,
                     &scope.task_id,
                     "routine.created",
-                    serde_json::to_value(&routine).unwrap_or(Value::Null),
+                    detail.clone(),
                 );
-                ToolOutcome::ok(json!({"ok":true,"routine":routine}).to_string())
+                ToolOutcome::ok(json!({"ok":true,"routine":detail}).to_string())
             }
             Err(error) => ToolOutcome::error(error),
         }
@@ -622,7 +627,7 @@ impl PrismPool {
             .iter()
             .filter(|routine| routine.marble_id == marble.id)
             .filter(|routine| include_disabled || routine.enabled)
-            .cloned()
+            .map(|routine| state.routines.routine_document(routine))
             .collect::<Vec<_>>();
         ToolOutcome::ok(json!({"routines":routines}).to_string())
     }
@@ -634,8 +639,9 @@ impl PrismPool {
         }
         let schedule = match arguments.get("schedule") {
             None => None,
+            Some(value) if value.is_null() => Some(None),
             Some(value) => match crate::routine::parse_schedule_value(value) {
-                Some(schedule) => Some(schedule),
+                Some(schedule) => Some(Some(schedule)),
                 None => return ToolOutcome::error("schedule is invalid"),
             },
         };
@@ -687,13 +693,10 @@ impl PrismPool {
         match outcome {
             Ok(routine) => {
                 self.persist(&snapshot);
-                self.events.publish(
-                    "",
-                    "",
-                    "routine.updated",
-                    serde_json::to_value(&routine).unwrap_or(Value::Null),
-                );
-                ToolOutcome::ok(json!({"ok":true,"routine":routine}).to_string())
+                let detail = snapshot.routines.routine_document(&routine);
+                self.events
+                    .publish("", "", "routine.updated", detail.clone());
+                ToolOutcome::ok(json!({"ok":true,"routine":detail}).to_string())
             }
             Err(error) => ToolOutcome::error(error),
         }
@@ -704,7 +707,7 @@ impl PrismPool {
         if id.is_empty() {
             return ToolOutcome::error("id is required");
         }
-        let (deleted, snapshot) = {
+        let (deleted, removed_triggers, snapshot) = {
             let mut state = self.lock_state();
             if state
                 .routines
@@ -713,14 +716,29 @@ impl PrismPool {
             {
                 return ToolOutcome::error("that routine belongs to a different Marble");
             }
+            let removed_triggers = state
+                .routines
+                .triggers_for_routine(id)
+                .into_iter()
+                .filter(|trigger| trigger.kind == crate::triggers::TriggerType::Webhook)
+                .collect::<Vec<_>>();
             let deleted = state.routines.remove(id);
             if deleted {
+                for trigger in &removed_triggers {
+                    state.credentials.retain(|credential| {
+                        credential.secret_ref != trigger.secret_ref
+                            || credential.kind != "triggerSecret"
+                    });
+                }
                 state.bump();
             }
-            (deleted, state.clone())
+            (deleted, removed_triggers, state.clone())
         };
         if !deleted {
             return ToolOutcome::error("unknown routine");
+        }
+        for trigger in &removed_triggers {
+            crate::triggers::delete_webhook_secret(self.store.as_deref(), trigger);
         }
         self.persist(&snapshot);
         self.events

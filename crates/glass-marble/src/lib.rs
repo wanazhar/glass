@@ -51,6 +51,7 @@ pub mod threads;
 pub mod tls;
 pub mod toolbook;
 pub mod tools;
+pub mod triggers;
 pub mod turn;
 pub mod vault;
 pub mod voice;
@@ -89,6 +90,7 @@ pub use state::{
 };
 pub use store::{StateStore, default_data_dir, sessions_dir};
 pub use tools::{ToolOutcome, ToolRouter};
+pub use triggers::spawn_trigger_poller;
 pub use turn::{MarbleReply, MarbleTurn, TurnOptions, run_turn};
 pub use voice::{VoiceSettings, spoken_form};
 pub use worker::{

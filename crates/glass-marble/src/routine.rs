@@ -1,9 +1,9 @@
 //! Routines: the work the assistant does without being asked.
 //!
-//! A routine is a saved prompt plus a durable schedule. Marble's scheduler
-//! wakes up, finds the routines that are due, and admits them through the same
-//! queue and control layer as a typed message, so an unattended run is never a
-//! different permission path.
+//! A routine is a saved prompt plus a durable schedule, event triggers, or
+//! both. Marble's scheduler wakes up, finds the routines that are due, and
+//! admits them through the same queue and control layer as a typed message, so
+//! an unattended run is never a different permission path.
 
 use crate::notify::QuietHours;
 use chrono::{Datelike, Duration, NaiveDateTime, TimeZone, Timelike};
@@ -665,8 +665,10 @@ pub struct Routine {
     pub title: String,
     pub prompt: String,
     /// Tagged schedule object. Legacy documents carry a string; the custom
-    /// schedule deserializer normalizes those strings in place.
-    pub schedule: Schedule,
+    /// schedule deserializer normalizes those strings in place. Trigger-only
+    /// routines omit the schedule entirely.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<Schedule>,
     #[serde(default)]
     pub conversation_id: Option<String>,
     #[serde(default = "enabled_by_default")]
@@ -710,16 +712,23 @@ fn default_marble() -> String {
 }
 
 impl Routine {
-    /// Validated schedule, or `None` when the stored object no longer parses.
+    /// Validated schedule, or `None` for a trigger-only routine or when the
+    /// stored object no longer parses.
     pub fn parsed_schedule(&self) -> Option<Schedule> {
-        self.schedule.validate().ok().map(|_| self.schedule.clone())
+        self.schedule
+            .as_ref()
+            .and_then(|schedule| schedule.validate().ok().map(|_| schedule.clone()))
     }
 
     /// Human label for the schedule.
     pub fn schedule_label(&self) -> String {
-        self.parsed_schedule()
-            .map(|schedule| schedule.label())
-            .unwrap_or_else(|| "invalid schedule".into())
+        match &self.schedule {
+            None => "not scheduled".into(),
+            Some(_) => self
+                .parsed_schedule()
+                .map(|schedule| schedule.label())
+                .unwrap_or_else(|| "invalid schedule".into()),
+        }
     }
 
     /// One line describing what happened while Marble was away.
@@ -732,10 +741,10 @@ impl Routine {
     }
 
     fn expired_without_run(&self, now: u64) -> bool {
-        match self.schedule {
-            Schedule::Once { expires_at, .. } => self.runs == 0 && now > expires_at,
-            Schedule::Interval { end_at, .. } => end_at != 0 && now > end_at,
-            Schedule::Cron { .. } => false,
+        match self.schedule.as_ref() {
+            Some(Schedule::Once { expires_at, .. }) => self.runs == 0 && now > *expires_at,
+            Some(Schedule::Interval { end_at, .. }) => *end_at != 0 && now > *end_at,
+            Some(Schedule::Cron { .. }) | None => false,
         }
     }
 }
@@ -773,7 +782,9 @@ pub struct RoutinePatch {
     pub marble_id: Option<String>,
     pub title: Option<String>,
     pub prompt: Option<String>,
-    pub schedule: Option<Schedule>,
+    /// `None` leaves the schedule untouched; `Some(None)` removes it so the
+    /// routine is trigger-only; `Some(Some(_))` replaces the clock schedule.
+    pub schedule: Option<Option<Schedule>>,
     pub conversation_id: Option<Option<String>>,
     pub enabled: Option<bool>,
     pub catch_up: Option<bool>,
@@ -786,6 +797,9 @@ pub struct RoutinePatch {
 pub struct RoutineState {
     #[serde(default)]
     pub routines: Vec<Routine>,
+    /// Durable event triggers belonging to those routines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<crate::triggers::RoutineTrigger>,
     /// Minutes east of UTC used to interpret `local` schedules supplied by the
     /// surface that saved the routine.
     #[serde(default)]
@@ -818,9 +832,8 @@ impl RoutineState {
         )
     }
 
-    /// Save one routine. The schedule is validated here so a broken spec never
-    /// reaches the scheduler. Event triggers are a later-wave surface and are
-    /// deliberately not part of this document yet.
+    /// Save one clock-scheduled routine. The schedule is validated here so a
+    /// broken spec never reaches the scheduler.
     #[allow(clippy::too_many_arguments)]
     pub fn add_schedule(
         &mut self,
@@ -832,6 +845,31 @@ impl RoutineState {
         delivery: RoutineDelivery,
         catch_up: bool,
     ) -> Result<Routine, String> {
+        self.add_with_optional_schedule(
+            marble_id,
+            title,
+            prompt,
+            Some(schedule),
+            conversation_id,
+            delivery,
+            catch_up,
+        )
+    }
+
+    /// Save one routine. `None` is a trigger-only routine: it never appears in
+    /// the clock scheduler, but event triggers can still admit it through the
+    /// same control path.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_with_optional_schedule(
+        &mut self,
+        marble_id: &str,
+        title: &str,
+        prompt: &str,
+        schedule: Option<Schedule>,
+        conversation_id: Option<String>,
+        delivery: RoutineDelivery,
+        catch_up: bool,
+    ) -> Result<Routine, String> {
         let prompt = prompt.trim();
         if prompt.is_empty() {
             return Err("a routine needs a prompt".into());
@@ -839,7 +877,9 @@ impl RoutineState {
         if prompt.chars().count() > 4000 {
             return Err("a routine prompt is at most 4000 characters".into());
         }
-        schedule.validate()?;
+        if let Some(schedule) = schedule.as_ref() {
+            schedule.validate()?;
+        }
         if self.routines.len() >= ROUTINE_LIMIT {
             return Err(format!(
                 "marble keeps at most {ROUTINE_LIMIT} routines; remove one first"
@@ -847,6 +887,7 @@ impl RoutineState {
         }
         let now = now_millis();
         let title = title.trim();
+        let has_schedule = schedule.is_some();
         let routine = Routine {
             id: next_id("routine"),
             marble_id: if marble_id.trim().is_empty() {
@@ -860,8 +901,11 @@ impl RoutineState {
                 title.chars().take(80).collect()
             },
             prompt: prompt.to_string(),
-            expires_at: schedule.expiry(),
-            next_run_at: schedule.initial_next(now, self.offset_minutes),
+            expires_at: schedule.as_ref().map(Schedule::expiry).unwrap_or(0),
+            next_run_at: schedule
+                .as_ref()
+                .map(|schedule| schedule.initial_next(now, self.offset_minutes))
+                .unwrap_or(0),
             schedule,
             conversation_id,
             enabled: true,
@@ -872,7 +916,7 @@ impl RoutineState {
             last_run_at: 0,
             runs: 0,
             last_task_id: String::new(),
-            last_status: "scheduled".into(),
+            last_status: if has_schedule { "scheduled" } else { "armed" }.into(),
             missed_runs: 0,
             missed_last_gap: 0,
             last_missed_at: 0,
@@ -912,15 +956,26 @@ impl RoutineState {
             routine.prompt = prompt.to_string();
         }
         if let Some(schedule) = patch.schedule {
-            schedule.validate()?;
-            // Surfaces send the full object on every save, so an edit that
-            // never touched the schedule still carries one. Resetting
-            // next_run_at for an unchanged schedule would throw away the
-            // cadence the routine already settled into.
-            if schedule != routine.schedule {
-                routine.expires_at = schedule.expiry();
-                routine.schedule = schedule;
-                schedule_changed = true;
+            match schedule {
+                Some(schedule) => {
+                    schedule.validate()?;
+                    // Surfaces send the full object on every save, so an edit that
+                    // never touched the schedule still carries one. Resetting
+                    // next_run_at for an unchanged schedule would throw away the
+                    // cadence the routine already settled into.
+                    if routine.schedule.as_ref() != Some(&schedule) {
+                        routine.expires_at = schedule.expiry();
+                        routine.schedule = Some(schedule);
+                        schedule_changed = true;
+                    }
+                }
+                None => {
+                    if routine.schedule.is_some() {
+                        routine.expires_at = 0;
+                        routine.schedule = None;
+                        schedule_changed = true;
+                    }
+                }
             }
         }
         if let Some(conversation_id) = patch.conversation_id {
@@ -945,10 +1000,14 @@ impl RoutineState {
         }
         if schedule_changed {
             routine.next_run_at = if routine.enabled {
-                if matches!(routine.schedule, Schedule::Once { .. }) && routine.runs > 0 {
+                if matches!(routine.schedule, Some(Schedule::Once { .. })) && routine.runs > 0 {
                     0
                 } else {
-                    routine.schedule.initial_next(now, offset)
+                    routine
+                        .schedule
+                        .as_ref()
+                        .map(|schedule| schedule.initial_next(now, offset))
+                        .unwrap_or(0)
                 }
             } else {
                 routine.next_run_at
@@ -958,11 +1017,16 @@ impl RoutineState {
         Ok(routine.clone())
     }
 
-    /// Remove one routine; returns whether it existed.
+    /// Remove one routine and the triggers that belong to it; returns whether
+    /// the routine existed.
     pub fn remove(&mut self, id: &str) -> bool {
         let before = self.routines.len();
         self.routines.retain(|routine| routine.id != id);
-        self.routines.len() != before
+        let removed = self.routines.len() != before;
+        if removed {
+            self.triggers.retain(|trigger| trigger.routine_id != id);
+        }
+        removed
     }
 
     /// Remove every routine owned by one Marble; returns their ids.
@@ -976,6 +1040,8 @@ impl RoutineState {
         if !removed.is_empty() {
             self.routines
                 .retain(|routine| routine.marble_id != marble_id);
+            self.triggers
+                .retain(|trigger| !removed.contains(&trigger.routine_id));
         }
         removed
     }
@@ -999,15 +1065,24 @@ impl RoutineState {
         };
         routine.enabled = enabled;
         routine.last_status = if enabled {
-            "scheduled".to_string()
+            if routine.schedule.is_some() {
+                "scheduled"
+            } else {
+                "armed"
+            }
+            .to_string()
         } else {
             "paused".to_string()
         };
         if enabled {
-            if matches!(routine.schedule, Schedule::Once { .. }) && routine.runs > 0 {
+            if matches!(routine.schedule, Some(Schedule::Once { .. })) && routine.runs > 0 {
                 routine.next_run_at = 0;
             } else {
-                routine.next_run_at = routine.schedule.initial_next(now, offset);
+                routine.next_run_at = routine
+                    .schedule
+                    .as_ref()
+                    .map(|schedule| schedule.initial_next(now, offset))
+                    .unwrap_or(0);
             }
         }
         routine.updated_at = now;
@@ -1024,8 +1099,12 @@ impl RoutineState {
         self.offset_minutes = offset;
         let now = now_millis();
         for routine in &mut self.routines {
-            if matches!(routine.schedule, Schedule::Cron { .. }) && routine.enabled {
-                routine.next_run_at = routine.schedule.next_after_offset(now, offset);
+            if matches!(routine.schedule, Some(Schedule::Cron { .. })) && routine.enabled {
+                routine.next_run_at = routine
+                    .schedule
+                    .as_ref()
+                    .map(|schedule| schedule.next_after_offset(now, offset))
+                    .unwrap_or(0);
                 routine.updated_at = now;
             }
         }
@@ -1060,11 +1139,24 @@ impl RoutineState {
         routine.last_task_id = task_id.to_string();
         routine.last_status = "running".to_string();
         routine.updated_at = now;
-        routine.next_run_at = if matches!(routine.schedule, Schedule::Once { .. }) {
-            0
-        } else {
-            routine.schedule.next_after_offset(now, offset)
+        routine.next_run_at = match routine.schedule.as_ref() {
+            None | Some(Schedule::Once { .. }) => 0,
+            Some(schedule) => schedule.next_after_offset(now, offset),
         };
+    }
+
+    /// Record one event-triggered run. Event firings count as routine runs,
+    /// but they must not move the clock schedule: a webhook at 09:59 does not
+    /// make a 10:00 cron routine wait until 10:00 tomorrow.
+    pub fn note_event_run(&mut self, id: &str, task_id: &str, now: u64) {
+        let Some(routine) = self.routines.iter_mut().find(|routine| routine.id == id) else {
+            return;
+        };
+        routine.last_run_at = now;
+        routine.runs = routine.runs.saturating_add(1);
+        routine.last_task_id = task_id.to_string();
+        routine.last_status = "running".to_string();
+        routine.updated_at = now;
     }
 
     /// Record the task carrying a firing whose run was already counted while
@@ -1132,26 +1224,30 @@ impl RoutineState {
             if routine.next_run_at > now {
                 continue;
             }
-            if routine.schedule.validate().is_err() {
+            let Some(schedule) = routine.schedule.clone() else {
+                routine.next_run_at = 0;
+                continue;
+            };
+            if schedule.validate().is_err() {
                 routine.enabled = false;
                 routine.last_status = "invalid schedule".into();
                 routine.updated_at = now;
                 continue;
             }
-            let missed = missed_occurrences(&routine.schedule, routine.next_run_at, now, offset);
+            let missed = missed_occurrences(&schedule, routine.next_run_at, now, offset);
             routine.missed_last_gap = missed;
             if missed > 0 {
                 routine.missed_runs = routine.missed_runs.saturating_add(missed);
                 routine.last_missed_at = now;
                 if !routine.catch_up {
-                    routine.next_run_at = routine.schedule.next_after_offset(now, offset);
+                    routine.next_run_at = schedule.next_after_offset(now, offset);
                     routine.last_status = format!("missed {missed}");
                     routine.updated_at = now;
                     continue;
                 }
             }
-            if !matches!(routine.schedule, Schedule::Once { .. }) {
-                routine.next_run_at = routine.schedule.next_after_offset(now, offset);
+            if !matches!(schedule, Schedule::Once { .. }) {
+                routine.next_run_at = schedule.next_after_offset(now, offset);
             } else {
                 routine.next_run_at = 0;
             }
@@ -1166,9 +1262,143 @@ impl RoutineState {
         self.routines.iter().find(|routine| routine.id == id)
     }
 
-    /// Product document with derived counts.
+    /// Find one trigger by id.
+    pub fn trigger(&self, id: &str) -> Option<&crate::triggers::RoutineTrigger> {
+        self.triggers.iter().find(|trigger| trigger.id == id)
+    }
+
+    /// Mutable access to one trigger for poller bookkeeping.
+    pub fn trigger_mut(&mut self, id: &str) -> Option<&mut crate::triggers::RoutineTrigger> {
+        self.triggers.iter_mut().find(|trigger| trigger.id == id)
+    }
+
+    /// Triggers owned by one routine, in creation order.
+    pub fn triggers_for_routine(&self, routine_id: &str) -> Vec<crate::triggers::RoutineTrigger> {
+        self.triggers
+            .iter()
+            .filter(|trigger| trigger.routine_id == routine_id)
+            .cloned()
+            .collect()
+    }
+
+    /// Attach one validated trigger to an existing routine.
+    pub fn add_trigger(
+        &mut self,
+        trigger: crate::triggers::RoutineTrigger,
+    ) -> Result<crate::triggers::RoutineTrigger, String> {
+        if self.get(&trigger.routine_id).is_none() {
+            return Err("unknown routine".into());
+        }
+        let existing = self
+            .triggers
+            .iter()
+            .filter(|existing| existing.routine_id == trigger.routine_id)
+            .count();
+        if existing >= crate::triggers::TRIGGER_LIMIT_PER_ROUTINE {
+            return Err(format!(
+                "a routine keeps at most {} triggers",
+                crate::triggers::TRIGGER_LIMIT_PER_ROUTINE
+            ));
+        }
+        self.triggers.push(trigger.clone());
+        Ok(trigger)
+    }
+
+    /// Update one trigger. Changing the event source resets the poller cursor
+    /// so the new shape establishes a fresh baseline; changing only the poll
+    /// interval keeps the cursor because it describes the same source.
+    pub fn update_trigger(
+        &mut self,
+        id: &str,
+        enabled: Option<bool>,
+        config: Option<Value>,
+    ) -> Result<crate::triggers::RoutineTrigger, String> {
+        let now = now_millis();
+        let Some(trigger) = self.triggers.iter_mut().find(|trigger| trigger.id == id) else {
+            return Err("unknown trigger".into());
+        };
+        let mut changed = false;
+        let mut reactivated = false;
+        if let Some(enabled) = enabled
+            && enabled != trigger.enabled
+        {
+            changed = true;
+            reactivated = enabled && !trigger.enabled;
+            if reactivated {
+                trigger.next_poll_at = 0;
+            }
+            trigger.enabled = enabled;
+        }
+        if let Some(config) = config
+            && config != trigger.config
+        {
+            changed = true;
+            let mut old_source = trigger.config.clone();
+            let mut new_source = config.clone();
+            if let Some(map) = old_source.as_object_mut() {
+                map.remove("intervalSeconds");
+            }
+            if let Some(map) = new_source.as_object_mut() {
+                map.remove("intervalSeconds");
+            }
+            if old_source != new_source {
+                trigger.cursor = Value::Null;
+            }
+            trigger.config = config;
+            trigger.next_poll_at = 0;
+            trigger.last_status = "armed".into();
+            trigger.last_error.clear();
+        } else if reactivated && trigger.last_status == "error" {
+            trigger.last_status = "armed".into();
+            trigger.last_error.clear();
+        }
+        if changed {
+            trigger.updated_at = now;
+        }
+        Ok(trigger.clone())
+    }
+
+    /// Remove one trigger and return it so the host can delete vault material.
+    pub fn remove_trigger(&mut self, id: &str) -> Option<crate::triggers::RoutineTrigger> {
+        let index = self.triggers.iter().position(|trigger| trigger.id == id)?;
+        Some(self.triggers.remove(index))
+    }
+
+    /// One routine detail response, including the triggers that belong to it.
+    pub fn routine_document(&self, routine: &Routine) -> Value {
+        let mut value = serde_json::to_value(routine).unwrap_or(Value::Null);
+        value["triggers"] = json!(
+            self.triggers_for_routine(&routine.id)
+                .iter()
+                .map(crate::triggers::RoutineTrigger::document)
+                .collect::<Vec<_>>()
+        );
+        value
+    }
+
+    /// Product document with derived counts. Each routine detail carries its
+    /// trigger objects as the parity contract requires.
     pub fn document(&self) -> Value {
         let mut value = serde_json::to_value(self).unwrap_or(Value::Null);
+        if let Value::Object(ref mut map) = value {
+            // Durable state needs one flat trigger table, but the API contract
+            // exposes each trigger on its owning routine instead of duplicating
+            // the whole table in every routine document.
+            map.remove("triggers");
+        }
+        if let Some(routines) = value.get_mut("routines").and_then(Value::as_array_mut) {
+            for routine in routines {
+                let Some(id) = routine["id"].as_str().map(str::to_owned) else {
+                    continue;
+                };
+                routine["triggers"] = json!(
+                    self.triggers_for_routine(&id)
+                        .iter()
+                        .map(crate::triggers::RoutineTrigger::document)
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
         if let Value::Object(ref mut map) = value {
             map.insert("count".into(), json!(self.routines.len()));
             map.insert("limit".into(), json!(ROUTINE_LIMIT));
@@ -1344,9 +1574,9 @@ mod tests {
                 &routine.id,
                 RoutinePatch {
                     title: Some("PR watch".into()),
-                    schedule: parse_schedule_value(&json!({
+                    schedule: Some(parse_schedule_value(&json!({
                         "kind":"cron","expression":"*/15 * * * *","timezone":"local"
-                    })),
+                    }))),
                     delivery: Some(RoutineDelivery::on_result()),
                     ..RoutinePatch::default()
                 },
@@ -1366,9 +1596,9 @@ mod tests {
             .update(
                 &routine.id,
                 RoutinePatch {
-                    schedule: parse_schedule_value(&json!({
+                    schedule: Some(parse_schedule_value(&json!({
                         "kind":"once","runAt":run_at,"expiresAt":run_at + 60_000
-                    })),
+                    }))),
                     ..RoutinePatch::default()
                 },
             )
@@ -1398,7 +1628,7 @@ mod tests {
                 &routine.id,
                 RoutinePatch {
                     title: Some("Renamed".into()),
-                    schedule: parse_schedule_value(&same_schedule),
+                    schedule: Some(parse_schedule_value(&same_schedule)),
                     ..RoutinePatch::default()
                 },
             )
@@ -1407,6 +1637,82 @@ mod tests {
             updated.next_run_at, settled_next,
             "an unchanged schedule must not reset next_run_at"
         );
+    }
+
+    #[test]
+    fn trigger_only_routines_have_no_clock_and_update_can_remove_a_schedule() {
+        let mut routines = RoutineState::default();
+        let trigger_only = routines
+            .add_with_optional_schedule(
+                "marble",
+                "Deploy watch",
+                "report events",
+                None,
+                None,
+                RoutineDelivery::default(),
+                true,
+            )
+            .unwrap();
+        assert_eq!(trigger_only.next_run_at, 0);
+        assert_eq!(trigger_only.last_status, "armed");
+        assert!(trigger_only.schedule.is_none());
+        assert!(routines.due(now_millis() + 86_400_000).is_empty());
+
+        let scheduled = routines.add("Tidy", "tidy", "every:1h", None).unwrap();
+        let updated = routines
+            .update(
+                &scheduled.id,
+                RoutinePatch {
+                    schedule: Some(None),
+                    ..RoutinePatch::default()
+                },
+            )
+            .unwrap();
+        assert!(updated.schedule.is_none());
+        assert_eq!(updated.next_run_at, 0);
+        assert_eq!(updated.expires_at, 0);
+    }
+
+    #[test]
+    fn trigger_interval_updates_keep_the_cursor_but_source_updates_reset_it() {
+        let mut routines = RoutineState::default();
+        let routine = routines
+            .add_with_optional_schedule(
+                "marble",
+                "Deploy watch",
+                "report events",
+                None,
+                None,
+                RoutineDelivery::default(),
+                true,
+            )
+            .unwrap();
+        let trigger = routines
+            .add_trigger(crate::triggers::RoutineTrigger::new(
+                &routine.id,
+                crate::triggers::TriggerType::GitHub,
+                json!({"owner":"wanazhar","repo":"glass","events":["pull_request"],"intervalSeconds":300}),
+                true,
+                String::new(),
+            ))
+            .unwrap();
+        routines.trigger_mut(&trigger.id).unwrap().cursor = json!({"initialized":true});
+        let updated = routines
+            .update_trigger(
+                &trigger.id,
+                None,
+                Some(json!({"owner":"wanazhar","repo":"glass","events":["pull_request"],"intervalSeconds":600})),
+            )
+            .unwrap();
+        assert_eq!(updated.cursor, json!({"initialized":true}));
+        let updated = routines
+            .update_trigger(
+                &trigger.id,
+                None,
+                Some(json!({"owner":"wanazhar","repo":"glass","events":["merge"],"intervalSeconds":600})),
+            )
+            .unwrap();
+        assert_eq!(updated.cursor, Value::Null);
     }
 
     #[test]
@@ -1712,7 +2018,7 @@ mod tests {
         });
         let routines: RoutineState = serde_json::from_value(document).unwrap();
         assert_eq!(routines.routines[0].marble_id, "marble");
-        assert_eq!(routines.routines[0].schedule, interval(3600));
+        assert_eq!(routines.routines[0].schedule, Some(interval(3600)));
         assert_eq!(routines.routines[0].delivery.mode, DeliveryMode::Always);
     }
 }

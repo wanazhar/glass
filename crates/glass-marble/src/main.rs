@@ -3,8 +3,8 @@ use glass_marble::{
     AccessPolicy, ApprovalInbox, CancelRegistry, ControlProfile, Conversation, DataDirLock,
     EventBus, HostPolicy, InboundMessage, LaneFactory, LiveStore, MarbleError, MarbleServer,
     MarbleServerParts, MarbleTurn, PrismPool, ServiceSpec, StateStore, TICK, ToolRouter,
-    TurnOptions, default_data_dir, run_turn, sessions_dir, spawn_scheduler, spawn_turn_pool,
-    to_turn_input,
+    TurnOptions, default_data_dir, run_turn, sessions_dir, spawn_scheduler, spawn_trigger_poller,
+    spawn_turn_pool, to_turn_input,
 };
 use glass_marble::{notify, service};
 use std::net::TcpListener;
@@ -713,6 +713,12 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         turn_tx.clone(),
         TICK,
         browser.clone(),
+    );
+    spawn_trigger_poller(
+        Arc::clone(&state),
+        Some(Arc::clone(&store)),
+        events.clone(),
+        turn_tx.clone(),
     );
     notify::spawn_event_watcher(events.clone(), Arc::clone(&state));
     // The workspace's own crates, read once at startup: which crate owns a

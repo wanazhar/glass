@@ -935,7 +935,7 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
 
         ToolDefinition {
             name: ROUTINE_CREATE.into(),
-            description: "Create an agent-owned routine that runs on a schedule in this Marble's                  lane. Use interval, five-field cron, or a bounded one-off schedule. Delivery                  mode on_result stays silent unless the run has something substantive to report."
+            description: "Create an agent-owned routine in this Marble's lane. Use interval, five-field cron, or a bounded one-off schedule; omit schedule only when durable event triggers will start the routine. Delivery mode on_result stays silent unless the run has something substantive to report."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -959,7 +959,7 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
                     "conversationId": {"type": "string"},
                     "catchUp": {"type": "boolean"}
                 },
-                "required": ["title", "prompt", "schedule"],
+                "required": ["title", "prompt"],
                 "additionalProperties": false
             }),
         },
@@ -975,7 +975,7 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: ROUTINE_UPDATE.into(),
-            description: "Update one routine owned by this Marble. Supply only the fields to change;                  changing a schedule recomputes its next run."
+            description: "Update one routine owned by this Marble. Supply only the fields to change; changing a schedule recomputes its next run, and a null schedule makes it trigger-only."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -984,10 +984,8 @@ fn marble_definitions(roster: &[String]) -> Vec<ToolDefinition> {
                     "title": {"type": "string", "maxLength": 80},
                     "prompt": {"type": "string", "maxLength": 4000},
                     "schedule": {
-                        "oneOf": [
-                            {"type": "string"},
-                            {"type": "object"}
-                        ]
+                        "type": ["string", "object", "null"],
+                        "description": "Tagged or legacy schedule; null removes the clock schedule so only event triggers can start the routine."
                     },
                     "delivery": {
                         "type": "object",

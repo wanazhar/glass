@@ -255,9 +255,18 @@ fn decode_html_entities(text: &str) -> String {
     while let Some(index) = rest.find('&') {
         decoded.push_str(&rest[..index]);
         rest = &rest[index..];
-        let Some(end) = rest.find(';') else {
-            decoded.push_str(rest);
-            return decoded;
+        // Entity names are tiny. Scanning the whole remainder for `;` makes a
+        // malformed body quadratic, and an empty entity must never slice with
+        // a start after its end.
+        let end = rest
+            .as_bytes()
+            .iter()
+            .take(14)
+            .position(|byte| *byte == b';');
+        let Some(end) = end.filter(|end| *end > 0) else {
+            decoded.push('&');
+            rest = &rest[1..];
+            continue;
         };
         if end > 12 {
             decoded.push('&');
@@ -1279,6 +1288,18 @@ mod tests {
         assert!(!parsed.body.contains('<'));
         assert!(!parsed.body.contains("alert"));
         assert!(!parsed.body.contains("body{}"));
+    }
+
+    #[test]
+    fn malformed_html_entities_are_literal_bounded_and_never_panic() {
+        assert_eq!(
+            decode_html_entities("&; &unknown &aaaaaaaaaaaaa; &amp;"),
+            "&; &unknown &aaaaaaaaaaaaa; &"
+        );
+        let adversarial = format!("{};", "&a".repeat(20_000));
+        let decoded = decode_html_entities(&adversarial);
+        assert!(decoded.starts_with("&a&a"), "decoder dropped literal text");
+        assert!(decoded.ends_with(';'));
     }
 
     #[test]

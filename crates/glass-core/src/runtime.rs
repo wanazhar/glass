@@ -1479,12 +1479,8 @@ fn repair_legacy_metadata_credentials(
         if let Some(connection) =
             matching_connection(&store, &cfg.provider, &cfg.base_url, &cfg.model)
         {
-            let provider = cfg.provider.clone();
-            let base_url = cfg.base_url.clone();
             let model = cfg.model.clone();
             crate::auth::configure(cfg, connection);
-            cfg.provider = provider;
-            cfg.base_url = base_url;
             cfg.model = model;
             return;
         }

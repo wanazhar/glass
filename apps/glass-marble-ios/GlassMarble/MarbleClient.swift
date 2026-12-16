@@ -1481,6 +1481,23 @@ enum MarblePreferences {
         }
     }
 
+    /// Saved host addresses from older builds may carry `?token=`. Parse them
+    /// through the same migration path as a fresh paste so the credential moves
+    /// into the keychain before any request is made.
+    static var endpoint: MarbleEndpoint? {
+        guard let raw = baseURLString,
+              case .success(var endpoint) = MarbleEndpoint.parse(raw)
+        else { return nil }
+        let storedToken = token
+        if let storedToken, !storedToken.isEmpty {
+            endpoint.token = storedToken
+        }
+        if endpoint.baseURL.absoluteString != raw || endpoint.token != storedToken {
+            save(endpoint)
+        }
+        return endpoint
+    }
+
     static func save(_ endpoint: MarbleEndpoint) {
         baseURLString = endpoint.baseURL.absoluteString
         token = endpoint.token

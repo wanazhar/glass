@@ -103,7 +103,7 @@ fn quiet_midpoint_minute(quiet: &QuietHours) -> u16 {
 /// rather than assumed to share one timezone.
 pub fn dream_cron_expression(quiet: &QuietHours, routine_offset_minutes: i32) -> String {
     let quiet_local = i32::from(quiet_midpoint_minute(quiet));
-    let utc = quiet_local - i32::from(quiet.offset_minutes);
+    let utc = quiet_local - quiet.offset_minutes;
     let routine_local = (utc + routine_offset_minutes).rem_euclid(1440);
     format!("{} {} * * *", routine_local % 60, routine_local / 60)
 }
@@ -236,7 +236,7 @@ fn origin_of(url: &str) -> String {
         .next()
         .unwrap_or_default()
         .split('@')
-        .last()
+        .next_back()
         .unwrap_or_default()
         .split(':')
         .next()
@@ -822,7 +822,7 @@ fn draft_procedures(state: &mut ProductState, executions: &[ToolExecution]) -> u
         .into_iter()
         .filter(|(_, occurrences)| occurrences.len() >= SEQUENCE_OBSERVATIONS)
         .collect::<Vec<_>>();
-    candidates.sort_by(|(_, left), (_, right)| right.len().cmp(&left.len()));
+    candidates.sort_by_key(|(_, occurrences)| std::cmp::Reverse(occurrences.len()));
     let mut drafted = 0usize;
     for (sequence, occurrences) in candidates.into_iter().take(NIGHTLY_PROCEDURE_CAP) {
         let text = bounded(&sequence_text(&sequence), crate::learning::RULE_TEXT_CHARS);
@@ -917,7 +917,7 @@ fn draft_tool_tips(state: &mut ProductState, executions: &[ToolExecution], now: 
         .into_iter()
         .filter(|(_, rows)| rows.len() >= FAILURE_CLUSTER_SIZE)
         .collect::<Vec<_>>();
-    candidates.sort_by(|(_, left), (_, right)| right.len().cmp(&left.len()));
+    candidates.sort_by_key(|(_, occurrences)| std::cmp::Reverse(occurrences.len()));
     let mut drafted = 0usize;
     for ((tool, class), rows) in candidates.into_iter().take(NIGHTLY_TOOL_TIP_CAP) {
         let mut origins: std::collections::BTreeMap<&str, usize> =
@@ -1166,13 +1166,15 @@ pub fn consolidate(
     executions: &[ToolExecution],
     now: u64,
 ) -> DreamReport {
-    let mut report = DreamReport::default();
-    report.corrections_canonicalized = canonicalize_corrections(state);
-    report.duplicates_merged = merge_duplicates(state);
-    report.decayed = decay_stale_rules(state, now);
-    report.procedures_drafted = draft_procedures(state, executions);
-    report.tool_tips_drafted = draft_tool_tips(state, executions, now);
-    report.promoted = promote_confirmed_rules(state, now);
+    let mut report = DreamReport {
+        corrections_canonicalized: canonicalize_corrections(state),
+        duplicates_merged: merge_duplicates(state),
+        decayed: decay_stale_rules(state, now),
+        procedures_drafted: draft_procedures(state, executions),
+        tool_tips_drafted: draft_tool_tips(state, executions, now),
+        promoted: promote_confirmed_rules(state, now),
+        ..Default::default()
+    };
     write_digest(state, &mut report, now);
     report
 }

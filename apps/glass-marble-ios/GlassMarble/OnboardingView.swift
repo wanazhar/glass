@@ -186,7 +186,9 @@ enum MarbleProbe {
             return (.unreachable(hint), nil)
         case .success(var endpoint):
             let normalized = MarbleToken.normalize(token)
-            endpoint.token = normalized.isEmpty ? nil : normalized
+            if !normalized.isEmpty {
+                endpoint.token = normalized
+            }
             // https pairs the certificate against the token before any other
             // traffic: a self-signed host earns its pin without a CA.
             if endpoint.baseURL.scheme == "https" {

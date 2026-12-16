@@ -171,43 +171,55 @@ fn handle(mut client: TcpStream, policy: std::sync::Arc<HostPolicy>) {
         let _ = client.write_all(b"HTTP/1.1 405 Method Not Allowed\r\n\r\n");
         return;
     };
-    let Some(host) = parse_host(rest) else {
+    let Some((host, port)) = parse_host_port(rest) else {
         let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
         return;
     };
     if let Err(reason) = policy.check(&host) {
         // Naming the host is the whole point of a policy proxy: the model
         // sees which host was refused and can ask for permission properly.
-        let body = format!(
-            "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{}\n",
-            reason.len() + 1,
-            reason
+        write_forbidden(&mut client, &reason);
+        return;
+    }
+    let resolved = match (host.as_str(), port).to_socket_addrs() {
+        Ok(addresses) => addresses.collect::<Vec<_>>(),
+        Err(error) => {
+            write_bad_gateway(&mut client, error);
+            return;
+        }
+    };
+    if resolved.is_empty() {
+        write_bad_gateway(&mut client, std::io::Error::other("no target addresses"));
+        return;
+    }
+    if resolved.iter().any(|address| {
+        !glass_net_policy::is_public_ip(address.ip()) && !policy.allows_ip(address.ip())
+    }) {
+        write_forbidden(
+            &mut client,
+            &format!("egress denied for {host}: destination address is internal"),
         );
-        let _ = client.write_all(body.as_bytes());
-        let _ = client.flush();
         return;
     }
     // Tunnel open: connect upstream, reply 200, then blind relay both ways.
-    let upstream = match parse_host_port(rest)
-        .ok_or_else(|| std::io::Error::other("invalid target port"))
-        .and_then(|(host, port)| (host.as_str(), port).to_socket_addrs())
-        .and_then(|addresses| {
-            let mut last = std::io::Error::other("no target addresses");
-            for address in addresses.take(8) {
-                match TcpStream::connect_timeout(&address, std::time::Duration::from_secs(3)) {
-                    Ok(stream) => return Ok(stream),
-                    Err(error) => last = error,
+    let mut last = std::io::Error::other("no target addresses");
+    let upstream =
+        match resolved.iter().take(8).find_map(|address| {
+            match TcpStream::connect_timeout(address, std::time::Duration::from_secs(3)) {
+                Ok(stream) => Some(stream),
+                Err(error) => {
+                    last = error;
+                    None
                 }
             }
-            Err(last)
         }) {
+            Some(stream) => Ok(stream),
+            None => Err(last),
+        };
+    let upstream = match upstream {
         Ok(s) => s,
         Err(e) => {
-            let body = format!(
-                "HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\n\r\nupstream: {e}\n",
-                (e.to_string().len()) + 10usize
-            );
-            let _ = client.write_all(body.as_bytes());
+            write_bad_gateway(&mut client, e);
             return;
         }
     };
@@ -220,10 +232,23 @@ fn handle(mut client: TcpStream, policy: std::sync::Arc<HostPolicy>) {
     relay(client, upstream);
 }
 
-/// `host:port` → host. The port must look numeric; anything else refused.
-fn parse_host(rest: &str) -> Option<String> {
-    let (h, _p) = split_host_port(rest)?;
-    Some(h)
+fn write_forbidden(client: &mut TcpStream, reason: &str) {
+    let body = format!("{reason}\n");
+    let response = format!(
+        "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = client.write_all(response.as_bytes());
+    let _ = client.flush();
+}
+
+fn write_bad_gateway(client: &mut TcpStream, error: std::io::Error) {
+    let body = format!("upstream: {error}\n");
+    let response = format!(
+        "HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = client.write_all(response.as_bytes());
 }
 
 fn parse_host_port(rest: &str) -> Option<(String, u16)> {

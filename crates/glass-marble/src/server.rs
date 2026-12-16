@@ -82,6 +82,19 @@ impl PartialEq for Response {
 
 impl Eq for Response {}
 
+fn confidential_response(mut response: Response) -> Response {
+    response.headers.retain(|(name, _)| {
+        !name.eq_ignore_ascii_case("cache-control") && !name.eq_ignore_ascii_case("referrer-policy")
+    });
+    response
+        .headers
+        .push(("Cache-Control".into(), "no-store".into()));
+    response
+        .headers
+        .push(("Referrer-Policy".into(), "no-referrer".into()));
+    response
+}
+
 impl Response {
     pub fn json(status: u16, value: Value) -> Self {
         Self {
@@ -537,10 +550,7 @@ impl HostAllowlist {
         // the origin and must match this transport exactly.
         let possibly_proxied =
             trusted_public && self.listener_ip.is_loopback() && !host.is_loopback();
-        if !possibly_proxied && secure != tls {
-            return false;
-        }
-        true
+        possibly_proxied || secure == tls
     }
 
     fn origin_host_allowed(&self, host: &HostKey, port: u16, trusted_public: bool) -> bool {
@@ -720,7 +730,7 @@ impl AccessPolicy {
 
     /// Whether the request carries the configured token through a non-cookie
     /// credential channel. Cookie authentication is ambient browser authority;
-    /// bearer, explicit header, and scripted query credentials are not.
+    /// bearer and explicit-header credentials are not.
     fn non_cookie_token_authorized(&self, head: &RequestHead) -> bool {
         let Some(token) = self.token.as_deref() else {
             return false;
@@ -733,20 +743,13 @@ impl AccessPolicy {
         {
             return true;
         }
-        if head
-            .header("x-marble-token")
+        head.header("x-marble-token")
             .map(|candidate| constant_time_eq(token, candidate.trim()))
-            .unwrap_or(false)
-        {
-            return true;
-        }
-        head.query_param("token")
-            .map(|candidate| constant_time_eq(token, &candidate))
             .unwrap_or(false)
     }
 
     /// Cookie first so server-sent events work without custom headers, then the
-    /// bearer and explicit header forms for scripts, then a query token.
+    /// bearer and explicit header forms for scripts.
     pub fn authorize(&self, head: &RequestHead) -> bool {
         let Some(token) = self.token.as_deref() else {
             return true;
@@ -758,24 +761,7 @@ impl AccessPolicy {
         {
             return true;
         }
-        if head
-            .header("authorization")
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .map(|candidate| constant_time_eq(token, candidate.trim()))
-            .unwrap_or(false)
-        {
-            return true;
-        }
-        if head
-            .header("x-marble-token")
-            .map(|candidate| constant_time_eq(token, candidate.trim()))
-            .unwrap_or(false)
-        {
-            return true;
-        }
-        head.query_param("token")
-            .map(|candidate| constant_time_eq(token, &candidate))
-            .unwrap_or(false)
+        self.non_cookie_token_authorized(head)
     }
 
     /// Validate a token submitted to the login route.
@@ -793,16 +779,14 @@ fn auth_kind(head: &RequestHead) -> &'static str {
         "x-marble-token"
     } else if head.cookie(SESSION_COOKIE).is_some() {
         "cookie"
-    } else if head.query_param("token").is_some() {
-        "query"
     } else {
         "none"
     }
 }
 
 /// One request/response line for the service log. The path is logged without
-/// its query string because the query may carry a `token=` credential, and the
-/// user agent is the only header value that may appear here.
+/// its query string because query parameters may carry sensitive values, and
+/// the user agent is the only header value that may appear here.
 struct RequestLog<'a> {
     peer: &'a str,
     method: &'a str,
@@ -1910,6 +1894,25 @@ impl MarbleServer {
     }
 
     fn handle_request_from_bytes(
+        &self,
+        head: &RequestHead,
+        body: &str,
+        raw_body: Option<&[u8]>,
+        peer: &str,
+        transport_tls: bool,
+    ) -> Response {
+        let response = self.route_request_from_bytes(head, body, raw_body, peer, transport_tls);
+        if self.policy.authorize(head)
+            || (head.method == "POST" && matches!(head.path(), "/api/login" | "/api/logout"))
+            || head.path().starts_with("/api/pages/shared/")
+        {
+            confidential_response(response)
+        } else {
+            response
+        }
+    }
+
+    fn route_request_from_bytes(
         &self,
         head: &RequestHead,
         body: &str,
@@ -13373,7 +13376,7 @@ This turn retries stopped work. Use every captured teammate result below instead
         };
         handshake_stream.write_all(
             format!(
-                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept_key}\r\n\r\n"
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept_key}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n\r\n"
             )
             .as_bytes(),
         )?;
@@ -13486,7 +13489,7 @@ This turn retries stopped work. Use every captured teammate result below instead
             .unwrap_or_else(|| self.events.sequence());
         stream.write_all(
             b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n\
-              Cache-Control: no-store\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\n",
+              Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\n",
         )?;
         stream.write_all(b": connected\n\n")?;
         stream.flush()?;
@@ -15207,10 +15210,10 @@ mod tests {
     }
 
     #[test]
-    fn query_tokens_decode_and_match() {
-        let head = RequestHead::new("GET", "/api/events?since=4&token=a%2Bb+c");
+    fn query_parameters_decode() {
+        let head = RequestHead::new("GET", "/api/events?since=4&marker=a%2Bb+c");
         assert_eq!(head.query_param("since"), Some("4".to_string()));
-        assert_eq!(head.query_param("token"), Some("a+b c".to_string()));
+        assert_eq!(head.query_param("marker"), Some("a+b c".to_string()));
         assert_eq!(head.path(), "/api/events");
     }
 
@@ -15366,7 +15369,7 @@ mod tests {
     }
 
     #[test]
-    fn access_policy_accepts_cookie_bearer_and_query_tokens() {
+    fn access_policy_accepts_cookie_bearer_and_header_tokens() {
         let policy = AccessPolicy::new(Some("secret".into()));
         assert!(!policy.authorize(&RequestHead::new("GET", "/api/state")));
         assert!(policy.authorize(
@@ -15375,7 +15378,7 @@ mod tests {
         assert!(policy.authorize(
             &RequestHead::new("GET", "/api/state").with_header("authorization", "Bearer secret")
         ));
-        assert!(policy.authorize(&RequestHead::new("GET", "/api/events?token=secret")));
+        assert!(!policy.authorize(&RequestHead::new("GET", "/api/events?token=secret")));
         assert!(!policy.authorize(&RequestHead::new("GET", "/api/events?token=wrong")));
     }
 

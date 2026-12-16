@@ -176,6 +176,19 @@ impl Response {
     }
 }
 
+fn is_loopback_peer(peer: &str) -> bool {
+    match peer.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(address)) => address.is_loopback(),
+        Ok(std::net::IpAddr::V6(address)) => {
+            address.is_loopback()
+                || address
+                    .to_ipv4_mapped()
+                    .is_some_and(|mapped| mapped.is_loopback())
+        }
+        Err(_) => false,
+    }
+}
+
 /// Parsed request line plus headers, without a body.
 #[derive(Debug, Clone)]
 pub struct RequestHead {
@@ -965,9 +978,11 @@ impl MarbleServer {
         }
     }
 
-    /// Route one request without transport, used by tests.
+    /// Route one request without transport, used by tests. Treat the harness
+    /// as loopback: production always supplies the socket peer, while several
+    /// loopback-only callbacks need a realistic caller even in direct tests.
     pub fn handle(&self, method: &str, target: &str, body: &str) -> (u16, String) {
-        self.handle_request(&RequestHead::new(method, target), body)
+        self.handle_request_from(&RequestHead::new(method, target), body, "127.0.0.1")
             .into_parts()
     }
 
@@ -1098,6 +1113,15 @@ impl MarbleServer {
                     | "/api/oauth/callback/google-calendar"
             )
         {
+            if !is_loopback_peer(peer) {
+                return Response::json(
+                    403,
+                    json!({
+                        "error":"loopback_only",
+                        "message":"OAuth callbacks are accepted only from the host browser's loopback address",
+                    }),
+                );
+            }
             return self.oauth_callback(head);
         }
         if !self.policy.authorize(head) {

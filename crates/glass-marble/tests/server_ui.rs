@@ -174,6 +174,32 @@ fn control_of(server: &MarbleServer) -> serde_json::Value {
 }
 
 #[test]
+fn oauth_callbacks_reject_non_loopback_callers() {
+    let server = server_with(
+        test_state(),
+        ApprovalInbox::default(),
+        EventBus::default(),
+        AccessPolicy::new(None),
+    );
+    let response = server.handle_request_from(
+        &RequestHead::new("GET", "/api/oauth/callback/github?state=missing"),
+        "",
+        "100.64.0.9",
+    );
+    assert_eq!(response.status, 403);
+    assert_eq!(
+        serde_json::from_str::<Value>(&response.body).unwrap()["error"],
+        json!("loopback_only")
+    );
+
+    // The direct test harness is loopback, so callback routing itself still
+    // reaches the OAuth handler rather than the transport guard.
+    let (status, body) = server.handle("GET", "/api/oauth/callback/github?state=missing", "");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("Marble sign-in expired"));
+}
+
+#[test]
 fn task_list_filters_contract_succeeded_rows() {
     let server = server_with(
         test_state(),

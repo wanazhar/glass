@@ -21,6 +21,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "ring", "logging", "tls12"] }
 rustls-pki-types = "1"
+x509-parser = "0.18.1"
 ring = "0.17"
 base64 = "0.22"
 regex-syntax = { version = "0.8", default-features = false, features = ["std", "unicode-script"] }

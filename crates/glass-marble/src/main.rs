@@ -64,6 +64,9 @@ enum Commands {
         /// File containing the access token; required off loopback.
         #[arg(long, value_name = "PATH")]
         token_file: Option<PathBuf>,
+        /// Additional public host authority this instance serves, repeatable.
+        #[arg(long = "allowed-host", value_name = "HOST[:PORT]")]
+        allowed_hosts: Vec<String>,
         /// Per-turn wall clock budget in seconds.
         #[arg(long, default_value_t = 1800)]
         timeout_secs: u64,
@@ -113,6 +116,9 @@ enum Commands {
         profile: String,
         #[arg(long, value_name = "PATH")]
         token_file: Option<PathBuf>,
+        /// Additional public host authority the service serves, repeatable.
+        #[arg(long = "allowed-host", value_name = "HOST[:PORT]")]
+        allowed_hosts: Vec<String>,
         /// PEM certificate chain the service serves HTTPS with.
         #[arg(long, value_name = "PATH", requires = "tls_key")]
         tls_cert: Option<PathBuf>,
@@ -235,6 +241,7 @@ fn run() -> Result<(), MarbleError> {
                 port,
                 host,
                 token_file,
+                allowed_hosts,
                 timeout_secs,
                 profile,
                 approval_wait_secs,
@@ -249,6 +256,7 @@ fn run() -> Result<(), MarbleError> {
                     port,
                     host: &host,
                     token_file,
+                    allowed_hosts,
                     timeout_secs,
                     approval_wait_secs,
                     desktop_socket,
@@ -276,6 +284,7 @@ fn run() -> Result<(), MarbleError> {
                 host,
                 profile,
                 token_file,
+                allowed_hosts,
                 tls_cert,
                 tls_key,
                 write,
@@ -288,6 +297,7 @@ fn run() -> Result<(), MarbleError> {
                     host: &host,
                     profile: &profile,
                     token_file,
+                    allowed_hosts,
                     tls_cert,
                     tls_key,
                     write,
@@ -369,6 +379,7 @@ struct ServeOptions<'a> {
     port: u16,
     host: &'a str,
     token_file: Option<PathBuf>,
+    allowed_hosts: Vec<String>,
     timeout_secs: u64,
     approval_wait_secs: u64,
     desktop_socket: Option<PathBuf>,
@@ -400,6 +411,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         port,
         host,
         token_file,
+        allowed_hosts,
         timeout_secs,
         approval_wait_secs,
         desktop_socket,
@@ -409,6 +421,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     } = options;
     #[cfg(not(target_os = "linux"))]
     let _ = desktop_socket;
+    let allowed_hosts = allowed_host_configuration(&allowed_hosts)?;
     let token = read_token(token_file.as_deref())?;
     // The owner token is an exact redaction secret for the life of the
     // process: no surface — transcript, event stream, state document, push
@@ -449,6 +462,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
             port,
             profile: profile.as_str().to_string(),
             token_file: token_file.clone(),
+            allowed_hosts: allowed_hosts.clone(),
             tls_cert: tls_cert.clone(),
             tls_key: tls_key.clone(),
             log_file: service::default_log_file(data_dir),
@@ -771,6 +785,13 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     if let Ok(address) = listener.local_addr() {
         prism.set_oauth_redirect_port(address.port());
     }
+    // A DNS name used as the bind address is already an operator-configured
+    // ingress identity. Trust that exact name as well as the socket address it
+    // resolved to; IP literals and loopback are already implicit.
+    let mut ingress_hosts = allowed_hosts.clone();
+    if is_dns_host_name(host) {
+        ingress_hosts.push(host.to_string());
+    }
     let server = MarbleServer::new(MarbleServerParts {
         listener,
         state: Arc::clone(&state),
@@ -782,6 +803,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         policy: AccessPolicy::new(token),
         cancels,
     })
+    .with_allowed_hosts(ingress_hosts)
     .with_steer_sink(pool.steer)
     .with_prism(Arc::clone(&prism))
     .with_browser_pool(browser.clone())
@@ -1020,6 +1042,7 @@ struct ServiceOptions<'a> {
     host: &'a str,
     profile: &'a str,
     token_file: Option<PathBuf>,
+    allowed_hosts: Vec<String>,
     tls_cert: Option<PathBuf>,
     tls_key: Option<PathBuf>,
     write: bool,
@@ -1034,10 +1057,12 @@ fn install_service(cli: &Cli, options: ServiceOptions<'_>) -> Result<(), MarbleE
         host,
         profile,
         token_file,
+        allowed_hosts,
         tls_cert,
         tls_key,
         write,
     } = options;
+    let allowed_hosts = allowed_host_configuration(&allowed_hosts)?;
     let profile = ControlProfile::parse(profile).ok_or_else(|| {
         MarbleError::Protocol(format!(
             "unknown control profile {profile}: use observe, workspace, or unattended"
@@ -1052,6 +1077,7 @@ fn install_service(cli: &Cli, options: ServiceOptions<'_>) -> Result<(), MarbleE
         port,
         profile: profile.as_str().to_string(),
         token_file,
+        allowed_hosts,
         tls_cert,
         tls_key,
         log_file: service::default_log_file(data_dir),
@@ -1076,6 +1102,18 @@ fn install_service(cli: &Cli, options: ServiceOptions<'_>) -> Result<(), MarbleE
     Ok(())
 }
 
+fn allowed_host_configuration(cli_entries: &[String]) -> Result<Vec<String>, MarbleError> {
+    let mut entries: Vec<String> = std::env::var(glass_marble::ALLOWED_HOSTS_ENV)
+        .unwrap_or_default()
+        .split(|character: char| character == ',' || character.is_whitespace())
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_string)
+        .collect();
+    entries.extend(cli_entries.iter().cloned());
+    glass_marble::validate_allowed_host_entries(&entries).map_err(MarbleError::Protocol)?;
+    Ok(entries)
+}
+
 fn read_token(token_file: Option<&Path>) -> Result<Option<String>, MarbleError> {
     if let Some(path) = token_file {
         let token = std::fs::read_to_string(path).map_err(MarbleError::Io)?;
@@ -1095,8 +1133,36 @@ fn read_token(token_file: Option<&Path>) -> Result<Option<String>, MarbleError> 
     Ok(token)
 }
 
+fn is_dns_host_name(host: &str) -> bool {
+    let host = host.trim();
+    let literal = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(host);
+    literal.parse::<std::net::IpAddr>().is_err()
+        && !literal.eq_ignore_ascii_case("localhost")
+        && !literal.eq_ignore_ascii_case("localhost.")
+}
+
 fn is_loopback(host: &str) -> bool {
-    matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
+    let host = host.trim();
+    if host.eq_ignore_ascii_case("localhost") || host.eq_ignore_ascii_case("localhost.") {
+        return true;
+    }
+    let literal = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(host);
+    match literal.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(address)) => address.is_loopback(),
+        Ok(std::net::IpAddr::V6(address)) => {
+            address.is_loopback()
+                || address
+                    .to_ipv4_mapped()
+                    .is_some_and(|mapped| mapped.is_loopback())
+        }
+        Err(_) => false,
+    }
 }
 
 fn tailscale_ipv4() -> Option<String> {

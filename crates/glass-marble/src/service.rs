@@ -46,6 +46,7 @@ pub struct ServiceSpec {
     pub port: u16,
     pub profile: String,
     pub token_file: Option<PathBuf>,
+    pub allowed_hosts: Vec<String>,
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
     pub log_file: PathBuf,
@@ -70,6 +71,10 @@ impl ServiceSpec {
         if let Some(token_file) = &self.token_file {
             arguments.push("--token-file".to_string());
             arguments.push(token_file.display().to_string());
+        }
+        for host in &self.allowed_hosts {
+            arguments.push("--allowed-host".to_string());
+            arguments.push(host.clone());
         }
         if let Some(tls_cert) = &self.tls_cert {
             arguments.push("--tls-cert".to_string());
@@ -700,6 +705,7 @@ mod tests {
             port: 4783,
             profile: "workspace".into(),
             token_file: Some(PathBuf::from("/home/azhar/.marble-token")),
+            allowed_hosts: Vec::new(),
             tls_cert: None,
             tls_key: None,
             log_file: PathBuf::from("/home/azhar/.local/share/glass-marble/marble.log"),

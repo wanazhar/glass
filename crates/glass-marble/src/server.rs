@@ -2407,9 +2407,11 @@ impl MarbleServer {
                         json!({"error":"invalid_connector_scopes"}),
                     ));
                 };
-                if !crate::connectors::validate_scope(scope)
-                    || scopes.iter().any(|existing| existing == scope)
-                {
+                let scope = scope.trim();
+                let valid = !scope.is_empty()
+                    && scope.chars().count() <= 256
+                    && scope.chars().all(|character| !character.is_control());
+                if !valid || scopes.len() >= 32 || scopes.iter().any(|existing| existing == scope) {
                     return Err(Response::json(
                         400,
                         json!({"error":"invalid_connector_scopes"}),
@@ -10621,6 +10623,28 @@ mod tests {
         assert!(!valid_conversation_id(""));
         assert!(!valid_conversation_id("../../etc"));
         assert!(!valid_conversation_id("has space"));
+    }
+
+    #[test]
+    fn connector_service_scopes_are_not_control_grants() {
+        let parsed = json!({
+            "scopes": [
+                "repo",
+                "https://www.googleapis.com/auth/drive",
+                "write"
+            ]
+        });
+        let scopes = MarbleServer::valid_connector_scopes(&parsed).unwrap();
+        assert_eq!(
+            scopes,
+            vec![
+                "repo".to_string(),
+                "https://www.googleapis.com/auth/drive".to_string(),
+                "write".to_string(),
+            ]
+        );
+        assert!(MarbleServer::valid_connector_scopes(&json!({"scopes":["repo","repo"]})).is_err());
+        assert!(MarbleServer::valid_connector_scopes(&json!({"scopes":["bad\u{7}"]})).is_err());
     }
 
     #[test]

@@ -179,14 +179,13 @@ fn open_inner(
 /// Open prompts the person has not answered yet, oldest first.
 pub fn pending() -> Vec<Value> {
     let now = now_ms();
-    let mut map = pending_map();
-    map.retain(|_, pending| {
-        let expires = pending.prompt["expiresAtMs"].as_u64().unwrap_or_default();
-        expires == 0 || expires > now
-    });
+    let map = pending_map();
     let mut open: Vec<Value> = map
         .values()
-        .filter(|pending| pending.answer.is_none())
+        .filter(|pending| {
+            let expires = pending.prompt["expiresAtMs"].as_u64().unwrap_or_default();
+            pending.answer.is_none() && (expires == 0 || expires > now)
+        })
         .map(|pending| pending.prompt.clone())
         .collect();
     open.sort_by_key(|prompt| prompt["expiresAtMs"].as_u64().unwrap_or_default());
@@ -402,7 +401,12 @@ pub(crate) fn close_for_owner(conversation_id: &str, owner_key: u64) -> Vec<Stri
 
 /// Drop a request Core withdrew. Returns whether it was still open.
 pub fn close(ticket: &str) -> bool {
-    pending_map().remove(ticket).is_some()
+    close_with_prompt(ticket).is_some()
+}
+
+/// Drop a request Core withdrew and return the prompt that was shown for it.
+pub(crate) fn close_with_prompt(ticket: &str) -> Option<Value> {
+    pending_map().remove(ticket).map(|pending| pending.prompt)
 }
 
 /// Core's reply frame for an answered request.

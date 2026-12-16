@@ -1007,6 +1007,29 @@ impl ProductState {
         changed
     }
 
+    /// Expire durable inline rows for Core questions/secrets whose displayed
+    /// deadline passed while the host was down or the runtime never withdrew
+    /// them. Rows without `expiresAtMs` are owned by another lifecycle.
+    pub(crate) fn expire_human_action_rows(&mut self) -> bool {
+        let now = now_millis();
+        let mut changed = false;
+        for entry in &mut self.transcript {
+            if entry.status.as_deref() != Some("pending")
+                || !matches!(entry.kind.as_str(), "question" | "secret" | "approval")
+            {
+                continue;
+            }
+            let expires = entry.payload["expiresAtMs"].as_u64().unwrap_or_default();
+            if expires == 0 || expires > now {
+                continue;
+            }
+            entry.status = Some("expired".into());
+            entry.resolved_at = Some(now);
+            changed = true;
+        }
+        changed
+    }
+
     pub(crate) fn retain_deleted_chat(
         &mut self,
         id: &str,
@@ -2962,6 +2985,43 @@ mod tests {
         let restored: super::ProductState = serde_json::from_str(&saved).unwrap();
         assert_eq!(restored.tool_tips["researcher"][0].tip, "attach it in chat");
         assert!(!restored.tool_tips.contains_key("finance"));
+    }
+
+    #[test]
+    fn expired_inline_core_inputs_are_swept_without_touching_other_actions() {
+        let mut state = super::ProductState::default();
+        state.push_transcript(super::TranscriptEntry {
+            id: "human-expired".into(),
+            conversation_id: "chat-1".into(),
+            kind: "question".into(),
+            text: "Pick a lane".into(),
+            task_id: "task-1".into(),
+            status: Some("pending".into()),
+            payload: serde_json::json!({"expiresAtMs": crate::worker::now_millis().saturating_sub(1)}),
+            ..Default::default()
+        });
+        state.push_transcript(super::TranscriptEntry {
+            id: "memory-pending".into(),
+            conversation_id: "chat-1".into(),
+            kind: "memoryConsent".into(),
+            text: "Memory permission".into(),
+            task_id: "task-1".into(),
+            status: Some("pending".into()),
+            payload: serde_json::json!({"expiresAtMs": 1}),
+            ..Default::default()
+        });
+        assert!(state.expire_human_action_rows());
+        assert_eq!(
+            state.transcript[0].status.as_deref(),
+            Some("expired"),
+            "the expired Core ask resolves"
+        );
+        assert_eq!(
+            state.transcript[1].status.as_deref(),
+            Some("pending"),
+            "memory decisions are owned by their own lifecycle"
+        );
+        assert!(!state.expire_human_action_rows(), "the sweep is idempotent");
     }
 
     #[test]

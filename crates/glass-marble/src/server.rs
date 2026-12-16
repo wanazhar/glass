@@ -13272,7 +13272,11 @@ This turn retries stopped work. Use every captured teammate result below instead
                 let authorized = self.policy.authorize(&head);
                 if !authorized {
                     self.log_request(peer, head_bytes.len(), &head, 401, started, tls);
-                    return write_response(&mut conn, Response::error(401, "unauthorized"), false);
+                    return write_response(
+                        &mut conn,
+                        confidential_response(Response::error(401, "unauthorized")),
+                        false,
+                    );
                 }
                 self.log_request(peer, head_bytes.len(), &head, 200, started, tls);
                 return self.stream_events(&head, &mut conn);
@@ -13286,7 +13290,7 @@ This turn retries stopped work. Use every captured teammate result below instead
                     Err(response) => {
                         let status = response.status;
                         self.log_request(peer, head_bytes.len(), &head, status, started, tls);
-                        return write_response(&mut conn, response, false);
+                        return write_response(&mut conn, confidential_response(response), false);
                     }
                 }
             }

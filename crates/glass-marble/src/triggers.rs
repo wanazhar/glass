@@ -1678,6 +1678,7 @@ mod tests {
             missed_runs: 0,
             missed_last_gap: 0,
             last_missed_at: 0,
+            quiet_exempt: false,
         };
         let prompt = event_prompt(
             &routine,

@@ -220,7 +220,7 @@ code disagree, so this table cannot drift.
 | Asking the person a question or for a secret | answers `human/input/request`, honours `human/input/cancel`; every Marble keeps Core's `ask_user_question` whatever its native tool list | Holds the request in memory, publishes `human_input` and `human_input_closed`, `GET`/`POST /api/human-input`; the secret is never saved or published; when served with `--tls-cert` it tells Core `secureTransport` and refuses a secret answer that arrives over plain HTTP | Native question sheet with the Marble's choices and a free-text answer, with Send and Skip; native masked prompt naming the purpose and destination host, with Send and Decline |
 | Marble-to-Marble routing | — | `glass.marble.ask` for every Marble; `glass.marble.delegate` for every Marble inside group rounds and for Lead outside them; `glass.marble.handoff` for Lead outside group rounds; depth, cycle, count and busy guards | Plain routing lines in the transcript |
 | Council judgment rounds | — | `glass.council.convene` is Lead-only; structured proposal, critique, vote and chair-decision tools are scoped to the exact hidden council session; the owner can cancel or overrule through authenticated host routes | One inline council card with collapsed artifacts, tally, decision, dissent and owner controls |
-| Pebbles (Core subagents) | — | Core's `subagent` tool, limited per agent card (default 3 at once, no pebbles of pebbles); pebbles inherit the parent's tools and prompt | Attributed to the parent Marble |
+| Pebbles (Core subagents) | `runtime/subagents/cancel`, `runtime/subagents/steer` | Core's `subagent` tool, limited per agent card (default 3 at once, no pebbles of pebbles); pebbles inherit the parent's tools and prompt | Attributed to the parent Marble |
 | Inline FIM completion | — | Not used in chat | — |
 
 A rewind also forgets durable facts the Marble learned in the undone part of
@@ -1568,17 +1568,23 @@ Rules the server enforces:
   exact host. For example:
   `--allowed-host dev.glass.marble --allowed-host 100.98.115.95:4783`.
 - When a token is configured, private `/api/*` requests need it as a session
-  cookie set by `POST /api/login`, an `Authorization: Bearer` header, an
-  `X-Marble-Token` header, or a `token` query parameter for scripted access.
-  Public webhook, channel-event, and shared-page routes keep their own
+  cookie set by `POST /api/login`, an `Authorization: Bearer` header, or an
+  `X-Marble-Token` header. Query-string token authentication is not accepted:
+  the long-lived token must never be placed in a URL, browser history, Referer,
+  or access log. The web UI uses its same-origin session cookie for API calls,
+  server-sent events, downloads, and media streams; the iOS app sends bearer
+  headers. Public webhook, channel-event, and shared-page routes keep their own
   capability authentication.
+- Authenticated responses carry `Cache-Control: no-store` and
+  `Referrer-Policy: no-referrer`. Request logs record the credential channel
+  but never the credential, and paths are logged without query strings.
 - Mutating browser requests that use cookie authentication or token-less
   loopback access must carry an `Origin` whose scheme, host, and port are in the
   host allowlist, or `Sec-Fetch-Site: same-origin`. The scheme must match the
   transport except for an explicitly trusted public ingress in front of a
-  loopback listener. Non-browser clients with a valid bearer, explicit-header,
-  or query token may omit `Origin` for scripts. The origin is never accepted
-  merely because it textually matches an unvalidated `Host` header.
+  loopback listener. Non-browser clients with a valid bearer or explicit-header
+  token may omit `Origin` for scripts. The origin is never accepted merely
+  because it textually matches an unvalidated `Host` header.
 - Request heads are bounded and bodies over 256 KiB are rejected before reading.
 - Token comparisons run in constant time.
 
@@ -1682,7 +1688,9 @@ The iOS app lives in `apps/glass-marble-ios` and is built with Xcode, not Cargo.
   `UIViewControllerRepresentable`; `LaunchScreen.storyboard` is the launch
   screen. Both are compiled from the synchronized `GlassMarble` source folder.
 - The host address is stored in `UserDefaults`; the access token is stored in the
-  keychain and sent as a bearer token.
+  keychain and sent as a bearer token. A token pasted into the host address is
+  moved into that bearer credential once, and the stored address drops its query
+  string and fragment.
 - The client reads `/api/state` and consumes `/api/events`, so approvals,
   cancellations, control changes, routine firings, and memory suggestions work
   from the phone exactly as they do in the browser.

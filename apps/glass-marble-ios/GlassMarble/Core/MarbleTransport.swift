@@ -27,8 +27,8 @@ struct MarbleEndpoint: Equatable {
     }
 
     /// Normalise what a person typed: trim, add `http://` when no scheme is
-    /// given, require http(s) and a host, and drop any trailing slash so paths
-    /// join cleanly.
+    /// given, require http(s) and a host, drop any trailing slash so paths
+    /// join cleanly, and move an embedded token out of the URL exactly once.
     static func parse(_ input: String) -> Result<MarbleEndpoint, ParseError> {
         var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return .failure(.empty) }
@@ -49,8 +49,15 @@ struct MarbleEndpoint: Equatable {
             components.path.removeLast()
         }
         if components.path == "/" { components.path = "" }
+        let embeddedToken = components.queryItems?
+            .first(where: { $0.name == "token" })?
+            .value
+            .map(MarbleToken.normalize)
+            .flatMap { $0.isEmpty ? nil : $0 }
+        components.queryItems = nil
+        components.fragment = nil
         guard let url = components.url else { return .failure(.malformed) }
-        return .success(MarbleEndpoint(baseURL: url, token: nil))
+        return .success(MarbleEndpoint(baseURL: url, token: embeddedToken))
     }
 
     /// The same endpoint on another scheme (used to retry an https:// probe

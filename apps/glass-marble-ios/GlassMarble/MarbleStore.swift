@@ -196,9 +196,7 @@ final class MarbleStore: ObservableObject {
     }
 
     init() {
-        let endpoint = MarblePreferences.baseURL.map {
-            MarbleEndpoint(baseURL: $0, token: MarblePreferences.token)
-        }
+        let endpoint = MarblePreferences.endpoint
         self.endpoint = endpoint
         self.onboarded = endpoint != nil
         self.localNotificationsEnabled = UserDefaults.standard.bool(
@@ -492,9 +490,7 @@ final class MarbleStore: ObservableObject {
 
     static func stopTurnsFromLiveActivity(taskIDs: [String], hostID: String) async throws {
         let store = liveActivityStore
-        let endpoint = store?.endpoint ?? MarblePreferences.baseURL.map {
-            MarbleEndpoint(baseURL: $0, token: MarblePreferences.token)
-        }
+        let endpoint = store?.endpoint ?? MarblePreferences.endpoint
         guard let endpoint, MarbleWorkActivity.hostID(endpoint.baseURL) == hostID else { return }
         let client = store?.client ?? MarbleClient(endpoint: endpoint)
         try await MarbleWorkActivityChange.stop(taskIDs: taskIDs) { try await client.cancel(taskId: $0) }

@@ -128,8 +128,8 @@ pub struct Config {
     /// compacts the conversation as it nears this.
     pub context_window: Option<u32>,
     /// Hosts the egress proxy may connect to. Wildcard `*.suffix` patterns
-    /// match at a dot boundary. Only consulted when `sandbox_egress =
-    /// "policy"`.
+    /// match at a dot boundary; exact IP and CIDR entries opt in to internal
+    /// address space. Only consulted when `sandbox_egress = "policy"`.
     pub egress_allow: Vec<String>,
     /// Agent CLIs the sandbox treats as operator-sanctioned: each named tool's
     /// conventional configuration directories stay readable inside the jail
@@ -562,14 +562,10 @@ pub fn load(path: &Path) -> Result<Config, LoadError> {
         cfg.sandbox_egress = v;
     }
     if let Some(v) = raw.egress_allow {
-        // Hosts and patterns only: an entry with a scheme or port is a
-        // likely mistake the config was asked about, so refuse rather than
-        // silently matching a host that can never appear.
         for host in &v {
-            let trimmed = host.trim();
-            if trimmed.is_empty() || trimmed.contains("//") || trimmed.contains(':') {
+            if !crate::sandbox::HostPolicy::valid_entry(host) {
                 return Err(LoadError::Invalid(format!(
-                    "egress_allow entries are bare hosts or `*.suffix` patterns (got `{host}`)"
+                    "egress_allow entries are bare hosts, `*.suffix` patterns, IP addresses, or CIDR ranges (got `{host}`)"
                 )));
             }
         }

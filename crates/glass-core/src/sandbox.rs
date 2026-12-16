@@ -164,14 +164,94 @@ impl HostPolicy {
         ))
     }
 
+    pub fn allows_ip(&self, ip: std::net::IpAddr) -> bool {
+        if self
+            .deny
+            .iter()
+            .any(|entry| Self::ip_entry_matches(entry, ip))
+        {
+            return false;
+        }
+        self.allow
+            .iter()
+            .any(|entry| Self::ip_entry_matches(entry, ip))
+    }
+
+    pub fn valid_entry(entry: &str) -> bool {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            return false;
+        }
+        if let Some(suffix) = entry.strip_prefix("*.") {
+            return Self::valid_host_entry(suffix);
+        }
+        Self::parse_ip_entry(entry).is_some() || Self::valid_host_entry(entry)
+    }
+
+    fn valid_host_entry(entry: &str) -> bool {
+        !entry.is_empty()
+            && !entry.contains('/')
+            && !entry.contains(':')
+            && !entry.chars().any(|c| c.is_control() || c.is_whitespace())
+    }
+
     fn matches(host: &str, list: &[String]) -> bool {
+        let literal_ip = host.parse::<std::net::IpAddr>().ok();
         list.iter().any(|entry| {
             if let Some(suffix) = entry.strip_prefix("*.") {
                 host == suffix || host.ends_with(&format!(".{suffix}"))
+            } else if host == entry.as_str() {
+                true
             } else {
-                host == entry.as_str()
+                literal_ip.is_some_and(|ip| Self::ip_entry_matches(entry, ip))
             }
         })
+    }
+
+    fn ip_entry_matches(entry: &str, ip: std::net::IpAddr) -> bool {
+        let Some((network, prefix)) = Self::parse_ip_entry(entry) else {
+            return false;
+        };
+        match (network, ip) {
+            (std::net::IpAddr::V4(network), std::net::IpAddr::V4(ip)) if prefix <= 32 => {
+                let mask = if prefix == 0 {
+                    0
+                } else {
+                    u32::MAX << (32 - prefix)
+                };
+                (u32::from(network) & mask) == (u32::from(ip) & mask)
+            }
+            (std::net::IpAddr::V6(network), std::net::IpAddr::V6(ip)) if prefix <= 128 => {
+                let mask = if prefix == 0 {
+                    0
+                } else {
+                    u128::MAX << (128 - prefix)
+                };
+                (u128::from(network) & mask) == (u128::from(ip) & mask)
+            }
+            _ => false,
+        }
+    }
+
+    fn parse_ip_entry(entry: &str) -> Option<(std::net::IpAddr, u8)> {
+        let entry = entry.trim();
+        let (address, explicit_prefix) = if let Some((address, prefix)) = entry.split_once('/') {
+            (address, Some(prefix.trim().parse::<u8>().ok()?))
+        } else {
+            (entry, None)
+        };
+        let address = address
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .ok()?;
+        let max_prefix = match address {
+            std::net::IpAddr::V4(_) => 32,
+            std::net::IpAddr::V6(_) => 128,
+        };
+        let prefix = explicit_prefix.unwrap_or(max_prefix);
+        (prefix <= max_prefix).then_some((address, prefix))
     }
 }
 

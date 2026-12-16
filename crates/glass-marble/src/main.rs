@@ -615,6 +615,9 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     // terminal ids instead of holding disconnected in-memory maps.
     let terminal_manager =
         glass_marble::terminal::TerminalManager::new(events.clone(), cwd.to_path_buf());
+    if let Err(error) = terminal_manager.spawn_activity_focus_watcher() {
+        tracing::warn!(%error, "Activity browser/desktop auto-follow is unavailable");
+    }
     let cli_manager = glass_marble::cli::CliManager::new(
         events.clone(),
         terminal_manager.clone(),

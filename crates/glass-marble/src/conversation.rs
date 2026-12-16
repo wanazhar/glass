@@ -4567,6 +4567,7 @@ impl Conversation {
                     "marble": self.knowledge_owner,
                     "tool": call.name,
                     "origin": origin,
+                    "profile": self.router.current_browser_profile(),
                     "summary": summary,
                 }),
             );
@@ -4597,6 +4598,7 @@ impl Conversation {
                     "marble": self.knowledge_owner,
                     "tool": call.name,
                     "app": app,
+                    "sessionId": self.router.cached_desktop_session_id(),
                     "summary": summary,
                 }),
             );

@@ -78,6 +78,15 @@ impl OAuthProvider {
     fn google(self) -> bool {
         !matches!(self, Self::GitHub)
     }
+
+    pub(crate) fn callback_slug(self) -> &'static str {
+        match self {
+            Self::GitHub => "github",
+            Self::GoogleDrive => "google-drive",
+            Self::Gmail => "gmail",
+            Self::GoogleCalendar => "google-calendar",
+        }
+    }
 }
 
 pub(crate) fn supports_connector(connector: &Connector) -> bool {

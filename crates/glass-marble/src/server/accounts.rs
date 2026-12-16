@@ -62,14 +62,20 @@ impl MarbleServer {
         None
     }
 
-    fn oauth_redirect_uri(&self) -> String {
+    fn oauth_redirect_uri(&self, connector_kind: &str) -> String {
         let address = self.local_addr();
         let host = if address.ip().is_loopback() {
             address.ip().to_string()
         } else {
             "127.0.0.1".to_string()
         };
-        format!("http://{host}:{}/api/oauth/callback", address.port())
+        let provider = crate::oauth::OAuthProvider::for_connector_kind(connector_kind)
+            .map(|provider| provider.callback_slug())
+            .unwrap_or("oauth");
+        format!(
+            "http://{host}:{}/api/oauth/callback/{provider}",
+            address.port()
+        )
     }
 
     fn desktop_frame_details(&self) -> (Option<String>, bool) {
@@ -156,21 +162,12 @@ impl MarbleServer {
                 &options,
             );
             let failed = match &result {
-                Err(error) => Some(glass_redaction::redact_text(error)),
-                Ok(value) if value["isError"] == true => Some(
-                    value["content"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|item| item["text"].as_str())
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                ),
-                _ => None,
+                Err(_) => true,
+                Ok(value) => value["isError"] == true,
             };
-            let Some(error) = failed.filter(|error| !error.trim().is_empty()) else {
+            if !failed {
                 return;
-            };
+            }
             let snapshot = {
                 let mut guard = state.lock().unwrap_or_else(|error| error.into_inner());
                 if let Some(connector_id) = &connector_id
@@ -181,10 +178,7 @@ impl MarbleServer {
                 {
                     connector.auth.message =
                         "The host browser could not open the sign-in page.".into();
-                    connector.last_error = glass_redaction::redact_text(&error)
-                        .chars()
-                        .take(300)
-                        .collect();
+                    connector.last_error = connector.auth.message.clone();
                     connector.updated_at = crate::worker::now_millis();
                 }
                 guard.bump();
@@ -488,7 +482,7 @@ impl MarbleServer {
         let Some(store) = self.store.as_deref() else {
             return Response::json(503, json!({"error":"connector_storage_unavailable"}));
         };
-        let redirect_uri = self.oauth_redirect_uri();
+        let redirect_uri = self.oauth_redirect_uri(&connector.kind);
         let (state, authorization_url, expires_at) = match crate::oauth::start_flow(
             store,
             &connector,
@@ -754,7 +748,84 @@ impl MarbleServer {
         }
     }
 
+    /// Expire provider flows whose owner never finished sign-in. This is a
+    /// lazy maintenance sweep rather than a provider callback: the PKCE
+    /// verifier leaves the vault, the connector becomes connectable again,
+    /// and the inline human action stops counting as pending.
+    pub(super) fn expire_connector_oauth_flows(&self) -> bool {
+        let now = crate::worker::now_millis();
+        let (expired, connectors) = {
+            let mut guard = self.lock_state();
+            let expired = guard
+                .oauth_flows
+                .iter()
+                .filter(|flow| flow.status == "pending" && flow.expires_at <= now)
+                .map(|flow| {
+                    (
+                        flow.id.clone(),
+                        flow.state.clone(),
+                        flow.connector_id.clone(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            if expired.is_empty() {
+                return false;
+            }
+            for flow in guard
+                .oauth_flows
+                .iter_mut()
+                .filter(|flow| expired.iter().any(|(id, _, _)| id == &flow.id))
+            {
+                flow.status = "expired".into();
+                flow.resolved_at = now;
+                flow.error = "sign-in expired".into();
+            }
+            for (flow_id, _, connector_id) in &expired {
+                if let Some(connector) = guard
+                    .connectors
+                    .iter_mut()
+                    .find(|connector| connector.id == *connector_id)
+                    .filter(|connector| connector.auth.status == "pending")
+                {
+                    connector.auth.status = "required".into();
+                    connector.auth.message = "Sign-in expired. Start it again.".into();
+                    connector.updated_at = now;
+                }
+                guard.resolve_human_actions("connectorOAuth", "oauthId", flow_id, "expired");
+            }
+            guard.bump();
+            let connectors = expired
+                .iter()
+                .filter_map(|(flow_id, _, connector_id)| {
+                    guard
+                        .connectors
+                        .iter()
+                        .find(|connector| connector.id == *connector_id)
+                        .cloned()
+                        .map(|connector| (flow_id.clone(), connector))
+                })
+                .collect::<Vec<_>>();
+            (expired, connectors)
+        };
+        if let Some(store) = self.store.as_deref() {
+            for (_, flow_state, _) in &expired {
+                crate::oauth::clear_pending_secret(store, flow_state);
+            }
+        }
+        self.save_state();
+        for (flow_id, connector) in &connectors {
+            self.events.publish(
+                "",
+                "",
+                "connector.oauth.resolved",
+                json!({"connector":connector,"oauthId":flow_id}),
+            );
+        }
+        true
+    }
+
     pub(super) fn oauth_callback(&self, head: &RequestHead) -> Response {
+        self.expire_connector_oauth_flows();
         let state = head.query_param("state").unwrap_or_default();
         let code = head.query_param("code");
         let provider_error = head.query_param("error");
@@ -868,15 +939,25 @@ fn unique_profile_path(state: &ProductState, base: &str) -> String {
 
 fn expire_sign_in_handoffs(state: &mut ProductState) -> bool {
     let now = crate::worker::now_millis();
-    let mut changed = false;
+    let expired = state
+        .sign_in_handoffs
+        .iter()
+        .filter(|handoff| handoff_open(&handoff.status) && handoff.expires_at <= now)
+        .map(|handoff| handoff.id.clone())
+        .collect::<Vec<_>>();
+    if expired.is_empty() {
+        return false;
+    }
     for handoff in &mut state.sign_in_handoffs {
-        if handoff_open(&handoff.status) && handoff.expires_at <= now {
+        if expired.iter().any(|id| id == &handoff.id) {
             handoff.status = "expired".into();
             handoff.resolved_at = now;
-            changed = true;
         }
     }
-    changed
+    for id in expired {
+        state.resolve_human_actions("signInHandoff", "signInHandoffId", &id, "expired");
+    }
+    true
 }
 
 fn action_conversation(state: &ProductState, marble_id: &str) -> String {

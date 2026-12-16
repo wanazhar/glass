@@ -1084,7 +1084,16 @@ impl MarbleServer {
                 "marble_token=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0",
             );
         }
-        if head.method == "GET" && path == "/api/oauth/callback" {
+        if head.method == "GET"
+            && matches!(
+                path,
+                "/api/oauth/callback"
+                    | "/api/oauth/callback/github"
+                    | "/api/oauth/callback/google-drive"
+                    | "/api/oauth/callback/gmail"
+                    | "/api/oauth/callback/google-calendar"
+            )
+        {
             return self.oauth_callback(head);
         }
         if !self.policy.authorize(head) {
@@ -8951,6 +8960,7 @@ This turn retries stopped work. Use every captured teammate result below instead
             loop {
                 std::thread::park_timeout(Duration::from_secs(60));
                 let Some(server) = weak.upgrade() else { return };
+                let _ = server.expire_connector_oauth_flows();
                 let changed = {
                     let mut state = server.lock_state();
                     let count = state.memory.recently_deleted.len();

@@ -500,7 +500,7 @@ impl PrismPool {
             SKILL_RUN => self.skill_run(&marble, root, arguments),
             CONNECTOR_LIST => self.connector_list(&marble),
             CONNECTOR_CALL => self.connector_call(&marble, arguments),
-            CONNECTOR_OAUTH_START => self.connector_oauth_start(&marble, arguments),
+            CONNECTOR_OAUTH_START => self.connector_oauth_start(&marble, scope, arguments),
             BROWSER_SIGN_IN_HANDOFF => {
                 self.browser_sign_in_handoff(&marble, root, scope, arguments)
             }
@@ -1599,7 +1599,12 @@ Task:
         ToolOutcome::ok(json!({"hits":hits}).to_string())
     }
 
-    fn connector_oauth_start(&self, marble: &PrismMarble, arguments: &Value) -> ToolOutcome {
+    fn connector_oauth_start(
+        &self,
+        marble: &PrismMarble,
+        scope: &ToolScope,
+        arguments: &Value,
+    ) -> ToolOutcome {
         let wanted = arguments["connector"].as_str().unwrap_or_default().trim();
         if wanted.is_empty() {
             return ToolOutcome::error("connector is required");
@@ -1628,7 +1633,10 @@ Task:
         if port == 0 {
             return ToolOutcome::error("the Marble HTTP listener is not ready for OAuth");
         }
-        let redirect_uri = format!("http://127.0.0.1:{port}/api/oauth/callback");
+        let provider = crate::oauth::OAuthProvider::for_connector_kind(&connector.kind)
+            .map(|provider| provider.callback_slug())
+            .unwrap_or("oauth");
+        let redirect_uri = format!("http://127.0.0.1:{port}/api/oauth/callback/{provider}");
         let (state_value, authorization_url, expires_at) =
             match crate::oauth::start_flow(store, &connector, &redirect_uri) {
                 Ok(flow) => flow,
@@ -1677,13 +1685,17 @@ Task:
                 stored.auth.message = "Finish sign-in in the inline browser frame.".into();
                 stored.updated_at = now;
             }
-            let action_conversation = scope_conversation_fallback(&state, &marble.id);
+            let action_conversation = if scope.conversation_id.is_empty() {
+                scope_conversation_fallback(&state, &marble.id)
+            } else {
+                scope.conversation_id.clone()
+            };
             state.push_human_action(
                 "connectorOAuth",
                 &format!("Connect {}", connector.name),
                 "Open the authorization page inline and approve access. The host stores tokens only in its encrypted vault.",
                 &action_conversation,
-                "",
+                &scope.task_id,
                 json!({
                     "oauthId":flow.id,
                     "connectorId":connector.id,
@@ -1710,7 +1722,122 @@ Task:
             });
             display.insert("desktopSessionId".into(), json!(session));
         }
+        self.open_connector_browser(marble, &connector.id, &flow.authorization_url);
         ToolOutcome::ok(response.to_string())
+    }
+
+    /// Open connector authorization in the same persistent headed profile the
+    /// Marble uses for governed browsing. The authorization URL itself is not
+    /// written to diagnostics or connector errors: it carries the OAuth CSRF
+    /// state, and a browser launch failure only needs a safe generic cause.
+    fn open_connector_browser(&self, marble: &PrismMarble, connector_id: &str, url: &str) {
+        let Some(browser) = self.browser.clone() else {
+            return;
+        };
+        let (profile, changed_snapshot) = {
+            let mut state = self.lock_state();
+            let mut created = false;
+            if state
+                .browser_profiles
+                .iter()
+                .all(|profile| profile.marble_id != marble.id)
+            {
+                let name = crate::accounts::default_profile_name(&marble.id);
+                if let Ok(profile) = crate::accounts::new_browser_profile(&marble.id, &name) {
+                    state.browser_profiles.push(profile);
+                    state.bump();
+                    created = true;
+                }
+            }
+            let profile = state
+                .browser_profiles
+                .iter()
+                .filter(|profile| profile.marble_id == marble.id)
+                .max_by_key(|profile| {
+                    (profile.last_used_at, profile.created_at, profile.id.clone())
+                })
+                .map(|profile| profile.path_safe_name.clone());
+            let changed = created.then(|| state.clone());
+            (profile, changed)
+        };
+        let Some(profile) = profile else {
+            return;
+        };
+        if let Some(snapshot) = changed_snapshot {
+            self.persist(&snapshot);
+        }
+        let mut options = crate::browser::BrowserSessionOptions {
+            profile: Some(profile),
+            headed: true,
+            ..Default::default()
+        };
+        if let Some(desktop) = &self.desktop {
+            desktop.ensure_background();
+            let status = desktop.api_status();
+            options.display = status
+                .get("displayId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| std::env::var("DISPLAY").ok());
+            options.xauthority = status
+                .get("xauthorityPath")
+                .and_then(Value::as_str)
+                .map(std::path::PathBuf::from)
+                .or_else(|| std::env::var_os("XAUTHORITY").map(std::path::PathBuf::from));
+        }
+        let workspace = self
+            .store
+            .as_deref()
+            .and_then(|store| store.data_dir().map(std::path::PathBuf::from))
+            .unwrap_or_else(|| std::env::temp_dir().join("glass-marble-browser"))
+            .join("host-browser")
+            .join(&marble.id);
+        if std::fs::create_dir_all(&workspace).is_err() {
+            return;
+        }
+        let state = std::sync::Arc::clone(&self.state);
+        let store = self.store.clone();
+        let events = self.events.clone();
+        let connector_id = connector_id.to_owned();
+        let url = url.to_owned();
+        std::thread::spawn(move || {
+            let result = browser.call_with_options(
+                &workspace,
+                "browser_navigate",
+                json!({"url":url}),
+                &[],
+                &options,
+            );
+            let failed = match &result {
+                Err(_) => true,
+                Ok(value) => value["isError"] == true,
+            };
+            if !failed {
+                return;
+            }
+            let snapshot = {
+                let mut guard = state.lock().unwrap_or_else(|error| error.into_inner());
+                if let Some(connector) = guard
+                    .connectors
+                    .iter_mut()
+                    .find(|connector| connector.id == connector_id)
+                {
+                    connector.auth.message =
+                        "The host browser could not open the sign-in page.".into();
+                    connector.last_error = connector.auth.message.clone();
+                    connector.updated_at = now_millis();
+                }
+                guard.bump();
+                guard.clone()
+            };
+            crate::store::persist_optional(store.as_deref(), &snapshot);
+            events.publish(
+                "",
+                "",
+                "browser.launch_failed",
+                json!({"message":"the host browser could not open the requested page"}),
+            );
+        });
     }
 
     fn browser_sign_in_handoff(

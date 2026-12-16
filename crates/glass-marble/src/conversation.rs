@@ -4748,6 +4748,39 @@ impl Conversation {
         Ok(data)
     }
 
+    fn cli_control_command(&self, call: &ToolRequest) -> Option<String> {
+        match call.name.as_str() {
+            crate::tools::CLI_START => {
+                let cli = call.arguments["cli"].as_str()?;
+                let prompt = call.arguments["prompt"].as_str()?;
+                match cli {
+                    "gh" => Some(format!("gh {prompt}")),
+                    "git" => Some(format!("git {prompt}")),
+                    "shell" => Some(prompt.to_owned()),
+                    _ => None,
+                }
+            }
+            crate::tools::CLI_SEND => {
+                let session_id = call.arguments["session"].as_str()?;
+                let text = call.arguments["text"].as_str()?;
+                let product = self.product.as_ref()?;
+                let state = product.lock().unwrap_or_else(|error| error.into_inner());
+                let record = state
+                    .cli_sessions
+                    .iter()
+                    .find(|record| record.session.id == session_id)?;
+                matches!(record.session.cli.as_str(), "gh" | "git" | "shell")
+                    .then(|| text.to_owned())
+            }
+            _ => None,
+        }
+    }
+
+    fn cli_control_risk(&self, call: &ToolRequest) -> Option<crate::control::BrowserActionRisk> {
+        self.cli_control_command(call)
+            .and_then(|command| crate::control::cli_command_risk(&command))
+    }
+
     /// Classify one governed call through marble's control layer, falling back
     /// to the host posture when no product document is attached (one-shot runs).
     fn decide(
@@ -4927,6 +4960,10 @@ impl Conversation {
             }),
             _ => risk,
         };
+        // Shell-backed coding CLIs execute gh/git/shell input directly. Their
+        // exact command evidence uses the normal approval layer even though
+        // the CLI tools themselves are built-in Marble tools.
+        let risk = risk.or_else(|| self.cli_control_risk(call));
         // Image generation is a host tool, but it is also a paid provider
         // action. Payment review is mandatory even when the active posture is
         // otherwise autonomous.
@@ -7580,6 +7617,129 @@ mod tests {
                 "Unattended must still ask for {tool}"
             );
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn cli_test_record(id: &str, cli: &str) -> crate::cli::CliSessionRecord {
+        crate::cli::CliSessionRecord {
+            session: crate::cli::CliSession {
+                id: id.into(),
+                marble_id: "marble".into(),
+                conversation_id: None,
+                task_id: None,
+                cli: cli.into(),
+                model: String::new(),
+                profile: None,
+                workspace: "/workspace".into(),
+                pane_id: None,
+                terminal_id: None,
+                status: "running".into(),
+                waiting_reason: "none".into(),
+                error: String::new(),
+                prompt_preview: String::new(),
+                result: None,
+                usage: crate::cli::CliUsage::default(),
+                quota: crate::cli::CliQuota::default(),
+                created_at: 0,
+                updated_at: 0,
+                finished_at: 0,
+            },
+            runtime: crate::cli::CliRuntime::default(),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn synthesized_shell_cli_risks_ask_through_builtin_marble_tools() {
+        let root = std::env::temp_dir().join(format!("marble-cli-control-{}", std::process::id()));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let mut conversation = control_test_conversation(
+            &root,
+            &workspace,
+            ApprovalInbox::default(),
+            EventBus::default(),
+        );
+        conversation.host = HostPolicy::denying();
+        {
+            let product = conversation.product.as_ref().unwrap().clone();
+            let mut state = product.lock().unwrap_or_else(|error| error.into_inner());
+            state.cli_sessions.push(cli_test_record("cli-gh", "gh"));
+            state
+                .cli_sessions
+                .push(cli_test_record("cli-codex", "codex"));
+        }
+        let call = |tool: &str, arguments: Value| ToolRequest {
+            session_id: "session-1".into(),
+            turn_id: value!("turn-1"),
+            call_id: "call-1".into(),
+            name: tool.into(),
+            arguments,
+        };
+
+        for (tool, arguments, category) in [
+            (
+                crate::tools::CLI_START,
+                value!({"cli":"git","workspace":"/workspace","prompt":"push --force"}),
+                "irreversible",
+            ),
+            (
+                crate::tools::CLI_START,
+                value!({"cli":"gh","workspace":"/workspace","prompt":"repo delete owner/repo"}),
+                "delete",
+            ),
+            (
+                crate::tools::CLI_START,
+                value!({"cli":"shell","workspace":"/workspace","prompt":"stripe payment_intents create"}),
+                "payment",
+            ),
+            (
+                crate::tools::CLI_START,
+                value!({"cli":"shell","workspace":"/workspace","prompt":"gh auth login"}),
+                "sign_in",
+            ),
+            (
+                crate::tools::CLI_SEND,
+                value!({"session":"cli-gh","text":"gh api repos/owner/repo -X POST"}),
+                "send_as_user",
+            ),
+        ] {
+            let call = call(tool, arguments);
+            let risk = conversation
+                .cli_control_risk(&call)
+                .expect("synthesized CLI command risk");
+            assert_eq!(risk.category, category);
+            let scope = ToolScope::new("chat-1", "task-1");
+            let (approval, _) =
+                conversation.decide(&format!("host:cli-risk-{category}"), &call, &scope, None);
+            assert_eq!(
+                approval,
+                Approval::Deny,
+                "{category} must reach the approval path even though CLI tools are built-in"
+            );
+        }
+
+        for (tool, arguments) in [
+            (
+                crate::tools::CLI_START,
+                value!({"cli":"git","workspace":"/workspace","prompt":"status"}),
+            ),
+            (
+                crate::tools::CLI_START,
+                value!({"cli":"codex","workspace":"/workspace","prompt":"rm -rf target"}),
+            ),
+            (
+                crate::tools::CLI_SEND,
+                value!({"session":"cli-codex","text":"rm -rf target"}),
+            ),
+        ] {
+            let call = call(tool, arguments);
+            assert_eq!(conversation.cli_control_risk(&call), None);
+            let scope = ToolScope::new("chat-1", "task-1");
+            let (approval, _) = conversation.decide("host:cli-ordinary", &call, &scope, None);
+            assert_eq!(approval, Approval::Approve, "ordinary CLI input stays free");
+        }
+        drop(conversation);
         let _ = std::fs::remove_dir_all(root);
     }
 

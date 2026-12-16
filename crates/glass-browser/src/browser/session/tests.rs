@@ -54,6 +54,7 @@ fn test_session(cdp: CdpClient) -> CdpBrowserSession {
         upload_root: std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap(),
         policy: BrowserPolicy::development(std::env::current_dir().unwrap()).unwrap(),
         policy_interception: None,
+        control_plane: None,
         audit_log: std::sync::Mutex::new(VecDeque::new()),
         audit_sequence: AtomicU64::new(1),
         startup_diagnostics: StartupDiagnostics::default(),

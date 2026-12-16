@@ -213,7 +213,7 @@ impl CdpBrowserSession {
         let candidate = self
             .wait_for_causal_popup(&snapshot, witness, evidence_deadline)
             .await?;
-        let ready_state = self
+        let (ready_state, popup_attached) = self
             .verify_popup_readiness(&snapshot, &candidate, evidence_deadline)
             .await?;
         *pointer = Some(point);
@@ -236,7 +236,7 @@ impl CdpBrowserSession {
                 release_ack_wait_ms,
                 topology_sequence_before_release: snapshot.sequence,
                 popup_observed_sequence: candidate.observed_sequence,
-                attached: true,
+                attached: popup_attached,
                 ready_state,
             },
         })
@@ -335,7 +335,17 @@ impl CdpBrowserSession {
         snapshot: &PopupTopologySnapshot,
         candidate: &PopupCandidate,
         deadline: tokio::time::Instant,
-    ) -> BrowserResult<String> {
+    ) -> BrowserResult<(String, bool)> {
+        if self.policy.isolate_attached_target() {
+            // Shared-browser targets are paused and network-armed by the
+            // control owner. Attaching here before that release would give
+            // this lane a Runtime capability inside a still-unreleased renderer,
+            // so owner-mediated lanes verify causality through topology only;
+            // Marble gates explicit selection on the owner's released state.
+            self.final_popup_verification(snapshot, candidate, deadline)
+                .await?;
+            return Ok(("control-release-pending".to_string(), false));
+        }
         let mut attachment = self.attach_popup(&candidate.target.id).await?;
         popup_verification_call(
             self.cdp.send_to_session(
@@ -372,7 +382,7 @@ impl CdpBrowserSession {
         self.final_popup_verification(snapshot, candidate, deadline)
             .await?;
         attachment.detach().await?;
-        Ok(ready_state)
+        Ok((ready_state, true))
     }
 
     pub(crate) async fn attach_popup(

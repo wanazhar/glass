@@ -155,6 +155,8 @@ mod batch;
 mod checkpoint;
 mod clipboard;
 mod consent;
+mod control;
+pub(crate) use control::{BrowserControlPlane, ControlLanePolicyInput};
 mod diagnostic;
 mod dialog;
 mod diff;
@@ -233,6 +235,7 @@ pub struct CdpBrowserSession {
     pub(crate) upload_root: PathBuf,
     pub(crate) policy: BrowserPolicy,
     pub(crate) policy_interception: Option<PolicyInterception>,
+    pub(crate) control_plane: Option<BrowserControlPlane>,
     pub(crate) audit_log: std::sync::Mutex<VecDeque<AuditEntry>>,
     pub(crate) audit_sequence: AtomicU64,
     pub(crate) audit_enabled: bool,
@@ -1026,7 +1029,15 @@ impl CdpBrowserSession {
             ..TopologyRegistry::default()
         }));
         let policy_arm_started = Instant::now();
-        let policy_interception = if policy.requires_network_interception() {
+        // Isolated attached lanes are owned by the shared target-control
+        // plane, which is already intercepting their exact host policy before
+        // release. A second lane-side Fetch interceptor can supersede that
+        // owner session in Chromium and weaken enforcement when the lane
+        // exits, so owner-mediated lanes deliberately do not arm their own.
+        let policy_interception = if policy.requires_network_interception()
+            && !policy.target_control_only()
+            && !policy.isolate_attached_target()
+        {
             Some(
                 PolicyInterception::start(
                     cdp.clone(),
@@ -1062,9 +1073,11 @@ impl CdpBrowserSession {
         let cdp_for_events = cdp.clone();
         // Chrome pauses auto-attached targets (for example a window.open
         // popup) until they are resumed, even without waitForDebuggerOnStart,
-        // and the opener's click never completes meanwhile. The hardened
-        // presets resume them after arming interception instead.
-        let resume_attached_targets = !policy.requires_network_interception();
+        // and the opener's click never completes meanwhile. Ordinary sessions
+        // resume them here; hardened and shared-owner sessions resume only
+        // after network interception is armed.
+        let resume_attached_targets =
+            !policy.requires_network_interception() && !policy.target_control_only();
         tokio::spawn(async move {
             loop {
                 match topology_events.recv().await {
@@ -1146,21 +1159,34 @@ impl CdpBrowserSession {
                 }
             }
         });
-        if !policy.target_control_only() {
+        let control_plane = if policy.target_control_only() {
+            let control_plane = BrowserControlPlane::start(cdp.clone());
+            cdp.send_browser(
+                "Target.setAutoAttach",
+                Some(serde_json::json!({
+                    "autoAttach": true,
+                    "waitForDebuggerOnStart": true,
+                    "flatten": true,
+                    "filter": [{"type": "page"}]
+                })),
+            )
+            .await?;
+            Some(control_plane)
+        } else {
             let _ = emulate_focus(&cdp, &session_id).await;
-            let auto_attach = Some(serde_json::json!({
-                "autoAttach": true,
-                "waitForDebuggerOnStart": policy.requires_network_interception(),
-                "flatten": true
-            }));
-            if policy.isolate_attached_target() {
-                cdp.send_to_session(&session_id, "Target.setAutoAttach", auto_attach)
-                    .await?;
-            } else {
-                cdp.send_browser("Target.setAutoAttach", auto_attach)
-                    .await?;
+            if !policy.isolate_attached_target() {
+                cdp.send_browser(
+                    "Target.setAutoAttach",
+                    Some(serde_json::json!({
+                        "autoAttach": true,
+                        "waitForDebuggerOnStart": policy.requires_network_interception(),
+                        "flatten": true
+                    })),
+                )
+                .await?;
             }
-        }
+            None
+        };
         let startup_diagnostics = StartupDiagnostics {
             launch_endpoint_ms,
             page_target_wait_ms,
@@ -1198,6 +1224,7 @@ impl CdpBrowserSession {
             upload_root: std::fs::canonicalize(std::env::current_dir()?)?,
             policy: policy.clone(),
             policy_interception,
+            control_plane,
             audit_log: std::sync::Mutex::new(VecDeque::new()),
             audit_sequence: AtomicU64::new(1),
             startup_diagnostics,
@@ -1470,6 +1497,9 @@ impl CdpBrowserSession {
         }
         if let Some(interception) = self.policy_interception.take() {
             interception.shutdown().await;
+        }
+        if let Some(control_plane) = self.control_plane.take() {
+            control_plane.shutdown().await;
         }
         self.cdp.close().await;
         let shutdown_result = if let Some(process) = self.chrome.as_mut() {

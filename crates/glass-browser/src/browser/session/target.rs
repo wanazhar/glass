@@ -153,7 +153,13 @@ impl CdpBrowserSession {
     /// but does not become the active target automatically.
     pub async fn create_target(&self, url: &str) -> BrowserResult<PageTargetInfo> {
         let url = normalize_url(url);
-        self.policy.require_url(&url).await?;
+        // Attached shared-browser lanes create new roots as blank paused
+        // targets so the owner can arm interception before any document
+        // network request. A blank target itself uses no network; the owner
+        // validates and performs the real initial navigation before release.
+        if !(self.policy.isolate_attached_target() && url == "about:blank") {
+            self.policy.require_url(&url).await?;
+        }
         let result = self
             .cdp
             .send_browser("Target.createTarget", Some(serde_json::json!({"url": url})))
@@ -197,7 +203,17 @@ impl CdpBrowserSession {
         let current_url = current_target["url"]
             .as_str()
             .ok_or("page target returned no URL")?;
-        self.policy.require_existing_target_url(current_url)?;
+        // Shared-browser lanes can observe a control-mediated target while
+        // its first navigation is between the blank document and committed
+        // origin. Marble only forwards selection after the owner reports the
+        // target released and network interception armed, so the transitional
+        // empty/blank URL is safe; subsequent document and subresource
+        // requests remain owner-enforced before they reach the network.
+        if !(self.policy.isolate_attached_target()
+            && (current_url.is_empty() || current_url == "about:blank"))
+        {
+            self.policy.require_existing_target_url(current_url)?;
+        }
         let attached = self
             .cdp
             .send_browser(

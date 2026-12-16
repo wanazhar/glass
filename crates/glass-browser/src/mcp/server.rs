@@ -44,10 +44,10 @@ use crate::browser::runtime::BrowserRuntimeSession;
 use crate::browser::session::KnowledgeLookupContext;
 use crate::browser::session::{
     ActionContractError, ActionKind, ActionOutcome, ActionVerificationError, BatchMode, BatchStep,
-    BrowserResult, CdpBrowserSession, CheckpointV1, DownloadError, KnowledgeConfidence,
-    KnowledgeLookupOptions, KnowledgeObservationMode, KnowledgeObservationReport,
-    KnowledgeProfileScope, KnowledgeStore, Locator, PopupClickError, PreflightAction,
-    ReconciliationOptions, SemanticIntentExecutionRequest, SemanticIntentRequest,
+    BrowserResult, CdpBrowserSession, CheckpointV1, ControlLanePolicyInput, DownloadError,
+    KnowledgeConfidence, KnowledgeLookupOptions, KnowledgeObservationMode,
+    KnowledgeObservationReport, KnowledgeProfileScope, KnowledgeStore, Locator, PopupClickError,
+    PreflightAction, ReconciliationOptions, SemanticIntentExecutionRequest, SemanticIntentRequest,
     SemanticObservationLevel, SessionOptions, SessionSnapshotStore, StructuredExtractionRequest,
     TargetError, VerificationPredicate, VisualCaptureOptions, VisualClip, VisualFormat,
     WaitCondition, WaitTimeout, default_knowledge_store_path, default_session_snapshot_path,
@@ -74,6 +74,9 @@ use crate::workspace::{WorkspaceId, WorkspaceStore};
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 const MCP_PROTOCOL_VERSION_ELICITATION: &str = "2025-11-25";
 const BROWSER_ENDPOINT_METHOD: &str = "glass/browserEndpoint";
+const CONTROL_REGISTER_LANE_METHOD: &str = "glass/control/registerLane";
+const CONTROL_UNREGISTER_LANE_METHOD: &str = "glass/control/unregisterLane";
+const CONTROL_TARGET_STATE_METHOD: &str = "glass/control/targetState";
 const MAX_HEADER_BYTES: usize = 8 * 1024;
 const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
@@ -1034,6 +1037,18 @@ where
             }
             continue;
         }
+        if matches!(
+            request.method.as_str(),
+            CONTROL_REGISTER_LANE_METHOD
+                | CONTROL_UNREGISTER_LANE_METHOD
+                | CONTROL_TARGET_STATE_METHOD
+        ) {
+            if !request.id.is_notification() {
+                let response = control_plane_response(&request, &session).await;
+                send_response(&outbound_tx, response, format).await?;
+            }
+            continue;
+        }
 
         let is_host_tool = request.method == "tools/call"
             && request
@@ -1380,6 +1395,150 @@ where
     match cleanup_error {
         Some(error) => Err(error.into()),
         None => Ok(()),
+    }
+}
+
+fn control_param_string<'a>(params: &'a Value, key: &str) -> Result<&'a str, String> {
+    params[key]
+        .as_str()
+        .filter(|value| !value.is_empty() && value.len() <= 4096)
+        .ok_or_else(|| format!("control-plane request requires a bounded string `{key}`"))
+}
+
+fn control_param_strings(params: &Value, key: &str) -> Result<Vec<String>, String> {
+    let values = params[key]
+        .as_array()
+        .ok_or_else(|| format!("control-plane request requires an array `{key}`"))?;
+    if values.len() > 128 {
+        return Err(format!("control-plane `{key}` is limited to 128 entries"));
+    }
+    values
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|host| !host.is_empty() && host.len() <= 512)
+                .map(str::to_owned)
+                .ok_or_else(|| format!("control-plane `{key}` entries must be bounded strings"))
+        })
+        .collect()
+}
+
+async fn control_plane_response(
+    request: &JsonRpcRequest,
+    session: &Arc<Mutex<Option<CdpBrowserSession>>>,
+) -> JsonRpcResponse {
+    let invalid = |message: String| error_response(request.id.response_value(), -32602, message);
+    let unavailable =
+        |message: String| error_response(request.id.response_value(), -32000, message);
+    let session = session.lock().await;
+    let Some(session) = session.as_ref() else {
+        return unavailable("browser session has not started".into());
+    };
+    let Some(control) = session.control_plane() else {
+        return unavailable("browser control plane is not active for this session".into());
+    };
+    let params = &request.params;
+    if !params.is_object() {
+        return invalid("control-plane request params must be an object".into());
+    }
+    match request.method.as_str() {
+        CONTROL_REGISTER_LANE_METHOD => {
+            let parsed = (|| {
+                let lane_id = control_param_string(params, "laneId")?.to_owned();
+                let root_target_id = control_param_string(params, "rootTargetId")?.to_owned();
+                let policy = &params["policy"];
+                if !policy.is_object() {
+                    return Err("control-plane lane registration requires a policy object".into());
+                }
+                let preset = policy["preset"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .map(Some)
+                    .unwrap_or(None);
+                let allowed_hosts = control_param_strings(policy, "allowedHosts")?;
+                let denied_hosts = control_param_strings(policy, "deniedHosts")?;
+                let initial_url = match params["initialUrl"].as_str() {
+                    Some(url) if !url.is_empty() && url.len() <= 8192 => Some(url.to_owned()),
+                    Some(_) => {
+                        return Err(
+                            "control-plane `initialUrl` must be a nonempty bounded string".into(),
+                        );
+                    }
+                    None => None,
+                };
+                Ok((
+                    lane_id,
+                    root_target_id,
+                    ControlLanePolicyInput {
+                        preset,
+                        allowed_hosts,
+                        denied_hosts,
+                        initial_url,
+                    },
+                ))
+            })();
+            let (lane_id, root_target_id, input) = match parsed {
+                Ok(parsed) => parsed,
+                Err(error) => return invalid(error),
+            };
+            let workspace_root = session.policy().workspace_root().to_path_buf();
+            match control
+                .register_lane(&lane_id, &root_target_id, input, &workspace_root)
+                .await
+            {
+                Ok(()) => success_response(
+                    request.id.response_value(),
+                    json!({
+                        "registered": true,
+                        "laneId": lane_id,
+                        "rootTargetId": root_target_id,
+                        "released": true
+                    }),
+                ),
+                Err(error) => unavailable(error),
+            }
+        }
+        CONTROL_UNREGISTER_LANE_METHOD => {
+            let lane_id = match control_param_string(params, "laneId") {
+                Ok(lane_id) => lane_id.to_owned(),
+                Err(error) => return invalid(error),
+            };
+            match control.unregister_lane(&lane_id).await {
+                Ok(closed_targets) => success_response(
+                    request.id.response_value(),
+                    json!({
+                        "unregistered": true,
+                        "laneId": lane_id,
+                        "closedTargets": closed_targets
+                    }),
+                ),
+                Err(error) => unavailable(error),
+            }
+        }
+        CONTROL_TARGET_STATE_METHOD => {
+            let parsed = (|| {
+                let lane_id = control_param_string(params, "laneId")?.to_owned();
+                let target_id = control_param_string(params, "targetId")?.to_owned();
+                Ok((lane_id, target_id))
+            })();
+            let (lane_id, target_id) = match parsed {
+                Ok(parsed) => parsed,
+                Err(error) => return invalid(error),
+            };
+            match control.target_state(&lane_id, &target_id).await {
+                Ok(state) => success_response(
+                    request.id.response_value(),
+                    json!({
+                        "laneId": lane_id,
+                        "targetId": target_id,
+                        "state": state
+                    }),
+                ),
+                Err(error) => unavailable(error),
+            }
+        }
+        _ => unavailable("unknown control-plane method".into()),
     }
 }
 

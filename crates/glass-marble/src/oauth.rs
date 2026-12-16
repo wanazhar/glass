@@ -440,6 +440,24 @@ fn access_token(
     Ok((provider, secret.access_token.clone()))
 }
 
+/// Host-internal access to a managed connector token. The bytes stay inside
+/// the host process; callers use them for provider polling and never persist
+/// or return them.
+pub(crate) fn connector_access_token(
+    store: &StateStore,
+    connector: &Connector,
+) -> Result<String, String> {
+    access_token(store, connector).map(|(_, token)| {
+        glass_redaction::register_exact_secret(&token);
+        token
+    })
+}
+
+/// Vault key used for one managed connector's OAuth secret.
+pub(crate) fn oauth_credential_id(connector_id: &str) -> String {
+    credential_id(connector_id)
+}
+
 fn authorized_json(
     method: reqwest::Method,
     url: &str,

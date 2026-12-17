@@ -581,6 +581,13 @@ impl DeliveryTracker {
         if !settings.quiet_hours.allows(&notification.event, now) {
             return Some("quiet hours");
         }
+        // A frustrated owner is not a notification surface: routine news and
+        // settled chatter hold and batch instead of pinging, while approvals
+        // and failures — the genuinely urgent — always pass.
+        if !is_urgent(&notification.event) && crate::affect::holds_non_urgent(now) {
+            crate::affect::hold_ping(&notification.event, &notification.title, now);
+            return Some("the owner is frustrated");
+        }
         if settings.dedupe_seconds == 0 {
             return None;
         }

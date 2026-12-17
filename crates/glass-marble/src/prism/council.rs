@@ -1045,6 +1045,14 @@ impl PrismPool {
             if marble.id != "lead" {
                 return ToolOutcome::error("only Lead may convene a council");
             }
+            // Urgency skips councils outright: when the owner is in a hurry
+            // the convene never starts, and the outcome tells the model to
+            // answer directly instead of spending the round on process.
+            if crate::affect::urgent_now(crate::worker::now_millis()) {
+                return ToolOutcome::error(
+                    "the owner is in a hurry right now; answer directly and skip the council",
+                );
+            }
             let question = arguments["question"].as_str().unwrap_or_default();
             let members = match parse_members(arguments.get("members")) {
                 Ok(members) => members,

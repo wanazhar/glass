@@ -114,6 +114,10 @@ fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
+fn default_read_mood() -> bool {
+    true
+}
+
 /// A watched process completion reported by one scoped Core runtime. These
 /// are memory-only because the watched child belongs to that live runtime; a
 /// host restart starts a new runtime rather than resuming the process watch.
@@ -1024,6 +1028,14 @@ pub struct ProductState {
         skip_serializing_if = "crate::learning::LearningState::is_empty"
     )]
     pub learning: crate::learning::LearningState,
+    /// The owner's decaying mood: the only affect evidence the durable
+    /// document carries. Readings themselves stay in the local affect.jsonl.
+    #[serde(default, skip_serializing_if = "crate::affect::MoodState::is_empty")]
+    pub mood: crate::affect::MoodState,
+    /// The "Read my mood" setting: owner-only, on by default. When off, no
+    /// message is scored at all and no readings are written.
+    #[serde(default = "default_read_mood")]
+    pub read_mood: bool,
     /// Saved prompts on a schedule.
     #[serde(default)]
     pub routines: RoutineState,
@@ -1742,7 +1754,11 @@ impl ProductState {
                 skill_id: None,
                 result: result.into(),
                 signals: crate::learning::TaskOutcomeSignals {
-                    owner_frustration: 0.0,
+                    // The owner's decayed frustration at the moment the task
+                    // settles is the affect signal outcomes carry (C3). Positive
+                    // feedback pulls the mood — and so the signal — toward zero,
+                    // which is exactly the success evidence the brief records.
+                    owner_frustration: self.mood.frustration_now(now),
                     redo_requested,
                     approvals_denied,
                     retries,

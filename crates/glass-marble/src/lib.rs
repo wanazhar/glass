@@ -10,6 +10,7 @@
 
 pub mod accounts;
 pub mod activity;
+pub mod affect;
 pub mod attachments;
 pub mod browser;
 pub(crate) mod browser_challenge;

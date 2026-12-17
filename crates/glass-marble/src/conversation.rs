@@ -3339,6 +3339,17 @@ impl Conversation {
             {
                 instructions.push_str(&learned);
             }
+            // The affect policy is one quiet line beside the memory lines:
+            // it steers how Marble answers, it is never a surface of its own,
+            // and the owner never sees it.
+            if let Some(mood_line) =
+                crate::affect::instruction_line(&state, crate::worker::now_millis())
+            {
+                if !instructions.is_empty() {
+                    instructions.push('\n');
+                }
+                instructions.push_str(&mood_line);
+            }
             agent["instructions"] = value!(instructions);
         }
         let configure = self.client.request(

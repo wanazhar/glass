@@ -284,6 +284,29 @@ fn run_tick_with_browser(
             tracing::info!(path = %path.display(), "wrote the daily product-state backup");
         }
     }
+    // Pings held back while the owner was frustrated flush as one batched
+    // note once the mood recovers or the oldest has waited long enough. The
+    // batch is itself non-urgent, so a still-frustrated owner simply keeps
+    // holding it through the ordinary suppression path.
+    if let Some(held) = crate::affect::flush_due(now) {
+        let count = held.len();
+        let titles = held
+            .iter()
+            .map(|(_, title)| title.clone())
+            .take(3)
+            .collect::<Vec<_>>()
+            .join("; ");
+        notifications.push(Notification::new(
+            "settled",
+            format!(
+                "{count} update{} while you were busy",
+                if count == 1 { "" } else { "s" }
+            ),
+            titles,
+            "",
+            "",
+        ));
+    }
     for notification in notifications {
         notify::spawn_delivery(
             snapshot.notifications.clone(),

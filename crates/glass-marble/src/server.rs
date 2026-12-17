@@ -972,6 +972,46 @@ pub struct MarbleServer {
     tls: Option<Arc<crate::tls::TlsIdentity>>,
 }
 
+/// Which conversation one owner-typed message belongs to, for the correction
+/// and affect passes that both key off it. Mirrors the admission routing:
+/// Everyone posts live in the shared conversation, explicit ids win, then the
+/// thread, then the addressed marble's own conversation.
+fn resolve_owner_conversation(
+    server: &MarbleServer,
+    path: &str,
+    parsed: &Value,
+    explicit_marble: Option<&str>,
+) -> String {
+    if path == "/api/everyone" {
+        return crate::everyone::EVERYONE_CONVERSATION.to_string();
+    }
+    if let Some(conversation) = parsed
+        .get("conversationId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    {
+        return conversation.to_string();
+    }
+    let state = server.lock_state();
+    if let Some(thread) = parsed
+        .get("thread_id")
+        .or_else(|| parsed.get("threadId"))
+        .and_then(Value::as_str)
+        .and_then(|id| state.threads.iter().find(|thread| thread.id == id))
+    {
+        return thread.conversation_id.clone();
+    }
+    explicit_marble
+        .and_then(|marble| {
+            state
+                .prism
+                .get(marble)
+                .map(|marble| marble.conversation_id.clone())
+        })
+        .filter(|id| !id.is_empty())
+        .unwrap_or_default()
+}
+
 fn split_bytes<'a>(input: &'a [u8], needle: &[u8]) -> Vec<&'a [u8]> {
     let mut parts = Vec::new();
     let mut start = 0;
@@ -6046,14 +6086,92 @@ impl MarbleServer {
         )
     }
 
+    /// Score one owner-typed message in parallel with the turn it starts.
+    /// Every client send path funnels through here, so the pass covers typed
+    /// messages, follow-ups, swarm dispatches, Everyone posts, and steers —
+    /// all of which are the owner's own typing. Inbound channel messages from
+    /// other people never reach these routes, so they are never scored.
+    /// Returns whether the reading shows high frustration aimed at the
+    /// assistant, which relaxes correction capture for the same message.
+    fn score_owner_affect(
+        &self,
+        path: &str,
+        parsed: &Value,
+        client: Option<&crate::state::ClientMessage>,
+    ) -> bool {
+        let Some(text) = parsed
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        else {
+            return false;
+        };
+        let marbles = parsed
+            .get("marbles")
+            .and_then(Value::as_array)
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let explicit_marble = parsed
+            .get("marbleId")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| marbles.first().cloned());
+        let conversation_id =
+            resolve_owner_conversation(self, path, parsed, explicit_marble.as_deref());
+        let entry_id = client
+            .map(|client| client.entry_id.clone())
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(crate::next_request_id);
+        let now = now_millis();
+        let data_dir = self
+            .store
+            .as_ref()
+            .and_then(|store| store.data_dir().map(std::path::Path::to_path_buf));
+        let reading = {
+            let mut state = self.lock_state();
+            let reading = crate::affect::score_owner_message(
+                &mut state,
+                data_dir.as_deref(),
+                &entry_id,
+                text,
+                &conversation_id,
+                now,
+            );
+            if reading.is_some() {
+                state.bump();
+            }
+            reading
+        };
+        reading.is_some_and(|reading| {
+            reading.frustration >= crate::affect::FRUSTRATION_HIGH
+                && reading.target == crate::affect::AffectTarget::Assistant
+        })
+    }
+
     fn capture_owner_correction(
         &self,
         path: &str,
         parsed: &Value,
         client: Option<&crate::state::ClientMessage>,
+        frustrated: bool,
     ) -> Option<OwnerCorrectionCapture> {
         let text = parsed.get("text").and_then(Value::as_str)?.trim();
-        let correction = crate::memory::detect_correction(text)?;
+        // Frustration at the assistant relaxes detection: the affect reading
+        // is itself the behavioural evidence strict detection asks for, so the
+        // correction the owner is plainly stating does not fall on the floor.
+        let correction = crate::memory::detect_correction(text).or_else(|| {
+            if frustrated {
+                crate::memory::detect_correction_frustrated(text)
+            } else {
+                None
+            }
+        })?;
         let thread_id = parsed
             .get("thread_id")
             .or_else(|| parsed.get("threadId"))
@@ -6073,35 +6191,16 @@ impl MarbleServer {
             .and_then(Value::as_str)
             .map(str::to_owned)
             .or_else(|| marbles.first().cloned());
-        let (conversation_id, team_scope) = {
+        let team_scope = {
             let state = self.lock_state();
             let thread =
                 thread_id.and_then(|id| state.threads.iter().find(|thread| thread.id == id));
-            let team_scope = path == "/api/everyone"
+            path == "/api/everyone"
                 || marbles.len() > 1
-                || thread.is_some_and(|thread| thread.group.is_some());
-            let conversation_id = if path == "/api/everyone" {
-                crate::everyone::EVERYONE_CONVERSATION.to_string()
-            } else if let Some(conversation) = parsed
-                .get("conversationId")
-                .and_then(Value::as_str)
-                .filter(|id| !id.is_empty())
-            {
-                conversation.to_string()
-            } else if let Some(thread) = thread {
-                thread.conversation_id.clone()
-            } else if let Some(marble) = explicit_marble.as_deref() {
-                state
-                    .prism
-                    .get(marble)
-                    .map(|marble| marble.conversation_id.clone())
-                    .filter(|id| !id.is_empty())
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            };
-            (conversation_id, team_scope)
+                || thread.is_some_and(|thread| thread.group.is_some())
         };
+        let conversation_id =
+            resolve_owner_conversation(self, path, parsed, explicit_marble.as_deref());
         let owner = if team_scope {
             String::new()
         } else {
@@ -6243,7 +6342,8 @@ impl MarbleServer {
             Err(_) => return Response::error(400, "invalid_json"),
         };
         let send_corrected = |client: Option<crate::state::ClientMessage>| {
-            let capture = self.capture_owner_correction(path, &parsed, client.as_ref());
+            let frustrated = self.score_owner_affect(path, &parsed, client.as_ref());
+            let capture = self.capture_owner_correction(path, &parsed, client.as_ref(), frustrated);
             let mut response = send(client);
             self.settle_owner_correction_capture(capture, &mut response);
             response
@@ -10894,6 +10994,7 @@ impl MarbleServer {
             "autonomy": autonomy,
             "browserRestricted": state.control.browser_restricted,
             "confinement": state.control.confinement,
+            "readMood": state.read_mood,
             "execution": {
                 "mode": "ownerMachine",
                 "sandbox": if state.control.confinement { "on" } else { "off" },
@@ -10945,6 +11046,13 @@ impl MarbleServer {
             }
             if let Some(restricted) = parsed.get("browserRestricted").and_then(Value::as_bool) {
                 state.control.browser_restricted = restricted;
+            }
+            if let Some(read_mood) = parsed.get("readMood").and_then(Value::as_bool) {
+                // The "Read my mood" toggle is owner-only by construction: the
+                // settings routes sit behind the owner-authenticated control
+                // surface, and no marble or channel role can reach them.
+                state.read_mood = read_mood;
+                crate::affect::prime(&state);
             }
             if let Some(confinement) = parsed.get("confinement").and_then(Value::as_bool) {
                 state.control.confinement = confinement;
@@ -12599,7 +12707,9 @@ This turn retries stopped work. Use every captured teammate result below instead
                 map.entry("marbleId").or_insert_with(|| json!(marble_id));
             }
         }
-        let correction_capture = self.capture_owner_correction("/api/turns/steer", &parsed, None);
+        let steer_frustrated = self.score_owner_affect("/api/turns/steer", &parsed, None);
+        let correction_capture =
+            self.capture_owner_correction("/api/turns/steer", &parsed, None, steer_frustrated);
         let request = SteerRequest {
             conversation_id: conversation_id.clone(),
             task_id: task_id.clone(),

@@ -37,8 +37,6 @@
 	<true/>
 	<key>MarbleGitCommit</key>
 	<string>$(MARBLE_GIT_COMMIT)</string>
-	<key>MarbleSourceTree</key>
-	<string>$(MARBLE_SOURCE_TREE)</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

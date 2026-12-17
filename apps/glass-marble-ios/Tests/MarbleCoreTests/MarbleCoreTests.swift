@@ -156,31 +156,6 @@ final class FixtureDecodeTests: XCTestCase {
         XCTAssertEqual(health.build?.gitCommitShort, "6e211232b75e")
     }
 
-    func testHostVersionWarnsOnlyWhenKnownCommitsDiffer() {
-        let first = "198e346cc960afc2dc17d1f39f2db93a124d55de"
-        let second = String(first.dropLast()) + "1"
-        let build = MarbleHealth.Build(version: "0.3.14", gitCommit: first, gitCommitShort: "198e346c")
-        XCTAssertFalse(build.differs(from: nil))
-        XCTAssertFalse(build.differs(from: "$(MARBLE_GIT_COMMIT)"))
-        XCTAssertFalse(build.differs(from: "198E346"))
-        XCTAssertFalse(build.differs(from: first.uppercased()))
-        XCTAssertTrue(build.differs(from: second))
-        var merge = build
-        merge.equivalentGitCommit = second
-        XCTAssertFalse(merge.differs(from: second))
-
-        // Squash-merged commits differ in commit SHA but share the same sourceTree hash.
-        let treeA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        let treeB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-        var squashed = build
-        squashed.sourceTree = treeA
-        XCTAssertFalse(squashed.differs(from: second, appSourceTree: treeA.uppercased()))
-        XCTAssertTrue(squashed.differs(from: first, appSourceTree: treeB))
-        // Unexpanded build setting falls back to commit comparison.
-        XCTAssertTrue(squashed.differs(from: second, appSourceTree: "$(MARBLE_SOURCE_TREE)"))
-        XCTAssertFalse(squashed.differs(from: first, appSourceTree: "$(MARBLE_SOURCE_TREE)"))
-    }
-
     func testLeanStateDecodes() throws {
         let state = try decode(MarbleState.self, "state-lean.json")
         XCTAssertFalse(state.conversations.isEmpty)

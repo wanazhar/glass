@@ -2232,26 +2232,6 @@ struct MarbleHealth: Decodable, Equatable {
         var version: String
         var gitCommit: String
         var gitCommitShort: String
-        var equivalentGitCommit: String? = nil
-        var sourceTree: String? = nil
-
-        private func fullCommit(_ value: String?) -> String? {
-            guard let value = value?.lowercased(), [40, 64].contains(value.utf8.count),
-                  value.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
-            else { return nil }
-            return value
-        }
-
-        var commitID: String? { fullCommit(gitCommit) }
-        var sourceTreeID: String? { fullCommit(sourceTree) }
-
-        func differs(from appCommit: String?, appSourceTree: String? = nil) -> Bool {
-            if let appTree = fullCommit(appSourceTree), let hostTree = sourceTreeID {
-                return appTree != hostTree
-            }
-            guard let app = fullCommit(appCommit), let host = commitID else { return false }
-            return app != host && app != fullCommit(equivalentGitCommit)
-        }
     }
 
     struct RuntimeHealth: Decodable, Equatable {

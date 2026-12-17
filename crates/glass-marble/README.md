@@ -147,8 +147,7 @@ curl -sS http://127.0.0.1:4783/healthz | python3 -c 'import json,sys; print(json
 git rev-parse HEAD
 ```
 
-`build` always includes `version`, `gitCommit`, and `gitCommitShort`; builds
-from this checkout normally add `sourceTree` and may add `equivalentGitCommit`.
+`build` always includes `version`, `gitCommit`, and `gitCommitShort`.
 `gitCommit` is the full SHA and `gitCommitShort` its first 12 characters; compare
 `gitCommit` to the checkout's HEAD. `/healthz` needs no token and includes the
 build even when health is 503.

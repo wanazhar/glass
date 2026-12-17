@@ -2052,6 +2052,18 @@ fn trim_correction_rule(text: &str) -> String {
 /// Ordinary work instructions ("delete this file", "navigate to …") are not
 /// memory just because they are imperative.
 pub fn detect_correction(text: &str) -> Option<OwnerCorrection> {
+    detect_correction_with(text, true)
+}
+
+/// The frustration-relaxed pass. Strict detection demands a behavioural token
+/// so casual imperatives do not become rules; when the owner is demonstrably
+/// frustrated at the assistant, the frustration itself is the behavioural
+/// evidence, and bare imperatives capture without the token requirement.
+pub fn detect_correction_frustrated(text: &str) -> Option<OwnerCorrection> {
+    detect_correction_with(text, false)
+}
+
+fn detect_correction_with(text: &str, require_token_match: bool) -> Option<OwnerCorrection> {
     if parse_command(text).is_some() {
         return None;
     }
@@ -2104,7 +2116,7 @@ pub fn detect_correction(text: &str) -> Option<OwnerCorrection> {
         if IMPERATIVE_PREFIXES
             .iter()
             .any(|prefix| lowered.starts_with(prefix))
-            && correction_token_match(&lowered)
+            && (!require_token_match || correction_token_match(&lowered))
         {
             return Some(OwnerCorrection {
                 rule: bounded(&trim_correction_rule(&candidate), MAX_FACT_CHARS),
@@ -2117,7 +2129,7 @@ pub fn detect_correction(text: &str) -> Option<OwnerCorrection> {
             || lowered.starts_with("u don't need to ")
             || lowered.starts_with("u dont need to ")
             || lowered.starts_with("no need to "))
-            && correction_token_match(&lowered)
+            && (!require_token_match || correction_token_match(&lowered))
         {
             return Some(OwnerCorrection {
                 rule: bounded(&trim_correction_rule(&candidate), MAX_FACT_CHARS),

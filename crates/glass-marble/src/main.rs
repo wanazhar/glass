@@ -657,6 +657,19 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     // host that never swarms pays nothing for it, and each marble keeps a
     // workspace and session of its own.
     let prism_factory: Arc<dyn Fn() -> Command + Send + Sync> = Arc::new(runtime_factory(cli));
+    // The affect pass reads its startup mood from durable state and wires the
+    // cheap-model fallback for ambiguous readings. The fallback borrows the
+    // same runtime command shape as everything else; scoring itself is
+    // deterministic host code and never waits on it.
+    glass_marble::affect::prime(&state.lock().unwrap_or_else(|error| error.into_inner()));
+    glass_marble::affect::init_classifier(
+        Arc::new(runtime_factory(cli)),
+        cwd.to_path_buf(),
+        sessions_dir(data_dir).join("affect"),
+        data_dir.to_path_buf(),
+        Arc::clone(&state),
+        Some(Arc::clone(&store)),
+    );
     let mut prism_pool = PrismPool::new(glass_marble::prism::PrismPoolParts {
         factory: prism_factory,
         core_binary: Some(binary.clone()),

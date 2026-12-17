@@ -3107,7 +3107,13 @@ impl PrismPool {
         let mut pending_handoffs = VecDeque::new();
         // Explicitly selected responders keep their places. Handoffs can fill
         // the rest of the same four-turn budget used by ordinary group chats.
-        let turn_budget = route.map_or(4, |route| route.ids.len().max(4));
+        let mut turn_budget = route.map_or(4, |route| route.ids.len().max(4));
+        // The affect policy caps group and Everyone rounds at two turns while
+        // the owner is frustrated: long multi-marble exchanges are exactly the
+        // plumbing a frustrated owner should never have to wait through.
+        if crate::affect::holds_non_urgent(crate::worker::now_millis()) {
+            turn_budget = turn_budget.min(2);
+        }
         let recovered_batch = retry
             .map(|task| self.stopped_retry_context(&task.id))
             .filter(|context| !context.is_empty());

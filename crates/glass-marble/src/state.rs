@@ -1395,12 +1395,20 @@ impl ProductState {
         self.deleted_chats.len() != count
     }
     pub fn record_failure(&mut self, conversation_id: &str, task_id: &str, error: &str) {
+        let failure = crate::failure::FailureInfo::of(error);
+        tracing::error!(
+            conversation_id = %conversation_id,
+            task_id = %task_id,
+            category = %failure.category,
+            detail = %crate::failure::log_detail(error),
+            "marble turn failed"
+        );
         self.push_transcript(TranscriptEntry {
             conversation_id: conversation_id.into(),
             task_id: task_id.into(),
             kind: "failure".into(),
             text: crate::failure::MESSAGE.into(),
-            failure: Some(crate::failure::FailureInfo::of(error)),
+            failure: Some(failure),
             at: crate::worker::now_millis(),
             ..Default::default()
         });

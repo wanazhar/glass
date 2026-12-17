@@ -1204,6 +1204,33 @@ fn require_scoped_credentials(expected: bool, init: &Value) -> Result<(), Marble
     Ok(())
 }
 
+fn runtime_rpc_message(error: &glass_runtime_client::protocol::RpcError) -> String {
+    let kind = error.data["kind"]
+        .as_str()
+        .filter(|kind| {
+            matches!(
+                *kind,
+                "protocol"
+                    | "unsupported_method"
+                    | "invalid_input"
+                    | "busy"
+                    | "limit"
+                    | "authentication"
+                    | "provider"
+                    | "operation"
+            )
+        })
+        .unwrap_or("operation");
+    format!(
+        "runtime error {} kind={}: {}",
+        error.code, kind, error.message
+    )
+}
+
+fn runtime_rpc_error(error: glass_runtime_client::protocol::RpcError) -> MarbleError {
+    MarbleError::Protocol(runtime_rpc_message(&error))
+}
+
 #[cfg(unix)]
 impl Drop for ScopedCoreConfig {
     fn drop(&mut self) {
@@ -2405,12 +2432,7 @@ impl Conversation {
                 let Incoming::Response { result, .. } = incoming else {
                     unreachable!()
                 };
-                let result = result.map_err(|error| {
-                    MarbleError::Protocol(format!(
-                        "runtime error {}: {}",
-                        error.code, error.message
-                    ))
-                })?;
+                let result = result.map_err(runtime_rpc_error)?;
                 return Ok(
                     result["active"].as_bool() == Some(true) || result["watches"].as_bool() == Some(true),
                 );
@@ -2690,7 +2712,7 @@ impl Conversation {
         }
         let reason = match result {
             Ok(_) => "runtime did not accept the correction".to_string(),
-            Err(error) => format!("runtime error {}: {}", error.code, error.message),
+            Err(error) => runtime_rpc_message(&error),
         };
         self.publish(
             "steer_rejected",
@@ -4003,12 +4025,7 @@ impl Conversation {
                     if id.as_str() == Some(expected) {
                         self.publish_reasoning_end(&mut reasoning_started);
                         self.consume_response(&mut auxiliary, expected, &result);
-                        return result.map_err(|error| {
-                            MarbleError::Protocol(format!(
-                                "runtime error {}: {}",
-                                error.code, error.message
-                            ))
-                        });
+                        return result.map_err(runtime_rpc_error);
                     }
                     let text = id
                         .as_str()
@@ -5602,12 +5619,7 @@ impl Conversation {
                             "unexpected runtime response id {id:?}"
                         )));
                     }
-                    return result.map_err(|error| {
-                        MarbleError::Protocol(format!(
-                            "runtime error {}: {}",
-                            error.code, error.message
-                        ))
-                    });
+                    return result.map_err(runtime_rpc_error);
                 }
                 Incoming::Event(mut event) => {
                     redact_tool_event(&mut event);

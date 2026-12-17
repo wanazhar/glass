@@ -2712,7 +2712,7 @@ impl Conversation {
         }
         let reason = match result {
             Ok(_) => "runtime did not accept the correction".to_string(),
-            Err(error) => runtime_rpc_message(&error),
+            Err(error) => runtime_rpc_message(error),
         };
         self.publish(
             "steer_rejected",

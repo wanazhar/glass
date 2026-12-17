@@ -1531,7 +1531,13 @@ fn repair_legacy_metadata_credentials(
     let Some(object) = p.as_object() else {
         return;
     };
-    if object.contains_key("connection") || object.contains_key("apiKeyEnv") {
+    if object
+        .get("connection")
+        .is_some_and(|value| !value.is_null())
+        || object
+            .get("apiKeyEnv")
+            .is_some_and(|value| !value.is_null())
+    {
         return;
     }
     if !object.contains_key("provider") || !object.contains_key("baseUrl") {
@@ -1542,8 +1548,12 @@ fn repair_legacy_metadata_credentials(
         if let Some(connection) =
             matching_connection(&store, &cfg.provider, &cfg.base_url, &cfg.model)
         {
+            let provider = cfg.provider.clone();
+            let base_url = cfg.base_url.clone();
             let model = cfg.model.clone();
             crate::auth::configure(cfg, connection);
+            cfg.provider = provider;
+            cfg.base_url = base_url;
             cfg.model = model;
             return;
         }
@@ -2058,7 +2068,7 @@ pub fn serve(cfg: config::Config) -> Result<(), String> {
             if text_blocks {
                 initialization["capabilities"]["textBlockBoundaries"] = json!(true);
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             if crate::auth::broker::connected() {
                 initialization["capabilities"]["scopedCredentials"] = json!(true);
             }

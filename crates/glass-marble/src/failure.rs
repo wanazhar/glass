@@ -28,8 +28,22 @@ pub struct FailureInfo {
 impl FailureInfo {
     pub fn of(error: &str) -> Self {
         let normalized = error.to_lowercase();
-        let category = if missing_connection(&normalized) {
+        let kind = runtime_kind(&normalized);
+        let category = if missing_connection(&normalized) || kind == Some("authentication") {
             "not_connected"
+        } else if kind == Some("provider") {
+            if normalized.contains("timed out") || normalized.contains("timeout") {
+                "timeout"
+            } else if ["network", "connection", "transport", "broken pipe", "eof"]
+                .iter()
+                .any(|word| normalized.contains(word))
+            {
+                "network"
+            } else {
+                "provider_rejected"
+            }
+        } else if kind.is_some() || internal_engine_error(&normalized) {
+            "engine_protocol"
         } else if normalized.contains("provider_rejected")
             || normalized.contains("[generation failed]")
             || normalized.contains("provider's requirements")
@@ -46,7 +60,8 @@ impl FailureInfo {
         } else {
             "unknown"
         };
-        let reason = (category == "not_connected").then(|| plain_reason(error));
+        let reason =
+            matches!(category, "not_connected" | "engine_protocol").then(|| plain_reason(error));
         let mut diagnostics = format!(
             "Engine turn failed; category={category}. Provider response and request data omitted."
         );
@@ -63,6 +78,30 @@ impl FailureInfo {
     }
 }
 
+fn runtime_kind(error: &str) -> Option<&str> {
+    let start = error.find("runtime error")?;
+    let rest = &error[start..];
+    let start = rest.find(" kind=")? + " kind=".len();
+    let tail = &rest[start..];
+    let end = tail.find(':').unwrap_or(tail.len());
+    match &tail[..end] {
+        kind @ ("protocol" | "unsupported_method" | "invalid_input" | "busy" | "limit"
+        | "authentication" | "provider" | "operation") => Some(kind),
+        _ => None,
+    }
+}
+
+fn internal_engine_error(error: &str) -> bool {
+    error.contains("update glass-core")
+        || error.contains("glass-core runtime")
+        || error.contains("unexpected runtime response id")
+        || error.contains("durable/create returned")
+        || error.contains("durable/fork returned")
+        || error.contains("durable/submit returned")
+        || error.contains("durable/inspect returned")
+        || error.contains("invalid core configuration")
+}
+
 fn missing_connection(error: &str) -> bool {
     error.contains("not connected:")
         || ((error.contains("api_key") || error.contains("api key")) && error.contains("missing"))
@@ -72,7 +111,11 @@ fn missing_connection(error: &str) -> bool {
         || (error.contains("credential") && error.contains("missing"))
 }
 
-fn plain_reason(error: &str) -> String {
+fn compact_reason(error: &str, limit: usize) -> String {
+    let error = error
+        .strip_prefix("glass-marble protocol error: ")
+        .or_else(|| error.strip_prefix("glass-marble runtime error: "))
+        .unwrap_or(error);
     let redacted = glass_redaction::redact_text(error);
     let mut reason = String::new();
     let mut whitespace = true;
@@ -86,18 +129,32 @@ fn plain_reason(error: &str) -> String {
             reason.push(character);
             whitespace = false;
         }
-        if reason.len() >= 480 {
+        if reason.len() >= limit {
             break;
         }
     }
-    while reason.len() > 480 && !reason.is_char_boundary(reason.len()) {
+    while reason.len() > limit && !reason.is_char_boundary(reason.len()) {
         reason.pop();
     }
-    let reason = reason.trim_end().trim_end_matches('.').to_owned();
+    reason.trim_end().to_owned()
+}
+
+fn plain_reason(error: &str) -> String {
+    let reason = compact_reason(error, 480);
+    let reason = reason.trim_end_matches('.');
     if reason.is_empty() {
         "The provider connection is not ready. Sign in again and retry.".into()
     } else {
         format!("{reason}.")
+    }
+}
+
+pub(crate) fn log_detail(error: &str) -> String {
+    let reason = compact_reason(error, 1200);
+    if reason.is_empty() {
+        "unavailable".into()
+    } else {
+        reason
     }
 }
 

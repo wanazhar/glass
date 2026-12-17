@@ -89,6 +89,7 @@ struct MarbleActivityLivePanel: View {
                     .foregroundStyle(MarbleTheme.muted)
             }
             Spacer(minLength: 6)
+            newTerminalButton
             targetMenu
             pinButton
         }
@@ -133,6 +134,23 @@ struct MarbleActivityLivePanel: View {
         .accessibilityLabel("Choose live terminal or desktop")
     }
 
+    private var newTerminalButton: some View {
+        Button {
+            Task { await createTerminal() }
+        } label: {
+            Label("New", systemImage: "plus")
+                .font(MarbleFont.captionSemibold)
+                .foregroundStyle(MarbleTheme.onTint)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(MarbleTheme.tint, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(actionInFlight)
+        .accessibilityLabel("New terminal")
+        .accessibilityIdentifier("activity.newTerminal")
+    }
+
     private var pinButton: some View {
         Button(live.pinned.isPinned ? "Unpin" : "Pin") {
             Task { await togglePin() }
@@ -150,15 +168,47 @@ struct MarbleActivityLivePanel: View {
     private var content: some View {
         switch selection {
         case .desktop:
-            MarbleActivityDesktopPanel()
+            if live.desktop.available {
+                MarbleActivityDesktopPanel()
+            } else {
+                emptyTerminalState
+            }
         case .terminal(let id):
             if let terminal = terminals.first(where: { $0.id == id }) {
-                MarbleTerminalLivePanel(session: terminal)
+                MarbleTerminalLivePanel(
+                    session: terminal,
+                    actionsDisabled: actionInFlight,
+                    onStop: {
+                        Task { await stopTerminalTarget(terminal) }
+                    },
+                    onDismiss: {
+                        Task { await dismissTerminal(terminal.id) }
+                    }
+                )
                     .id(terminal.id)
             } else {
                 missingTerminal
             }
         }
+    }
+
+    private var emptyTerminalState: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Open a shell on this host and control it here.")
+                .font(MarbleFont.footnote)
+                .foregroundStyle(MarbleTheme.muted)
+            Button {
+                Task { await createTerminal() }
+            } label: {
+                Label("New terminal", systemImage: "terminal")
+                    .font(MarbleFont.captionSemibold)
+                    .foregroundStyle(MarbleTheme.tint)
+            }
+            .buttonStyle(.plain)
+            .disabled(actionInFlight)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 8)
     }
 
     private var missingTerminal: some View {
@@ -234,12 +284,20 @@ struct MarbleActivityLivePanel: View {
     }
 
     private func terminalMenuTitle(_ terminal: MarbleTerminalSession) -> String {
-        if !terminal.title.isEmpty { return terminal.title }
-        if let cliId = terminal.cliSessionId,
-           let session = cliSessions.first(where: { $0.id == cliId }) {
-            return session.displayCLI
+        let title: String
+        if !terminal.title.isEmpty {
+            title = terminal.title
+        } else if let cliId = terminal.cliSessionId,
+                  let session = cliSessions.first(where: { $0.id == cliId }) {
+            title = session.displayCLI
+        } else {
+            title = terminal.kind == "cli" ? "CLI terminal" : "Terminal"
         }
-        return terminal.kind == "cli" ? "CLI terminal" : "Terminal"
+        let duplicateTitle = terminals.filter {
+            $0.title == terminal.title && $0.kind == terminal.kind
+        }.count > 1
+        let distinguished = duplicateTitle ? "\(title) · \(String(terminal.id.suffix(4)))" : title
+        return terminal.running ? distinguished : "\(distinguished) · Exited"
     }
 
     private func marbleName(_ id: String) -> String {
@@ -297,6 +355,71 @@ struct MarbleActivityLivePanel: View {
         }
     }
 
+    private func createTerminal() async {
+        guard let api = store.api else { return }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        do {
+            let terminal = try await api.createTerminal()
+            upsertTerminal(terminal)
+            errorMessage = nil
+            choose(.terminal(terminal.id))
+            await refresh()
+        } catch {
+            errorMessage = "Couldn’t open a terminal."
+        }
+    }
+
+    private func stopTerminalTarget(_ terminal: MarbleTerminalSession) async {
+        guard let api = store.api else { return }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        do {
+            if terminal.kind == "cli", let cliSessionId = terminal.cliSessionId {
+                _ = try await api.stopCliSession(id: cliSessionId)
+            } else {
+                let updated = try await api.stopTerminal(id: terminal.id)
+                upsertTerminal(updated)
+            }
+            errorMessage = nil
+            await refresh()
+        } catch {
+            errorMessage = terminal.kind == "cli" ? "Couldn’t stop the CLI session." : "Couldn’t stop the terminal."
+        }
+    }
+
+    private func dismissTerminal(_ id: String) async {
+        guard let api = store.api else { return }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        do {
+            _ = try await api.dismissTerminal(id: id)
+            live.terminals.removeAll { $0.id == id }
+            if live.pinned.terminalId == id {
+                live.pinned = MarbleActivityPin()
+            }
+            if case .terminal(let selectedId) = selection, selectedId == id {
+                if let next = live.terminals.first(where: \.running)?.id {
+                    selection = .terminal(next)
+                } else {
+                    selection = .desktop
+                }
+            }
+            errorMessage = nil
+            await refresh()
+        } catch {
+            errorMessage = "Couldn’t dismiss the terminal."
+        }
+    }
+
+    private func upsertTerminal(_ terminal: MarbleTerminalSession) {
+        if let index = live.terminals.firstIndex(where: { $0.id == terminal.id }) {
+            live.terminals[index] = terminal
+        } else {
+            live.terminals.append(terminal)
+        }
+    }
+
     private func stopCLI(_ session: MarbleCliSession) async {
         guard let api = store.api else { return }
         do {
@@ -312,9 +435,16 @@ struct MarbleActivityLivePanel: View {
         do {
             async let liveResult = api.activityLive()
             async let cliResult = api.cliSessions()
-            let (nextLive, nextCLI) = try await (liveResult, cliResult)
+            async let terminalResult = api.terminals()
+            let (nextLive, nextCLI, listedTerminals) = try await (liveResult, cliResult, terminalResult)
+            var mergedLive = nextLive
+            var byId = Dictionary(uniqueKeysWithValues: listedTerminals.map { ($0.id, $0) })
+            for terminal in nextLive.terminals where byId[terminal.id] == nil {
+                byId[terminal.id] = terminal
+            }
+            mergedLive.terminals = Array(byId.values)
             cliSessions = nextCLI
-            apply(nextLive)
+            apply(mergedLive)
             errorMessage = nil
             hasLoaded = true
         } catch {
@@ -334,15 +464,36 @@ struct MarbleActivityLivePanel: View {
                 selection = .terminal(terminalId)
             }
         } else {
-            switch next.focus.kind {
-            case "desktop", "browser":
-                selection = .desktop
-            case "terminal":
-                if let terminalId = focusTerminalId(in: next) {
-                    selection = .terminal(terminalId)
+            let selectedTerminalStillExists: Bool
+            if case .terminal(let id) = selection {
+                selectedTerminalStillExists = next.terminals.contains { $0.id == id }
+            } else {
+                selectedTerminalStillExists = false
+            }
+            var replacementTerminalId: String?
+            if case .terminal(let selectedId) = selection,
+               let selected = next.terminals.first(where: { $0.id == selectedId }),
+               !selected.running,
+               let cliSessionId = selected.cliSessionId,
+               cliSessions.first(where: { $0.id == cliSessionId })?.isActive == true,
+               let replacement = next.terminals.first(where: {
+                   $0.id != selectedId && $0.cliSessionId == cliSessionId && $0.running
+               }) {
+                replacementTerminalId = replacement.id
+            }
+            if let replacementTerminalId {
+                selection = .terminal(replacementTerminalId)
+            } else if !selectedTerminalStillExists {
+                switch next.focus.kind {
+                case "desktop", "browser":
+                    selection = .desktop
+                case "terminal":
+                    if let terminalId = focusTerminalId(in: next) {
+                        selection = .terminal(terminalId)
+                    }
+                default:
+                    break
                 }
-            default:
-                break
             }
         }
         validateSelection()
@@ -400,6 +551,9 @@ private struct MarbleTerminalLivePanel: View {
     @StateObject private var controller = MarbleTerminalController()
 
     let session: MarbleTerminalSession
+    var actionsDisabled = false
+    var onStop: () -> Void = {}
+    var onDismiss: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -415,8 +569,23 @@ private struct MarbleTerminalLivePanel: View {
                 Text(session.running ? "\(session.cols)×\(session.rows)" : "Exited")
                     .font(MarbleFont.caption2)
                     .foregroundStyle(MarbleTheme.muted)
+                if session.running {
+                    Button("Stop", action: onStop)
+                        .font(MarbleFont.captionSemibold)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(MarbleTheme.problem)
+                        .disabled(actionsDisabled)
+                        .accessibilityLabel("Stop terminal")
+                } else {
+                    Button("Dismiss", action: onDismiss)
+                        .font(MarbleFont.captionSemibold)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(MarbleTheme.tint)
+                        .disabled(actionsDisabled)
+                }
             }
             MarbleTerminalEmulatorView(
+                interactive: session.running,
                 onReady: { terminal in
                     controller.attachTerminalView(terminal)
                 },

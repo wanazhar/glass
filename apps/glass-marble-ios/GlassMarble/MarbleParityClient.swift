@@ -510,6 +510,41 @@ extension MarbleClient {
         return reply.terminals
     }
 
+    func createTerminal(
+        title: String = "Terminal",
+        cols: Int = 120,
+        rows: Int = 32,
+        workspace: String? = nil
+    ) async throws -> MarbleTerminalSession {
+        struct Body: Encodable {
+            var title: String
+            var cols: Int
+            var rows: Int
+            var workspace: String?
+        }
+        return try await postContractObject(
+            "/api/terminals",
+            wrappedKey: "terminal",
+            body: Body(title: title, cols: cols, rows: rows, workspace: workspace)
+        )
+    }
+
+    func stopTerminal(id: String) async throws -> MarbleTerminalSession {
+        try await postContractObject(
+            "/api/terminals/\(encoded(id))/stop",
+            wrappedKey: "terminal",
+            body: nil
+        )
+    }
+
+    func dismissTerminal(id: String) async throws -> MarbleTerminalSession {
+        try await postContractObject(
+            "/api/terminals/\(encoded(id))/dismiss",
+            wrappedKey: "terminal",
+            body: nil
+        )
+    }
+
     func activityLive() async throws -> MarbleActivityLive {
         let reply: MarbleActivityLiveReply = try await fetch(try makeRequest(path: "/api/activity/live"))
         return reply.live

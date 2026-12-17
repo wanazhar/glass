@@ -1137,7 +1137,7 @@ fn terminal_error_response(error: TerminalError) -> Response {
         | "invalid_activity_pin"
         | "invalid_cli_session"
         | "terminal_input_too_large" => 400,
-        "terminal_not_running" | "cli_session_conflict" => 409,
+        "terminal_not_running" | "terminal_running" | "cli_session_conflict" => 409,
         "terminal_capacity_reached" | "terminal_subscriber_capacity" => 429,
         _ => 500,
     };
@@ -2430,6 +2430,26 @@ impl MarbleServer {
                     };
                 }
                 _ => return Response::error(404, "not_found"),
+            }
+        }
+        if head.method == "POST"
+            && let Some(rest) = path.strip_prefix("/api/terminals/")
+        {
+            if let Some((id, action)) = rest.rsplit_once('/')
+                && matches!(action, "stop" | "dismiss")
+            {
+                if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
+                    return Response::error(400, "invalid_terminal_selector");
+                }
+                let result = if action == "stop" {
+                    self.terminals.stop(id)
+                } else {
+                    self.terminals.dismiss(id)
+                };
+                return match result {
+                    Ok(terminal) => Response::json(200, json!({"ok":true,"terminal":terminal})),
+                    Err(error) => terminal_error_response(error),
+                };
             }
         }
         if head.method == "GET" && path == "/api/terminals" {

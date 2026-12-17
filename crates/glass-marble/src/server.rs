@@ -2434,23 +2434,21 @@ impl MarbleServer {
         }
         if head.method == "POST"
             && let Some(rest) = path.strip_prefix("/api/terminals/")
+            && let Some((id, action)) = rest.rsplit_once('/')
+            && matches!(action, "stop" | "dismiss")
         {
-            if let Some((id, action)) = rest.rsplit_once('/')
-                && matches!(action, "stop" | "dismiss")
-            {
-                if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
-                    return Response::error(400, "invalid_terminal_selector");
-                }
-                let result = if action == "stop" {
-                    self.terminals.stop(id)
-                } else {
-                    self.terminals.dismiss(id)
-                };
-                return match result {
-                    Ok(terminal) => Response::json(200, json!({"ok":true,"terminal":terminal})),
-                    Err(error) => terminal_error_response(error),
-                };
+            if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
+                return Response::error(400, "invalid_terminal_selector");
             }
+            let result = if action == "stop" {
+                self.terminals.stop(id)
+            } else {
+                self.terminals.dismiss(id)
+            };
+            return match result {
+                Ok(terminal) => Response::json(200, json!({"ok":true,"terminal":terminal})),
+                Err(error) => terminal_error_response(error),
+            };
         }
         if head.method == "GET" && path == "/api/terminals" {
             let mut terminals = self.terminals.list();

@@ -1293,7 +1293,5 @@ by removing basic tools.
    deletion; browser sign-in may be remembered only per exact origin while a
    usable vault credential is bound to that origin, and irreversible actions may
    be remembered only within their approved scope.
-5. The existing “Marble and your host are on different builds.” warning remains
-   intact and unchanged in clients.
-6. Human-action items are transcript-native inline cards in chat on web and
+5. Human-action items are transcript-native inline cards in chat on web and
    iOS; Activity-tab-only presentation is non-compliant.

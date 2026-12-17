@@ -35,7 +35,6 @@ jobs:
       - name: Build the unsigned Release app
         run: |
           MARBLE_GIT_COMMIT="$(git rev-parse HEAD)"
-          MARBLE_SOURCE_TREE="$(git rev-parse HEAD:crates/glass-marble)"
           xcodebuild \
             -project apps/glass-marble-ios/GlassMarble.xcodeproj \
             -scheme "Glass Marble" \
@@ -46,7 +45,6 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             MARBLE_GIT_COMMIT="$MARBLE_GIT_COMMIT" \
-            MARBLE_SOURCE_TREE="$MARBLE_SOURCE_TREE" \
             build
 
       - name: Package the Release IPA
@@ -74,7 +72,6 @@ jobs:
           test ! -e "$source_app/PlugIns/MarbleLiveActivity.appex/_CodeSignature"
           lipo -info "$source_app/$executable_name" | grep -q arm64
           test "$(/usr/libexec/PlistBuddy -c 'Print :MarbleGitCommit' "$source_app/Info.plist")" = "$(git rev-parse HEAD)"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :MarbleSourceTree' "$source_app/Info.plist")" = "$(git rev-parse HEAD:crates/glass-marble)"
 
           shortsha="$(git rev-parse --short=9 HEAD)"
           staging="$RUNNER_TEMP/marble-ipa-payload"

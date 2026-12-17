@@ -1318,15 +1318,6 @@ final class MarbleEvidenceTests: XCTestCase {
         XCTAssertTrue(resume.waitForNonExistence(timeout: 9))
     }
 
-    func testHostedP5BuildMismatch() throws {
-        guard let address = ProcessInfo.processInfo.environment["MARBLE_MISMATCH_EVIDENCE_URL"] else {
-            throw XCTSkip("Requires a local host built at a different git commit")
-        }
-        try start(address: address, expectedAgent: "Marble")
-        check(app.descendants(matching: .any)["host.versionMismatch"].firstMatch)
-        shot("p5-host-version-mismatch")
-    }
-
     func testHostedNamedStop() throws {
         guard let address = ProcessInfo.processInfo.environment["MARBLE_STREAM_EVIDENCE_URL"] else {
             throw XCTSkip("Requires the local streaming fixture")

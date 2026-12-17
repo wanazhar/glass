@@ -224,70 +224,33 @@ extension View {
 
 struct MarbleHostNotices: View {
     @EnvironmentObject private var store: MarbleStore
-    @AppStorage("marble.dismissedHostBuild") private var dismissedHostBuild = ""
-
-    private var hostBuildKey: String? {
-        guard let endpoint = store.endpoint,
-              let identity = store.hostBuild?.sourceTreeID ?? store.hostBuild?.commitID else { return nil }
-        return "\(endpoint.displayHost)@\(identity)"
-    }
-
-    private var showBuildNotice: Bool {
-        store.hostVersionMismatch && hostBuildKey != dismissedHostBuild
-    }
 
     var body: some View {
         notices
-            .onChange(of: hostBuildKey, initial: true) { _, current in
-                if let current, current != dismissedHostBuild { dismissedHostBuild = "" }
-            }
     }
 
     @ViewBuilder private var notices: some View {
-        if store.control.paused || showBuildNotice {
-            VStack(alignment: .leading, spacing: 4) {
-                if store.control.paused {
-                    MarbleAdaptiveRow(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Label("Paused", systemImage: "pause.circle")
-                                .font(.subheadline.weight(.semibold))
-                            Text("New messages wait until you resume the host.")
-                                .font(.footnote)
-                                .foregroundStyle(MarbleTheme.muted)
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        MarbleInlineButton(title: "Resume") { Task { await store.setPaused(false) } }
-                            .disabled(store.changingHostPause)
-                            .accessibilityIdentifier("host.resume")
-                    }
-                    .foregroundStyle(MarbleTheme.ink)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 4)
-                    .background(MarbleTheme.card, in: MarbleTheme.panel)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("host.paused")
+        if store.control.paused {
+            MarbleAdaptiveRow(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("Paused", systemImage: "pause.circle")
+                        .font(.subheadline.weight(.semibold))
+                    Text("New messages wait until you resume the host.")
+                        .font(.footnote)
+                        .foregroundStyle(MarbleTheme.muted)
                 }
-                if showBuildNotice {
-                    HStack(spacing: 8) {
-                        Label("Marble and your host are on different builds.", systemImage: "info.circle")
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("host.versionMismatch")
-                        Spacer(minLength: 0)
-                        Button {
-                            dismissedHostBuild = hostBuildKey ?? ""
-                        } label: {
-                            Image(systemName: "xmark")
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Dismiss build notice")
-                    }
-                    .font(.footnote)
-                    .foregroundStyle(MarbleTheme.muted)
-                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                MarbleInlineButton(title: "Resume") { Task { await store.setPaused(false) } }
+                    .disabled(store.changingHostPause)
+                    .accessibilityIdentifier("host.resume")
             }
+            .foregroundStyle(MarbleTheme.ink)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .background(MarbleTheme.card, in: MarbleTheme.panel)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("host.paused")
             .frame(maxWidth: 660, alignment: .leading)
             .padding(.horizontal, 16)
             .padding(.vertical, 4)

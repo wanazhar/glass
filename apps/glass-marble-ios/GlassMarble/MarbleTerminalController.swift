@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftTerm
 
@@ -41,6 +42,7 @@ final class MarbleTerminalController: ObservableObject {
     private var pingTask: Task<Void, Never>?
     private var outgoingContinuation: AsyncStream<String>.Continuation?
     private var pendingOutput = Data()
+    private var pendingInput = Data()
     private var generation = 0
     private var lastResize: (cols: Int, rows: Int)?
     private var lastOutputSequence: UInt64?
@@ -79,6 +81,7 @@ final class MarbleTerminalController: ObservableObject {
         terminal = nil
         lastOutputSequence = nil
         pendingOutput.removeAll(keepingCapacity: false)
+        pendingInput.removeAll(keepingCapacity: false)
         do {
             let socket = try api.terminalWebSocket(terminalId: terminalId, cliSessionId: cliSessionId)
             generation += 1
@@ -106,11 +109,19 @@ final class MarbleTerminalController: ObservableObject {
         outgoingContinuation = nil
         socket?.cancel(with: .normalClosure, reason: nil)
         socket = nil
+        pendingInput.removeAll(keepingCapacity: false)
         if phase != .exited { phase = .idle }
     }
 
     func sendInput(_ bytes: ArraySlice<UInt8>) {
-        guard phase == .connected, !bytes.isEmpty else { return }
+        guard !bytes.isEmpty else { return }
+        if phase == .connecting {
+            if pendingInput.count < 64 * 1024 {
+                pendingInput.append(contentsOf: bytes)
+            }
+            return
+        }
+        guard phase == .connected else { return }
         let encoded = Data(Array(bytes)).base64EncodedString()
         enqueue(["type": "input", "dataBase64": encoded])
     }
@@ -191,6 +202,11 @@ final class MarbleTerminalController: ObservableObject {
             }
             if let resize = lastResize {
                 enqueue(["type": "resize", "cols": resize.cols, "rows": resize.rows])
+            }
+            if !pendingInput.isEmpty {
+                let encoded = pendingInput.base64EncodedString()
+                pendingInput.removeAll(keepingCapacity: false)
+                enqueue(["type": "input", "dataBase64": encoded])
             }
         case "output":
             guard let output = try? decoder.decode(OutputMessage.self, from: data),

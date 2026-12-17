@@ -219,9 +219,6 @@ pub struct CliRuntime {
     pub herdr_tab_id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub herdr_pane_id: String,
-    /// Fresh Herdr terminal target for the controller; never Marble's public terminal id.
-    #[serde(skip)]
-    pub herdr_terminal_id: String,
     #[serde(skip)]
     pub agent_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -234,6 +231,8 @@ pub struct CliRuntime {
     pub shell_observed_running: bool,
     #[serde(skip)]
     pub shell_started_at: u64,
+    #[serde(skip)]
+    pub terminal_recovery_not_before: u64,
     #[serde(skip)]
     pub read_version: u64,
     #[serde(skip)]
@@ -836,18 +835,50 @@ impl CliManager {
             .is_some_and(CliSession::final_status)
     }
 
-    fn herdr_control_target(&self, id: &str, pane_id: &str) -> String {
-        self.lock_inner()
-            .runtime
-            .get(id)
-            .map(|runtime| {
-                if runtime.herdr_terminal_id.is_empty() {
-                    pane_id.to_string()
-                } else {
-                    runtime.herdr_terminal_id.clone()
-                }
-            })
-            .unwrap_or_else(|| pane_id.to_string())
+    fn herdr_control_target(pane_id: &str) -> String {
+        pane_id.to_string()
+    }
+
+    fn ensure_session_terminal(&self, id: &str, session: &CliSession, runtime: &CliRuntime) {
+        if runtime.closing || runtime.herdr_pane_id.is_empty() {
+            return;
+        }
+        let terminal_running = session
+            .terminal_id
+            .as_deref()
+            .and_then(|terminal_id| self.terminals.get(terminal_id))
+            .is_some_and(|terminal| terminal.running);
+        if terminal_running {
+            return;
+        }
+        let now = crate::worker::now_millis();
+        if now < runtime.terminal_recovery_not_before {
+            return;
+        }
+        let initial_scrollback = self.terminal_recovery_scrollback(id, session);
+        let target = Self::herdr_control_target(&runtime.herdr_pane_id);
+        let spawn = HerdrTerminalSpawn::new(
+            target,
+            PathBuf::from(&session.workspace),
+            Some(session.marble_id.clone()),
+            "cli",
+        )
+        .titled(format!("{} CLI", cli_label(&session.cli)))
+        .cli_session(id)
+        .size(120, 32)
+        .seed_scrollback(initial_scrollback);
+        let Ok(terminal) = self.terminals.spawn_herdr_control(spawn) else {
+            self.update_runtime_ephemeral(id, |runtime| {
+                runtime.terminal_recovery_not_before = now + 5_000;
+            });
+            return;
+        };
+        self.update_runtime_ephemeral(id, |runtime| {
+            runtime.terminal_recovery_not_before = now + 2_000;
+        });
+        self.update_session(id, |session| {
+            session.terminal_id = Some(terminal.id.clone());
+        });
     }
 
     fn stop_requested_error(&self, id: &str) -> Result<(), CliError> {
@@ -888,17 +919,33 @@ impl CliManager {
             .ok_or_else(|| {
                 CliError::new("herdr_invalid_response", "Herdr did not return a tab id")
             })?;
-        let pane_terminal_id = string_path(&result, &["root_pane", "terminal_id"])
-            .or_else(|| string_path(&result, &["rootPane", "terminalId"]))
-            .unwrap_or_default();
         self.update_runtime(id, |runtime| {
             runtime.herdr_workspace_id = workspace_id.clone();
             runtime.herdr_tab_id = tab_id.clone();
             runtime.herdr_pane_id = pane_id.clone();
-            runtime.herdr_terminal_id = pane_terminal_id.clone();
         });
         self.update_session(id, |session| {
             session.pane_id = Some(pane_id.clone());
+        });
+        self.stop_requested_error(id)?;
+
+        let control_target = Self::herdr_control_target(&pane_id);
+        let terminal = self
+            .terminals
+            .spawn_herdr_control(
+                HerdrTerminalSpawn::new(
+                    control_target,
+                    request.workspace.clone(),
+                    Some(request.marble_id.clone()),
+                    "cli",
+                )
+                .titled(format!("{} CLI", cli_label(&request.cli)))
+                .cli_session(id)
+                .size(120, 32),
+            )
+            .map_err(|error| CliError::new("cli_terminal_start_failed", error.message()))?;
+        self.update_session(id, |session| {
+            session.terminal_id = Some(terminal.id.clone());
         });
         self.stop_requested_error(id)?;
 
@@ -962,11 +1009,6 @@ impl CliManager {
                 });
                 self.refresh_cli_usage(id, true);
             }
-            if let Some(herdr_terminal_id) = find_herdr_terminal_id(&started) {
-                self.update_runtime_ephemeral(id, |runtime| {
-                    runtime.herdr_terminal_id = herdr_terminal_id;
-                });
-            }
             if !resume_mode {
                 self.remember_submitted_input(id, &request.prompt);
                 self.submit_agent_prompt(id, &agent_target, &request.prompt)?;
@@ -1002,25 +1044,6 @@ impl CliManager {
                 session.waiting_reason = "none".into();
             });
         }
-        self.stop_requested_error(id)?;
-        let control_target = self.herdr_control_target(id, &pane_id);
-        let terminal = self
-            .terminals
-            .spawn_herdr_control(
-                HerdrTerminalSpawn::new(
-                    control_target,
-                    request.workspace.clone(),
-                    Some(request.marble_id.clone()),
-                    "cli",
-                )
-                .titled(format!("{} CLI", cli_label(&request.cli)))
-                .cli_session(id)
-                .size(120, 32),
-            )
-            .map_err(|error| CliError::new("cli_terminal_start_failed", error.message()))?;
-        self.update_session(id, |session| {
-            session.terminal_id = Some(terminal.id.clone());
-        });
         self.stop_requested_error(id)?;
         self.start_monitor(id)
     }
@@ -1319,11 +1342,6 @@ impl CliManager {
                     runtime.resume_session_id = Some(session_ref);
                 });
             }
-            if let Some(herdr_terminal_id) = find_herdr_terminal_id(&value) {
-                self.update_runtime_ephemeral(&id, |runtime| {
-                    runtime.herdr_terminal_id = herdr_terminal_id;
-                });
-            }
             if self.pane_has_shell_foreground(&runtime.herdr_pane_id) {
                 self.finish_process_exit(&id, "finished", "CLI session finished");
                 return;
@@ -1334,26 +1352,11 @@ impl CliManager {
             }
             self.apply_agent_status(&id, &status, &runtime.agent_name);
         }
-        if !is_agent_cli(&session.cli)
-            && self
-                .lock_inner()
-                .runtime
-                .get(&id)
-                .is_none_or(|runtime| runtime.herdr_terminal_id.is_empty())
-            && let Ok(value) = self.herdr_json(
-                &["pane".into(), "get".into(), runtime.herdr_pane_id.clone()],
-                HERDR_QUICK_TIMEOUT,
-            )
-            && let Some(herdr_terminal_id) = find_herdr_terminal_id(&value)
-        {
-            self.update_runtime_ephemeral(&id, |runtime| {
-                runtime.herdr_terminal_id = herdr_terminal_id;
-            });
-        }
         if self.session_is_final(&id) {
             return;
         }
-        let target = self.herdr_control_target(&id, &runtime.herdr_pane_id);
+        let initial_scrollback = self.terminal_recovery_scrollback(&id, &session);
+        let target = Self::herdr_control_target(&runtime.herdr_pane_id);
         let spawn = HerdrTerminalSpawn::new(
             target,
             PathBuf::from(&session.workspace),
@@ -1362,7 +1365,8 @@ impl CliManager {
         )
         .titled(format!("{} CLI", cli_label(&session.cli)))
         .cli_session(&id)
-        .size(120, 32);
+        .size(120, 32)
+        .seed_scrollback(initial_scrollback);
         match self.terminals.spawn_herdr_control(spawn) {
             Ok(terminal) => {
                 if self.session_is_final(&id) {
@@ -1560,6 +1564,7 @@ impl CliManager {
             if session.final_status() || runtime.closing {
                 return;
             }
+            self.ensure_session_terminal(&id, &session, &runtime);
             if is_agent_cli(&session.cli) {
                 self.refresh_cli_usage(&id, false);
                 if runtime.agent_name.is_empty() {
@@ -1591,12 +1596,7 @@ impl CliManager {
                         self.finish_process_exit(&id, "finished", "CLI session finished");
                         return;
                     }
-                    Err(_) => {
-                        if self.terminal_exit_seen(&session) {
-                            let _ = self.finish_session(&id, "failed", "CLI terminal disconnected");
-                            return;
-                        }
-                    }
+                    Err(_) => {}
                 }
             } else {
                 if runtime.herdr_pane_id.is_empty() {
@@ -1655,24 +1655,56 @@ impl CliManager {
                         let _ = self.finish_session(&id, "failed", "CLI pane is no longer running");
                         return;
                     }
-                    Err(_) => {
-                        if self.terminal_exit_seen(&session) {
-                            let _ = self.finish_session(&id, "failed", "CLI terminal disconnected");
-                            return;
-                        }
-                    }
+                    Err(_) => {}
                 }
             }
         }
     }
 
-    fn terminal_exit_seen(&self, session: &CliSession) -> bool {
-        let Some(terminal_id) = &session.terminal_id else {
-            return false;
+    fn terminal_recovery_scrollback(&self, id: &str, session: &CliSession) -> Vec<u8> {
+        if let Some(scrollback) = session
+            .terminal_id
+            .as_deref()
+            .and_then(|terminal_id| self.terminals.scrollback(terminal_id))
+            .filter(|scrollback| !scrollback.is_empty())
+        {
+            return scrollback;
+        }
+        self.semantic_terminal_seed(id)
+    }
+
+    fn semantic_terminal_seed(&self, id: &str) -> Vec<u8> {
+        let Ok((session, runtime)) = self.session_runtime(id) else {
+            return Vec::new();
         };
-        self.terminals
-            .get(terminal_id)
-            .is_some_and(|terminal| !terminal.running)
+        let text = if is_agent_cli(&session.cli) && !runtime.agent_name.is_empty() {
+            self.agent_read_text(&runtime.agent_name, 500).or_else(|_| {
+                if runtime.herdr_pane_id.is_empty() {
+                    Err(CliError::new(
+                        "cli_read_failed",
+                        "CLI recovery output is unavailable",
+                    ))
+                } else {
+                    self.pane_read_text(&runtime.herdr_pane_id, 500)
+                }
+            })
+        } else if runtime.herdr_pane_id.is_empty() {
+            return Vec::new();
+        } else {
+            self.pane_read_text(&runtime.herdr_pane_id, 500)
+        };
+        let Ok(text) = text else {
+            return Vec::new();
+        };
+        let redacted = self.sanitized_semantic_output(id, &text);
+        if redacted.trim().is_empty() {
+            return Vec::new();
+        }
+        let mut terminal_text = redacted.replace('\n', "\r\n");
+        if !terminal_text.ends_with("\r\n") {
+            terminal_text.push_str("\r\n");
+        }
+        terminal_text.into_bytes()
     }
 
     fn collect_shell_result(&self, id: &str, pane_id: &str) {
@@ -3766,29 +3798,6 @@ fn pane_shell_is_idle(value: &Value) -> Option<bool> {
                 .iter()
                 .all(|process| json_u64(process.get("pid")) == Some(shell_pid)),
     )
-}
-
-fn find_herdr_terminal_id(value: &Value) -> Option<String> {
-    for container in [
-        value.get("result").and_then(|value| value.get("agent")),
-        value.get("result").and_then(|value| value.get("pane")),
-        value.get("result"),
-        value.get("agent"),
-        value.get("pane"),
-        Some(value),
-    ] {
-        let Some(container) = container else {
-            continue;
-        };
-        for key in ["terminal_id", "terminalId"] {
-            if let Some(id) = container.get(key).and_then(Value::as_str)
-                && !id.is_empty()
-            {
-                return Some(id.to_string());
-            }
-        }
-    }
-    None
 }
 
 #[derive(Debug, Clone, Default)]

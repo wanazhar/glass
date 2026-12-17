@@ -175,6 +175,7 @@ pub struct HerdrTerminalSpawn {
     pub cli_session_id: Option<String>,
     pub cols: u16,
     pub rows: u16,
+    pub initial_scrollback: Vec<u8>,
 }
 
 impl HerdrTerminalSpawn {
@@ -193,6 +194,7 @@ impl HerdrTerminalSpawn {
             cli_session_id: None,
             cols: 120,
             rows: 32,
+            initial_scrollback: Vec::new(),
         }
     }
 
@@ -209,6 +211,11 @@ impl HerdrTerminalSpawn {
     pub fn size(mut self, cols: u16, rows: u16) -> Self {
         self.cols = cols;
         self.rows = rows;
+        self
+    }
+
+    pub fn seed_scrollback(mut self, bytes: Vec<u8>) -> Self {
+        self.initial_scrollback = bytes;
         self
     }
 }
@@ -898,6 +905,19 @@ impl TerminalManager {
             for existing in inner.terminals.values() {
                 existing.lock_shared().info.active = false;
             }
+            if let Some(pinned_terminal_id) = inner.pin.terminal_id.clone()
+                && pinned_terminal_id != terminal_id
+                && inner
+                    .terminals
+                    .get(&pinned_terminal_id)
+                    .is_some_and(|pinned| {
+                        let pinned = pinned.lock_shared().info.clone();
+                        pinned.cli_session_id.is_some()
+                            && pinned.cli_session_id == info.cli_session_id
+                    })
+            {
+                inner.pin.terminal_id = Some(terminal_id.clone());
+            }
             inner
                 .terminals
                 .insert(terminal_id.clone(), Arc::clone(&handle));
@@ -1158,6 +1178,10 @@ impl TerminalManager {
                 "Herdr terminal controller stdin was unavailable",
             )
         })?;
+        let initial_scrollback = std::mem::take(&mut spawn.initial_scrollback);
+        let scrollback_start = initial_scrollback.len().saturating_sub(SCROLLBACK_BYTES);
+        let initial_scrollback = initial_scrollback[scrollback_start..].to_vec();
+        let initial_sequence = u64::from(!initial_scrollback.is_empty());
         let now = now_millis();
         let id = format!("terminal-{}", crate::next_request_id());
         let info = TerminalSession {
@@ -1181,8 +1205,8 @@ impl TerminalManager {
         let handle = Arc::new(TerminalHandle {
             shared: Mutex::new(TerminalShared {
                 info: info.clone(),
-                scrollback: Vec::new(),
-                sequence: 0,
+                scrollback: initial_scrollback,
+                sequence: initial_sequence,
                 exited: false,
                 exit_code: None,
                 output_eof: false,
@@ -1286,6 +1310,49 @@ impl TerminalManager {
 
     pub fn stop(&self, terminal_id: &str) -> Result<TerminalSession, TerminalError> {
         self.handle(terminal_id)?.stop()
+    }
+
+    pub(crate) fn scrollback(&self, terminal_id: &str) -> Option<Vec<u8>> {
+        self.lock_inner()
+            .terminals
+            .get(terminal_id)
+            .map(|handle| handle.lock_shared().scrollback.clone())
+    }
+
+    pub fn dismiss(&self, terminal_id: &str) -> Result<TerminalSession, TerminalError> {
+        let (info, event, bus) = {
+            let mut inner = self.lock_inner();
+            let Some(handle) = inner.terminals.get(terminal_id).cloned() else {
+                return Err(TerminalError::new(
+                    "terminal_not_found",
+                    "terminal was not found",
+                ));
+            };
+            let info = handle.lock_shared().info.clone();
+            if info.running {
+                return Err(TerminalError::new(
+                    "terminal_running",
+                    "terminal is still running",
+                ));
+            }
+            inner.terminals.remove(terminal_id);
+            if inner.pin.terminal_id.as_deref() == Some(terminal_id) {
+                inner.pin = ActivityPin::default();
+            }
+            if inner.focus.terminal_id.as_deref() == Some(terminal_id) {
+                for existing in inner.terminals.values() {
+                    existing.lock_shared().info.active = false;
+                }
+                inner.focus = ActivityFocusTarget {
+                    updated_at: now_millis(),
+                    ..ActivityFocusTarget::default()
+                };
+                inner.active_marble_id = None;
+            }
+            (info, activity_event(&inner), inner.events.clone())
+        };
+        bus.publish("", "", "activity.focus", event);
+        Ok(info)
     }
 
     fn handle(&self, terminal_id: &str) -> Result<Arc<TerminalHandle>, TerminalError> {

@@ -1,3 +1,4 @@
+import Foundation
 import SwiftTerm
 import SwiftUI
 import UIKit
@@ -6,6 +7,7 @@ import UIKit
 /// owns terminal parsing, colors, cursor state, selection, resize geometry, and
 /// scrollback; callbacks here only transport bytes and never inspect or log them.
 struct MarbleTerminalEmulatorView: UIViewRepresentable {
+    var interactive = true
     var onReady: (TerminalView) -> Void
     var onInput: (ArraySlice<UInt8>) -> Void
     var onResize: (Int, Int) -> Void
@@ -25,8 +27,18 @@ struct MarbleTerminalEmulatorView: UIViewRepresentable {
         terminal.font = UIFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         terminal.inputAccessoryView = MarbleTerminalAccessoryView(terminalView: terminal)
         context.coordinator.terminalView = terminal
+        context.coordinator.interactive = interactive
+        let focusTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.focusTerminal))
+        focusTap.cancelsTouchesInView = false
+        terminal.addGestureRecognizer(focusTap)
         DispatchQueue.main.async {
             onReady(terminal)
+            if interactive {
+                _ = terminal.becomeFirstResponder()
+                DispatchQueue.main.async {
+                    _ = terminal.becomeFirstResponder()
+                }
+            }
         }
         return terminal
     }
@@ -34,6 +46,10 @@ struct MarbleTerminalEmulatorView: UIViewRepresentable {
     func updateUIView(_ terminal: TerminalView, context: Context) {
         context.coordinator.onInput = onInput
         context.coordinator.onResize = onResize
+        context.coordinator.interactive = interactive
+        if !interactive, terminal.isFirstResponder {
+            _ = terminal.resignFirstResponder()
+        }
     }
 
     static func dismantleUIView(_ terminal: TerminalView, coordinator: Coordinator) {
@@ -43,11 +59,17 @@ struct MarbleTerminalEmulatorView: UIViewRepresentable {
     final class Coordinator: NSObject, TerminalViewDelegate {
         var onInput: (ArraySlice<UInt8>) -> Void
         var onResize: (Int, Int) -> Void
+        var interactive = true
         weak var terminalView: TerminalView?
 
         init(onInput: @escaping (ArraySlice<UInt8>) -> Void, onResize: @escaping (Int, Int) -> Void) {
             self.onInput = onInput
             self.onResize = onResize
+        }
+
+        @objc func focusTerminal() {
+            guard interactive else { return }
+            _ = terminalView?.becomeFirstResponder()
         }
 
         func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {

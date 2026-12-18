@@ -20,18 +20,21 @@ use crate::prism::{DispatchRefusal, PrismMarble, PrismPool};
 use crate::state::{PendingApproval, ProductState, TaskRecord};
 use crate::store::StateStore;
 use crate::terminal::{
-    TerminalError, TerminalManager, TerminalSpawn, TerminalSubscription, terminal_ws_read_loop,
-    terminal_ws_write_loop, websocket_accept_key, write_websocket_frame,
+    TerminalClientMessage, TerminalError, TerminalManager, TerminalSpawn, TerminalStreamEvent,
+    TerminalSubscription, WebSocketCodec, WebSocketMessageAssembler, parse_terminal_client_message,
+    websocket_accept_key, websocket_close_payload, websocket_frame_bytes, write_websocket_frame,
 };
 use crate::voice;
 use crate::worker::{CancelRegistry, SteerSink, TurnCommand, TurnRequest, TurnSender, now_millis};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::{BufRead, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+#[cfg(unix)]
+use std::os::unix::io::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod accounts;
 mod councils;
@@ -13300,6 +13303,7 @@ This turn retries stopped work. Use every captured teammate result below instead
     }
 
     fn serve_connection(&self, mut stream: TcpStream) -> std::io::Result<()> {
+        let _ = stream.set_nodelay(true);
         let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
         let peer = stream
@@ -13423,9 +13427,9 @@ This turn retries stopped work. Use every captured teammate result below instead
             }
             if head.method == "GET" && head.path() == "/api/terminal/ws" {
                 match self.terminal_ws_upgrade(&head, tls) {
-                    Ok((subscription, accept_key)) => {
+                    Ok((subscription, accept_key, binary)) => {
                         self.log_request(peer, head_bytes.len(), &head, 101, started, tls);
-                        return self.stream_terminal_ws(conn, &accept_key, subscription);
+                        return self.stream_terminal_ws(conn, &accept_key, subscription, binary);
                     }
                     Err(response) => {
                         let status = response.status;
@@ -13457,7 +13461,7 @@ This turn retries stopped work. Use every captured teammate result below instead
         &self,
         head: &RequestHead,
         tls: bool,
-    ) -> Result<(TerminalSubscription, String), Response> {
+    ) -> Result<(TerminalSubscription, String, bool), Response> {
         if !self.policy.authorize(head) {
             return Err(Response::error(401, "unauthorized"));
         }
@@ -13500,7 +13504,11 @@ This turn retries stopped work. Use every captured teammate result below instead
             .terminals
             .subscribe(terminal_id.as_deref(), cli_session_id.as_deref())
             .map_err(terminal_error_response)?;
-        Ok((subscription, accept_key))
+        let binary = matches!(
+            head.query_param("binary").as_deref(),
+            Some("1" | "true" | "yes")
+        );
+        Ok((subscription, accept_key, binary))
     }
 
     fn stream_terminal_ws<S>(
@@ -13508,17 +13516,13 @@ This turn retries stopped work. Use every captured teammate result below instead
         mut conn: IoBuf<S>,
         accept_key: &str,
         subscription: TerminalSubscription,
+        binary: bool,
     ) -> std::io::Result<()>
     where
         S: Read + Write + InteractiveTransport + Send + 'static,
     {
-        conn.inner
-            .set_interactive_timeouts(Duration::from_millis(5), Duration::from_secs(5));
-        let conn = Arc::new(Mutex::new(conn));
-        let mut handshake_stream = SharedIo {
-            inner: Arc::clone(&conn),
-        };
-        handshake_stream.write_all(
+        conn.inner.set_nodelay();
+        conn.write_all(
             format!(
                 "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept_key}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n\r\n"
             )
@@ -13532,33 +13536,16 @@ This turn retries stopped work. Use every captured teammate result below instead
             hello["scrollbackBase64"] =
                 json!(base64::engine::general_purpose::STANDARD.encode(&subscription.scrollback));
         }
-        write_websocket_frame(&mut handshake_stream, 0x1, hello.to_string().as_bytes())?;
-
-        let closed = Arc::new(AtomicBool::new(false));
-        let terminal_id = subscription.terminal.id.clone();
-        let reader_handle = {
-            let reader_stream = SharedIo {
-                inner: Arc::clone(&conn),
-            };
-            let reader_closed = Arc::clone(&closed);
-            let manager = self.terminals.clone();
-            let reader_terminal_id = terminal_id.clone();
-            std::thread::Builder::new()
-                .name(format!("marble-terminal-ws-{terminal_id}"))
-                .spawn(move || {
-                    terminal_ws_read_loop(
-                        reader_stream,
-                        manager,
-                        reader_terminal_id,
-                        reader_closed,
-                    );
-                })?
-        };
-        let mut output_stream = SharedIo { inner: conn };
-        let result = terminal_ws_write_loop(&mut output_stream, subscription, Arc::clone(&closed));
-        closed.store(true, Ordering::SeqCst);
-        let _ = reader_handle.join();
-        result
+        write_websocket_frame(&mut conn, 0x1, hello.to_string().as_bytes())?;
+        if subscription.exited {
+            write_terminal_exit_blocking(
+                &mut conn,
+                subscription.exit_code,
+                subscription.terminal.updated_at,
+            )?;
+            return Ok(());
+        }
+        run_terminal_ws_event_loop(conn, subscription, binary, self.terminals.clone())
     }
 
     /// Unauthenticated proof that a client holding the token saw this
@@ -13982,55 +13969,529 @@ impl<S: Write> Write for IoBuf<S> {
 }
 
 trait InteractiveTransport {
-    fn set_interactive_timeouts(&mut self, read_timeout: Duration, write_timeout: Duration);
+    fn set_nodelay(&mut self);
+    fn set_nonblocking(&mut self);
+    fn interactive_fd(&self) -> Option<i32>;
+    fn transport_wants_write(&self) -> bool {
+        false
+    }
 }
 
 impl InteractiveTransport for TcpStream {
-    fn set_interactive_timeouts(&mut self, read_timeout: Duration, write_timeout: Duration) {
-        let _ = self.set_read_timeout(Some(read_timeout));
-        let _ = self.set_write_timeout(Some(write_timeout));
+    fn set_nodelay(&mut self) {
+        let _ = TcpStream::set_nodelay(self, true);
+    }
+
+    fn set_nonblocking(&mut self) {
+        let _ = TcpStream::set_nonblocking(self, true);
+    }
+
+    fn interactive_fd(&self) -> Option<i32> {
+        #[cfg(unix)]
+        {
+            Some(self.as_raw_fd())
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
     }
 }
 
 impl InteractiveTransport for rustls::StreamOwned<rustls::ServerConnection, TcpStream> {
-    fn set_interactive_timeouts(&mut self, read_timeout: Duration, write_timeout: Duration) {
-        let _ = self.sock.set_read_timeout(Some(read_timeout));
-        let _ = self.sock.set_write_timeout(Some(write_timeout));
+    fn set_nodelay(&mut self) {
+        let _ = TcpStream::set_nodelay(&self.sock, true);
+    }
+
+    fn set_nonblocking(&mut self) {
+        let _ = TcpStream::set_nonblocking(&self.sock, true);
+    }
+
+    fn interactive_fd(&self) -> Option<i32> {
+        #[cfg(unix)]
+        {
+            Some(self.sock.as_raw_fd())
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+
+    fn transport_wants_write(&self) -> bool {
+        self.conn.wants_write()
     }
 }
 
-/// A websocket connection shared by one reader and one writer. The mutex is
-/// held only for one socket operation; interactive mode uses a short read
-/// timeout, so terminal output is not stuck behind an idle client read. TLS
-/// state therefore remains correctly serialized while plain TCP uses the same
-/// shape.
-struct SharedIo<S> {
-    inner: Arc<Mutex<IoBuf<S>>>,
+const TERMINAL_WS_OUTPUT_COALESCE_BYTES: usize = 32 * 1024;
+const TERMINAL_WS_READ_CHUNK_BYTES: usize = 16 * 1024;
+const TERMINAL_WS_READ_BUDGET_BYTES: usize = 256 * 1024;
+const TERMINAL_WS_PING_INTERVAL: Duration = Duration::from_secs(25);
+const TERMINAL_WS_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct PendingSocketWrite {
+    bytes: Vec<u8>,
+    offset: usize,
 }
 
-impl<S> SharedIo<S> {
-    fn lock(&self) -> std::sync::MutexGuard<'_, IoBuf<S>> {
-        self.inner.lock().unwrap_or_else(|error| error.into_inner())
-    }
-}
-
-impl<S: Read> Read for SharedIo<S> {
-    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        self.lock().read(out)
+impl PendingSocketWrite {
+    fn new(bytes: Vec<u8>) -> Self {
+        Self { bytes, offset: 0 }
     }
 }
 
-impl<S: Write> Write for SharedIo<S> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.lock().write(bytes)
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TerminalSocketReadOutcome {
+    Open,
+    Eof,
+    Close,
+}
 
-    fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        self.lock().write_all(bytes)
-    }
+fn write_terminal_exit_blocking<W: Write>(
+    stream: &mut W,
+    code: Option<u32>,
+    at: u64,
+) -> std::io::Result<()> {
+    let payload = json!({"type":"exit","code":code,"at":at});
+    write_websocket_frame(stream, 0x1, payload.to_string().as_bytes())?;
+    write_websocket_frame(stream, 0x8, &websocket_close_payload(1000))
+}
 
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.lock().flush()
+fn enqueue_socket_frame(outgoing: &mut VecDeque<PendingSocketWrite>, opcode: u8, payload: &[u8]) {
+    outgoing.push_back(PendingSocketWrite::new(websocket_frame_bytes(
+        opcode, payload,
+    )));
+}
+
+fn enqueue_socket_json(outgoing: &mut VecDeque<PendingSocketWrite>, value: Value) {
+    enqueue_socket_frame(outgoing, 0x1, value.to_string().as_bytes());
+}
+
+fn enqueue_terminal_ws_error(outgoing: &mut VecDeque<PendingSocketWrite>, message: &str) {
+    enqueue_socket_json(outgoing, json!({"type":"error","message":message}));
+}
+
+fn enqueue_terminal_ws_close(outgoing: &mut VecDeque<PendingSocketWrite>, code: u16) {
+    enqueue_socket_frame(outgoing, 0x8, &websocket_close_payload(code));
+}
+
+fn flush_socket_writes<S>(
+    conn: &mut IoBuf<S>,
+    outgoing: &mut VecDeque<PendingSocketWrite>,
+) -> std::io::Result<()>
+where
+    S: Read + Write + InteractiveTransport,
+{
+    while let Some(front) = outgoing.front_mut() {
+        if front.offset >= front.bytes.len() {
+            outgoing.pop_front();
+            continue;
+        }
+        let completed = {
+            let end = front.bytes.len();
+            match conn.write(&front.bytes[front.offset..end]) {
+                Ok(0) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::WriteZero,
+                        "terminal websocket write made no progress",
+                    ));
+                }
+                Ok(written) => {
+                    front.offset = front.offset.saturating_add(written);
+                    front.offset >= end
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => false,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) => return Err(error),
+            }
+        };
+        if completed {
+            outgoing.pop_front();
+        }
+    }
+    match conn.flush() {
+        Ok(()) => Ok(()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+            ) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn flush_coalesced_output(
+    outgoing: &mut VecDeque<PendingSocketWrite>,
+    first_sequence: &mut Option<u64>,
+    bytes: &mut Vec<u8>,
+    binary: bool,
+) {
+    if bytes.is_empty() {
+        return;
+    }
+    let bytes = std::mem::take(bytes);
+    if binary {
+        enqueue_socket_frame(outgoing, 0x2, &bytes);
+    } else {
+        let payload = json!({
+            "type":"output",
+            "seq":first_sequence.unwrap_or(0),
+            "dataBase64":base64::engine::general_purpose::STANDARD.encode(bytes),
+        });
+        enqueue_socket_json(outgoing, payload);
+    }
+    *first_sequence = None;
+}
+
+fn push_coalesced_output(
+    outgoing: &mut VecDeque<PendingSocketWrite>,
+    first_sequence: &mut Option<u64>,
+    pending: &mut Vec<u8>,
+    sequence: u64,
+    bytes: Vec<u8>,
+    binary: bool,
+) {
+    if bytes.is_empty() {
+        return;
+    }
+    if !pending.is_empty() && pending.len() + bytes.len() > TERMINAL_WS_OUTPUT_COALESCE_BYTES {
+        flush_coalesced_output(outgoing, first_sequence, pending, binary);
+    }
+    if first_sequence.is_none() {
+        *first_sequence = Some(sequence);
+    }
+    pending.extend_from_slice(&bytes);
+    if pending.len() >= TERMINAL_WS_OUTPUT_COALESCE_BYTES {
+        flush_coalesced_output(outgoing, first_sequence, pending, binary);
+    }
+}
+
+/// Drain every terminal event that is already available. There is no added
+/// output delay: a single echo is framed immediately, while bursts that the
+/// PTY reader already queued collapse into bounded 32 KiB websocket frames.
+fn drain_terminal_events(
+    receiver: &mpsc::Receiver<TerminalStreamEvent>,
+    outgoing: &mut VecDeque<PendingSocketWrite>,
+    binary: bool,
+) -> bool {
+    let mut first_sequence = None;
+    let mut pending = Vec::new();
+    let mut closing = false;
+    loop {
+        match receiver.try_recv() {
+            Ok(TerminalStreamEvent::Output { seq, bytes }) => {
+                push_coalesced_output(
+                    outgoing,
+                    &mut first_sequence,
+                    &mut pending,
+                    seq,
+                    bytes,
+                    binary,
+                );
+            }
+            Ok(TerminalStreamEvent::Exit { code, at }) => {
+                flush_coalesced_output(outgoing, &mut first_sequence, &mut pending, binary);
+                enqueue_socket_json(outgoing, json!({"type":"exit","code":code,"at":at}));
+                enqueue_terminal_ws_close(outgoing, 1000);
+                closing = true;
+                break;
+            }
+            Ok(TerminalStreamEvent::Heartbeat) => {}
+            Err(mpsc::TryRecvError::Empty) => break,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                flush_coalesced_output(outgoing, &mut first_sequence, &mut pending, binary);
+                enqueue_terminal_ws_close(outgoing, 1000);
+                closing = true;
+                break;
+            }
+        }
+    }
+    flush_coalesced_output(outgoing, &mut first_sequence, &mut pending, binary);
+    closing
+}
+
+fn terminal_ws_protocol_failure(
+    outgoing: &mut VecDeque<PendingSocketWrite>,
+    message: &'static str,
+) -> TerminalSocketReadOutcome {
+    enqueue_terminal_ws_error(outgoing, message);
+    enqueue_terminal_ws_close(outgoing, 1003);
+    TerminalSocketReadOutcome::Close
+}
+
+fn process_terminal_ws_message(
+    opcode: u8,
+    payload: &[u8],
+    binary: bool,
+    manager: &TerminalManager,
+    terminal_id: &str,
+    outgoing: &mut VecDeque<PendingSocketWrite>,
+) -> Result<(), &'static str> {
+    if opcode == 0x2 {
+        if !binary {
+            return Err("binary terminal input was not negotiated");
+        }
+        if let Err(error) = manager.write_input(terminal_id, payload) {
+            enqueue_terminal_ws_error(outgoing, error.message());
+        }
+        return Ok(());
+    }
+    if opcode != 0x1 {
+        return Err("unsupported terminal websocket message");
+    }
+    match parse_terminal_client_message(payload)? {
+        TerminalClientMessage::Input(bytes) => {
+            if let Err(error) = manager.write_input(terminal_id, &bytes) {
+                enqueue_terminal_ws_error(outgoing, error.message());
+            }
+        }
+        TerminalClientMessage::Resize { cols, rows } => {
+            if let Err(error) = manager.resize(terminal_id, cols, rows) {
+                enqueue_terminal_ws_error(outgoing, error.message());
+            }
+        }
+        TerminalClientMessage::Ping { at } => {
+            enqueue_socket_json(outgoing, json!({"type":"pong","at":at}));
+        }
+    }
+    Ok(())
+}
+
+fn drain_terminal_socket_input<S>(
+    conn: &mut IoBuf<S>,
+    codec: &mut WebSocketCodec,
+    assembler: &mut WebSocketMessageAssembler,
+    manager: &TerminalManager,
+    terminal_id: &str,
+    outgoing: &mut VecDeque<PendingSocketWrite>,
+    binary: bool,
+) -> std::io::Result<TerminalSocketReadOutcome>
+where
+    S: Read + Write + InteractiveTransport,
+{
+    let mut total_read = 0usize;
+    let mut bytes = [0u8; TERMINAL_WS_READ_CHUNK_BYTES];
+    loop {
+        match conn.read(&mut bytes) {
+            Ok(0) => return Ok(TerminalSocketReadOutcome::Eof),
+            Ok(read) => {
+                total_read = total_read.saturating_add(read);
+                let frames = match codec.push(&bytes[..read]) {
+                    Ok(frames) => frames,
+                    Err(message) => return Ok(terminal_ws_protocol_failure(outgoing, message)),
+                };
+                for frame in frames {
+                    match frame.opcode {
+                        0x8 => {
+                            enqueue_terminal_ws_close(outgoing, 1000);
+                            return Ok(TerminalSocketReadOutcome::Close);
+                        }
+                        0x9 => {
+                            enqueue_socket_frame(outgoing, 0xa, &frame.payload);
+                        }
+                        0xa => {}
+                        0x0..=0x2 => {
+                            let message = match assembler.push(frame) {
+                                Ok(message) => message,
+                                Err(message) => {
+                                    return Ok(terminal_ws_protocol_failure(outgoing, message));
+                                }
+                            };
+                            if let Some((opcode, payload)) = message
+                                && let Err(message) = process_terminal_ws_message(
+                                    opcode,
+                                    &payload,
+                                    binary,
+                                    manager,
+                                    terminal_id,
+                                    outgoing,
+                                )
+                            {
+                                return Ok(terminal_ws_protocol_failure(outgoing, message));
+                            }
+                        }
+                        _ => {
+                            return Ok(terminal_ws_protocol_failure(
+                                outgoing,
+                                "unsupported websocket opcode",
+                            ));
+                        }
+                    }
+                }
+                if total_read >= TERMINAL_WS_READ_BUDGET_BYTES {
+                    return Ok(TerminalSocketReadOutcome::Open);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                return Ok(TerminalSocketReadOutcome::Open);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn drain_terminal_wake(wake_reader: &std::os::unix::net::UnixStream) {
+    let mut reader = wake_reader;
+    let mut bytes = [0u8; 256];
+    loop {
+        match reader.read(&mut bytes) {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    }
+}
+
+fn terminal_ws_wait_timeout(
+    closing: bool,
+    close_started: Option<Instant>,
+    last_ping: Instant,
+) -> Duration {
+    if closing {
+        let Some(started) = close_started else {
+            return Duration::ZERO;
+        };
+        return TERMINAL_WS_CLOSE_TIMEOUT.saturating_sub(started.elapsed());
+    }
+    TERMINAL_WS_PING_INTERVAL.saturating_sub(last_ping.elapsed())
+}
+
+#[cfg(unix)]
+fn wait_terminal_ws_io(
+    socket_fd: Option<i32>,
+    wake_fd: Option<i32>,
+    write_interest: bool,
+    timeout: Duration,
+) -> std::io::Result<()> {
+    let mut fds = Vec::with_capacity(2);
+    if let Some(socket_fd) = socket_fd {
+        let mut events = libc::POLLIN;
+        if write_interest {
+            events |= libc::POLLOUT;
+        }
+        fds.push(libc::pollfd {
+            fd: socket_fd,
+            events,
+            revents: 0,
+        });
+    }
+    if let Some(wake_fd) = wake_fd {
+        fds.push(libc::pollfd {
+            fd: wake_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+    }
+    if fds.is_empty() {
+        std::thread::sleep(timeout.min(Duration::from_millis(1)));
+        return Ok(());
+    }
+    let timeout_millis = i32::try_from(timeout.as_millis().min(i32::MAX as u128)).unwrap_or(0);
+    loop {
+        let result =
+            unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_millis) };
+        if result >= 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn wait_terminal_ws_io(
+    _socket_fd: Option<i32>,
+    _wake_fd: Option<i32>,
+    _write_interest: bool,
+    timeout: Duration,
+) -> std::io::Result<()> {
+    std::thread::sleep(timeout.min(Duration::from_millis(1)));
+    Ok(())
+}
+
+/// One non-blocking owner for both directions of the websocket. Terminal
+/// output wakes the loop through the subscription wakeup socket, client input
+/// wakes it through the network socket, and TLS/plain writes share one bounded
+/// plaintext queue. No reader/writer mutex or timed polling loop sits between
+/// keystrokes and the PTY.
+fn run_terminal_ws_event_loop<S>(
+    mut conn: IoBuf<S>,
+    subscription: TerminalSubscription,
+    binary: bool,
+    manager: TerminalManager,
+) -> std::io::Result<()>
+where
+    S: Read + Write + InteractiveTransport,
+{
+    conn.inner.set_nonblocking();
+    let socket_fd = conn.inner.interactive_fd();
+    let terminal_id = subscription.terminal.id.clone();
+    let receiver = subscription.receiver;
+    #[cfg(unix)]
+    let wake_reader = subscription.wake_reader;
+    #[cfg(unix)]
+    let wake_fd = Some(wake_reader.as_raw_fd());
+    #[cfg(not(unix))]
+    let wake_fd = None;
+
+    let mut outgoing = VecDeque::new();
+    let mut codec = WebSocketCodec::default();
+    let mut assembler = WebSocketMessageAssembler::default();
+    let mut closing = false;
+    let mut close_started: Option<Instant> = None;
+    let mut last_ping = Instant::now();
+
+    loop {
+        #[cfg(unix)]
+        drain_terminal_wake(&wake_reader);
+
+        if !closing && drain_terminal_events(&receiver, &mut outgoing, binary) {
+            closing = true;
+            close_started = Some(Instant::now());
+        }
+
+        match drain_terminal_socket_input(
+            &mut conn,
+            &mut codec,
+            &mut assembler,
+            &manager,
+            &terminal_id,
+            &mut outgoing,
+            binary,
+        )? {
+            TerminalSocketReadOutcome::Open => {}
+            TerminalSocketReadOutcome::Eof => return Ok(()),
+            TerminalSocketReadOutcome::Close => {
+                closing = true;
+                close_started.get_or_insert_with(Instant::now);
+            }
+        }
+
+        if !closing && last_ping.elapsed() >= TERMINAL_WS_PING_INTERVAL {
+            enqueue_socket_frame(&mut outgoing, 0x9, &[]);
+            last_ping = Instant::now();
+        }
+
+        flush_socket_writes(&mut conn, &mut outgoing)?;
+        if closing {
+            let close_elapsed =
+                close_started.is_some_and(|started| started.elapsed() >= TERMINAL_WS_CLOSE_TIMEOUT);
+            if close_elapsed || (outgoing.is_empty() && !conn.inner.transport_wants_write()) {
+                return Ok(());
+            }
+        }
+
+        let write_interest = !outgoing.is_empty() || conn.inner.transport_wants_write();
+        let timeout = terminal_ws_wait_timeout(closing, close_started, last_ping);
+        wait_terminal_ws_io(socket_fd, wake_fd, write_interest, timeout)?;
     }
 }
 

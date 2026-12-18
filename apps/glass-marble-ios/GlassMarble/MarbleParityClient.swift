@@ -511,9 +511,9 @@ extension MarbleClient {
     }
 
     func createTerminal(
+        cols: Int,
+        rows: Int,
         title: String = "Terminal",
-        cols: Int = 120,
-        rows: Int = 32,
         workspace: String? = nil
     ) async throws -> MarbleTerminalSession {
         struct Body: Encodable {
@@ -707,6 +707,7 @@ extension MarbleClient {
             query.append(URLQueryItem(name: "cliSessionId", value: cliSessionId))
         }
         guard !query.isEmpty else { throw MarbleClientError.invalidURL }
+        query.append(URLQueryItem(name: "binary", value: "1"))
         var request = try makeRequest(path: "/api/terminal/ws", query: query, method: "GET")
         guard let url = request.url, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             throw MarbleClientError.invalidURL

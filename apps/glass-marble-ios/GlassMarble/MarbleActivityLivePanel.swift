@@ -360,7 +360,8 @@ struct MarbleActivityLivePanel: View {
         actionInFlight = true
         defer { actionInFlight = false }
         do {
-            let terminal = try await api.createTerminal()
+            let size = MarbleTerminalGeometry.inlineSpawnDimensions()
+            let terminal = try await api.createTerminal(cols: size.cols, rows: size.rows)
             upsertTerminal(terminal)
             errorMessage = nil
             choose(.terminal(terminal.id))

@@ -3,6 +3,43 @@ import SwiftTerm
 import SwiftUI
 import UIKit
 
+
+/// Phone-fitted PTY spawn geometry. SwiftTerm still owns the authoritative
+/// size after layout and reports every later reflow through `sizeChanged`;
+/// these estimates only avoid a desktop-sized shell wrapping its first output
+/// before that first resize reaches the host.
+enum MarbleTerminalGeometry {
+    static let defaultFontSize: CGFloat = 12
+    static let minimumFontSize: CGFloat = 9
+    static let maximumFontSize: CGFloat = 24
+    static let inlineHeight: CGFloat = 240
+
+    static func clampedFontSize(_ size: CGFloat) -> CGFloat {
+        min(max(size, minimumFontSize), maximumFontSize)
+    }
+
+    static func dimensions(width: CGFloat, height: CGFloat, fontSize: CGFloat = defaultFontSize) -> (cols: Int, rows: Int) {
+        let font = UIFont.monospacedSystemFont(ofSize: clampedFontSize(fontSize), weight: .regular)
+        let attributes = [NSAttributedString.Key.font: font]
+        let cellWidth = max(1, "W".size(withAttributes: attributes).width)
+        let cellHeight = max(1, ceil(font.lineHeight))
+        let cols = Int((width / cellWidth).rounded(.down))
+        let rows = Int((height / cellHeight).rounded(.down))
+        return (min(max(cols, 36), 160), min(max(rows, 10), 60))
+    }
+
+    static func inlineSpawnDimensions() -> (cols: Int, rows: Int) {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let screenWidth = scenes.first(where: { $0.activationState == .foregroundActive })?.screen.bounds.width
+            ?? scenes.first?.screen.bounds.width
+            ?? 390
+        // The Activity card and its row insets consume roughly 52 pt on a
+        // compact phone; using the terminal's usable width keeps the initial
+        // shell near the 45-60 column target instead of the desktop 120.
+        return dimensions(width: max(240, screenWidth - 52), height: inlineHeight)
+    }
+}
+
 /// SwiftTerm surface bound to the authenticated terminal controller. SwiftTerm
 /// owns terminal parsing, colors, cursor state, selection, resize geometry, and
 /// scrollback; callbacks here only transport bytes and never inspect or log them.

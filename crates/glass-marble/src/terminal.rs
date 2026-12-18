@@ -15,7 +15,6 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
 
@@ -265,6 +264,58 @@ pub(crate) struct TerminalSubscription {
     pub exited: bool,
     pub exit_code: Option<u32>,
     pub receiver: mpsc::Receiver<TerminalStreamEvent>,
+    /// Edge-triggered wakeup for the websocket owner's I/O multiplexor. The
+    /// event itself remains in `receiver`; bytes in this socket only mean
+    /// "look at the receiver now".
+    #[cfg(unix)]
+    pub wake_reader: std::os::unix::net::UnixStream,
+}
+
+#[derive(Debug)]
+struct TerminalSubscriber {
+    sender: mpsc::SyncSender<TerminalStreamEvent>,
+    #[cfg(unix)]
+    wake_writer: std::os::unix::net::UnixStream,
+}
+
+impl TerminalSubscriber {
+    #[cfg(unix)]
+    fn new(
+        sender: mpsc::SyncSender<TerminalStreamEvent>,
+        wake_writer: std::os::unix::net::UnixStream,
+    ) -> Self {
+        Self {
+            sender,
+            wake_writer,
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn new(sender: mpsc::SyncSender<TerminalStreamEvent>) -> Self {
+        Self { sender }
+    }
+
+    fn send(
+        &self,
+        event: TerminalStreamEvent,
+    ) -> Result<(), mpsc::TrySendError<TerminalStreamEvent>> {
+        let result = self.sender.try_send(event);
+        if result.is_ok() {
+            self.notify();
+        }
+        result
+    }
+
+    #[cfg(unix)]
+    fn notify(&self) {
+        let mut writer = &self.wake_writer;
+        // A full wake socket already contains a pending edge, so the exact
+        // byte count is deliberately unimportant.
+        let _ = writer.write(&[1]);
+    }
+
+    #[cfg(not(unix))]
+    fn notify(&self) {}
 }
 
 #[derive(Debug)]
@@ -275,7 +326,7 @@ struct TerminalShared {
     exited: bool,
     exit_code: Option<u32>,
     output_eof: bool,
-    subscribers: Vec<mpsc::SyncSender<TerminalStreamEvent>>,
+    subscribers: Vec<TerminalSubscriber>,
 }
 
 enum TerminalBackend {
@@ -319,10 +370,33 @@ impl TerminalHandle {
 
     fn subscribe(&self) -> Result<TerminalSubscription, TerminalError> {
         let (sender, receiver) = mpsc::sync_channel(SUBSCRIBER_QUEUE);
+        #[cfg(unix)]
+        let (wake_reader, wake_writer) =
+            std::os::unix::net::UnixStream::pair().map_err(|error| {
+                TerminalError::new(
+                    "terminal_subscription_failed",
+                    format!("terminal subscription wakeup failed: {error}"),
+                )
+            })?;
+        #[cfg(unix)]
+        {
+            wake_reader.set_nonblocking(true).map_err(|error| {
+                TerminalError::new(
+                    "terminal_subscription_failed",
+                    format!("terminal subscription wakeup failed: {error}"),
+                )
+            })?;
+            wake_writer.set_nonblocking(true).map_err(|error| {
+                TerminalError::new(
+                    "terminal_subscription_failed",
+                    format!("terminal subscription wakeup failed: {error}"),
+                )
+            })?;
+        }
         let mut shared = self.lock_shared();
         shared.subscribers.retain(|subscriber| {
             !matches!(
-                subscriber.try_send(TerminalStreamEvent::Heartbeat),
+                subscriber.send(TerminalStreamEvent::Heartbeat),
                 Err(mpsc::TrySendError::Disconnected(_))
             )
         });
@@ -332,13 +406,20 @@ impl TerminalHandle {
                 "the terminal already has the maximum number of subscribers",
             ));
         }
-        shared.subscribers.push(sender);
+        #[cfg(unix)]
+        shared
+            .subscribers
+            .push(TerminalSubscriber::new(sender, wake_writer));
+        #[cfg(not(unix))]
+        shared.subscribers.push(TerminalSubscriber::new(sender));
         Ok(TerminalSubscription {
             terminal: shared.info.clone(),
             scrollback: shared.scrollback.clone(),
             exited: shared.exited,
             exit_code: shared.exit_code,
             receiver,
+            #[cfg(unix)]
+            wake_reader,
         })
     }
 
@@ -360,7 +441,7 @@ impl TerminalHandle {
         };
         shared
             .subscribers
-            .retain(|subscriber| subscriber.try_send(event.clone()).is_ok());
+            .retain(|subscriber| subscriber.send(event.clone()).is_ok());
     }
 
     fn write_input(&self, bytes: &[u8]) -> Result<(), TerminalError> {
@@ -656,7 +737,7 @@ impl TerminalHandle {
             };
             shared
                 .subscribers
-                .retain(|subscriber| subscriber.try_send(event.clone()).is_ok());
+                .retain(|subscriber| subscriber.send(event.clone()).is_ok());
             shared.info.id.clone()
         };
         self.focus_after_exit(&terminal_id);
@@ -1848,11 +1929,7 @@ pub(crate) fn websocket_accept_key(key: &str) -> Option<String> {
     Some(base64::engine::general_purpose::STANDARD.encode(digest.finalize()))
 }
 
-pub(crate) fn write_websocket_frame(
-    stream: &mut impl Write,
-    opcode: u8,
-    payload: &[u8],
-) -> std::io::Result<()> {
+pub(crate) fn websocket_frame_bytes(opcode: u8, payload: &[u8]) -> Vec<u8> {
     let mut frame = vec![0x80 | opcode];
     if payload.len() < 126 {
         frame.push(payload.len() as u8);
@@ -1864,206 +1941,18 @@ pub(crate) fn write_websocket_frame(
         frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
     }
     frame.extend_from_slice(payload);
-    stream.write_all(&frame)?;
+    frame
+}
+
+pub(crate) fn write_websocket_frame(
+    stream: &mut impl Write,
+    opcode: u8,
+    payload: &[u8],
+) -> std::io::Result<()> {
+    stream.write_all(&websocket_frame_bytes(opcode, payload))?;
     stream.flush()
 }
 
 pub(crate) fn websocket_close_payload(code: u16) -> Vec<u8> {
     code.to_be_bytes().to_vec()
-}
-
-pub(crate) fn terminal_ws_write_loop<W: Write>(
-    stream: &mut W,
-    subscription: TerminalSubscription,
-    closed: Arc<AtomicBool>,
-) -> std::io::Result<()> {
-    if subscription.exited {
-        write_terminal_exit(
-            stream,
-            subscription.exit_code,
-            subscription.terminal.updated_at,
-        )?;
-        closed.store(true, Ordering::SeqCst);
-        return Ok(());
-    }
-    let receiver = subscription.receiver;
-    let mut last_ping = std::time::Instant::now();
-    loop {
-        if closed.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        match receiver.recv_timeout(Duration::from_secs(1)) {
-            Ok(TerminalStreamEvent::Output { seq, bytes }) => {
-                if bytes.is_empty() {
-                    continue;
-                }
-                let payload = json!({
-                    "type":"output",
-                    "seq":seq,
-                    "dataBase64":base64::engine::general_purpose::STANDARD.encode(bytes),
-                });
-                write_websocket_frame(stream, 0x1, payload.to_string().as_bytes())?;
-            }
-            Ok(TerminalStreamEvent::Exit { code, at }) => {
-                write_terminal_exit(stream, code, at)?;
-                closed.store(true, Ordering::SeqCst);
-                return Ok(());
-            }
-            Ok(TerminalStreamEvent::Heartbeat) => {}
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if last_ping.elapsed() >= Duration::from_secs(25) {
-                    write_websocket_frame(stream, 0x9, &[])?;
-                    last_ping = std::time::Instant::now();
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let _ = write_websocket_frame(stream, 0x8, &websocket_close_payload(1000));
-                closed.store(true, Ordering::SeqCst);
-                return Ok(());
-            }
-        }
-    }
-}
-
-fn write_terminal_exit<W: Write>(
-    stream: &mut W,
-    code: Option<u32>,
-    at: u64,
-) -> std::io::Result<()> {
-    let payload = json!({"type":"exit","code":code,"at":at});
-    write_websocket_frame(stream, 0x1, payload.to_string().as_bytes())?;
-    write_websocket_frame(stream, 0x8, &websocket_close_payload(1000))
-}
-
-pub(crate) fn terminal_ws_read_loop<S>(
-    mut stream: S,
-    manager: TerminalManager,
-    terminal_id: String,
-    closed: Arc<AtomicBool>,
-) where
-    S: Read + Write,
-{
-    let mut codec = WebSocketCodec::default();
-    let mut assembler = WebSocketMessageAssembler::default();
-    let mut bytes = [0u8; 8192];
-    loop {
-        if closed.load(Ordering::SeqCst) {
-            return;
-        }
-        match stream.read(&mut bytes) {
-            Ok(0) => {
-                closed.store(true, Ordering::SeqCst);
-                return;
-            }
-            Ok(read) => {
-                let frames = match codec.push(&bytes[..read]) {
-                    Ok(frames) => frames,
-                    Err(message) => {
-                        terminal_ws_protocol_error(&mut stream, message);
-                        closed.store(true, Ordering::SeqCst);
-                        return;
-                    }
-                };
-                for frame in frames {
-                    match frame.opcode {
-                        0x8 => {
-                            let _ = write_websocket_frame(
-                                &mut stream,
-                                0x8,
-                                &websocket_close_payload(1000),
-                            );
-                            closed.store(true, Ordering::SeqCst);
-                            return;
-                        }
-                        0x9 => {
-                            if write_websocket_frame(&mut stream, 0xa, &frame.payload).is_err() {
-                                closed.store(true, Ordering::SeqCst);
-                                return;
-                            }
-                        }
-                        0xa => {}
-                        0x0..=0x2 => {
-                            let message = match assembler.push(frame) {
-                                Ok(message) => message,
-                                Err(message) => {
-                                    terminal_ws_protocol_error(&mut stream, message);
-                                    closed.store(true, Ordering::SeqCst);
-                                    return;
-                                }
-                            };
-                            if let Some((_opcode, payload)) = message
-                                && let Err(message) = terminal_ws_application_message(
-                                    &mut stream,
-                                    &manager,
-                                    &terminal_id,
-                                    &payload,
-                                )
-                            {
-                                terminal_ws_protocol_error(&mut stream, message);
-                                closed.store(true, Ordering::SeqCst);
-                                return;
-                            }
-                        }
-                        _ => {
-                            terminal_ws_protocol_error(&mut stream, "unsupported websocket opcode");
-                            closed.store(true, Ordering::SeqCst);
-                            return;
-                        }
-                    }
-                }
-            }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::WouldBlock
-                        | std::io::ErrorKind::TimedOut
-                        | std::io::ErrorKind::Interrupted
-                ) =>
-            {
-                // The socket timeout is what lets the output writer share the
-                // TLS/plain stream mutex. Yield after releasing it so an idle
-                // client cannot monopolize the lock and starve live PTY output.
-                std::thread::sleep(Duration::from_millis(2));
-            }
-            Err(_) => {
-                closed.store(true, Ordering::SeqCst);
-                return;
-            }
-        }
-    }
-}
-
-fn terminal_ws_application_message<W: Write>(
-    stream: &mut W,
-    manager: &TerminalManager,
-    terminal_id: &str,
-    payload: &[u8],
-) -> Result<(), &'static str> {
-    match parse_terminal_client_message(payload)? {
-        TerminalClientMessage::Input(bytes) => {
-            if let Err(error) = manager.write_input(terminal_id, &bytes) {
-                let _ = write_terminal_ws_error(stream, error.message());
-            }
-        }
-        TerminalClientMessage::Resize { cols, rows } => {
-            if let Err(error) = manager.resize(terminal_id, cols, rows) {
-                let _ = write_terminal_ws_error(stream, error.message());
-            }
-        }
-        TerminalClientMessage::Ping { at } => {
-            let payload = json!({"type":"pong","at":at});
-            let _ = write_websocket_frame(stream, 0x1, payload.to_string().as_bytes());
-        }
-    }
-    Ok(())
-}
-
-fn write_terminal_ws_error<W: Write>(stream: &mut W, message: &str) -> std::io::Result<()> {
-    let payload = json!({"type":"error","message":message});
-    write_websocket_frame(stream, 0x1, payload.to_string().as_bytes())
-}
-
-fn terminal_ws_protocol_error<W: Write>(stream: &mut W, message: &'static str) {
-    let _ = write_terminal_ws_error(stream, message);
-    let _ = write_websocket_frame(stream, 0x8, &websocket_close_payload(1003));
 }

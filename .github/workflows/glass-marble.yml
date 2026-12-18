@@ -112,7 +112,6 @@ jobs:
             -project apps/glass-marble-ios/GlassMarble.xcodeproj \
             -scheme "Glass Marble" \
             -configuration Debug \
-            -sdk iphonesimulator \
             -destination "generic/platform=iOS Simulator" \
             -skipPackagePluginValidation \
             CODE_SIGNING_ALLOWED=NO \

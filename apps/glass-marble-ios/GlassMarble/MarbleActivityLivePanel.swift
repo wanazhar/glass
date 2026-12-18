@@ -43,8 +43,9 @@ private func activityTerminalTitle(
 }
 
 /// Live desktop/terminal strip inside the Activity tab. Terminal bytes stay
-/// inside MarbleTerminalController and SwiftTerm; the controller is owned here
-/// so expanding or collapsing full screen never drops the websocket.
+/// inside MarbleTerminalController and SwiftTerm; session controllers are owned
+/// here so switching terminals or expanding/collapsing full screen neither drops
+/// their websockets nor rebuilds their persistent SwiftTerm surfaces.
 struct MarbleActivityLivePanel: View {
     @EnvironmentObject private var store: MarbleStore
     @EnvironmentObject private var navigation: MarbleNavigationModel
@@ -57,9 +58,8 @@ struct MarbleActivityLivePanel: View {
     @State private var actionInFlight = false
     @State private var fullscreenMode: MarbleActivityFullscreenMode?
     @State private var cliCloseCandidate: MarbleTerminalSession?
-    @StateObject private var terminalController = MarbleTerminalController()
+    @StateObject private var terminalControllers = MarbleTerminalControllerCache()
     @State private var terminalFontSize = MarbleTerminalGeometry.defaultFontSize
-    @State private var terminalKeyboardVisible = false
     @State private var hasManualSelection = false
 
     private var terminals: [MarbleTerminalSession] {
@@ -115,27 +115,19 @@ struct MarbleActivityLivePanel: View {
             if tab == .activity {
                 Task { await refresh() }
             } else {
-                terminalController.disconnect()
-                terminalKeyboardVisible = false
+                terminalControllers.disconnectAll()
             }
         }
         .onChange(of: selection) { _, _ in
-            if fullscreenMode != .terminal {
-                terminalKeyboardVisible = false
-            }
             syncTerminalConnection()
             if fullscreenMode == .terminal, selectedTerminal == nil {
                 fullscreenMode = nil
             }
         }
         .onDisappear {
-            terminalKeyboardVisible = false
             if fullscreenMode == nil {
-                terminalController.disconnect()
+                terminalControllers.disconnectAll()
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            terminalKeyboardVisible = false
         }
         .confirmationDialog("Close this running CLI?", isPresented: Binding(
             get: { cliCloseCandidate != nil },
@@ -160,13 +152,24 @@ struct MarbleActivityLivePanel: View {
                         .environmentObject(navigation)
                 case .terminal:
                     MarbleTerminalFullscreenView(
-                        controller: terminalController,
+                        controllers: terminalControllers,
                         live: $live,
                         cliSessions: $cliSessions,
                         selection: $selection,
                         hasManualSelection: $hasManualSelection,
                         fontSize: $terminalFontSize,
-                        keyboardVisible: $terminalKeyboardVisible
+                        onCreateTerminal: {
+                            await createTerminal()
+                        },
+                        onCloseTerminal: { terminal in
+                            closeTerminal(terminal)
+                        },
+                        onCloseTerminalView: { terminal in
+                            closeTerminalView(terminal)
+                        },
+                        onStopAndCloseTerminal: { terminal in
+                            await stopCLIAndCloseTerminal(terminal)
+                        }
                     )
                 }
             }
@@ -367,11 +370,9 @@ struct MarbleActivityLivePanel: View {
                 } else {
                     MarbleTerminalInlinePanel(
                         session: terminal,
-                        controller: terminalController,
-                        fontSize: $terminalFontSize,
-                        keyboardVisible: $terminalKeyboardVisible
+                        controller: terminalControllers.controller(for: terminal.id),
+                        fontSize: $terminalFontSize
                     )
-                    .id(terminal.id)
                 }
             } else {
                 missingTerminal
@@ -381,7 +382,7 @@ struct MarbleActivityLivePanel: View {
 
     private var terminalExpandedPlaceholder: some View {
         ZStack {
-            Color.black
+            MarbleTerminalTheme.background
             Label("Terminal is full screen", systemImage: "arrow.up.left.and.arrow.down.right")
                 .font(MarbleFont.captionSemibold)
                 .foregroundStyle(.white.opacity(0.72))
@@ -512,16 +513,15 @@ struct MarbleActivityLivePanel: View {
 
     private func syncTerminalConnection() {
         guard navigation.state.tab == .activity else {
-            terminalController.disconnect()
+            terminalControllers.disconnectAll()
             return
         }
         guard case .terminal(let id) = selection,
               terminals.contains(where: { $0.id == id }),
               let api = store.api else {
-            terminalController.disconnect()
             return
         }
-        terminalController.connect(api: api, terminalId: id)
+        terminalControllers.controller(for: id).connect(api: api, terminalId: id)
     }
 
     private func pin(_ target: MarbleActivityLiveSelection) async {
@@ -654,6 +654,7 @@ struct MarbleActivityLivePanel: View {
     }
 
     private func removeTerminalLocally(id: String) {
+        terminalControllers.remove(terminalId: id)
         live.terminals.removeAll { $0.id == id }
         if live.pinned.terminalId == id {
             live.pinned = MarbleActivityPin()
@@ -716,6 +717,7 @@ struct MarbleActivityLivePanel: View {
         if live != next {
             live = next
         }
+        terminalControllers.removeMissing(validTerminalIds: Set(next.terminals.map(\.id)))
         if next.pinned.isPinned, !hasManualSelection {
             if next.pinned.kind == "desktop" {
                 selection = .desktop
@@ -805,49 +807,33 @@ private struct MarbleTerminalInlinePanel: View {
     let session: MarbleTerminalSession
     @ObservedObject var controller: MarbleTerminalController
     @Binding var fontSize: CGFloat
-    @Binding var keyboardVisible: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             VStack(spacing: 0) {
                 MarbleTerminalEmulatorView(
+                    controller: controller,
                     interactive: session.running,
                     fontSize: fontSize,
-                    autofocus: false,
-                    onReady: { terminal in
-                        controller.attachTerminalView(terminal)
-                    },
-                    onDismantle: { terminal in
-                        controller.detachTerminalView(terminal)
-                    },
-                    onInput: { bytes in
-                        controller.sendInput(bytes)
-                    },
-                    onResize: { cols, rows in
-                        controller.sendResize(cols: cols, rows: rows)
-                    },
-                    onFocusChange: { focused in
-                        keyboardVisible = focused && session.running
-                    }
+                    autofocus: false
                 )
                 .frame(height: MarbleTerminalGeometry.inlineHeight)
-                .background(Color.black)
+                .background(MarbleTerminalTheme.background)
                 .accessibilityLabel("Live terminal")
-                if keyboardVisible, session.running {
-                    MarbleTerminalKeyBar(
+                if controller.terminalFocused, session.running {
+                    MarbleTerminalShortcutRow(
                         controller: controller,
                         interactive: session.running,
                         onDismissKeyboard: {
                             controller.dismissKeyboard()
-                            keyboardVisible = false
                         }
                     )
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .background(Color.black)
+            .background(MarbleTerminalTheme.background)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .animation(.easeOut(duration: 0.16), value: keyboardVisible)
+            .animation(.easeOut(duration: 0.16), value: controller.terminalFocused)
             if let status = controller.statusText {
                 Text(status)
                     .font(MarbleFont.caption)
@@ -859,14 +845,22 @@ private struct MarbleTerminalInlinePanel: View {
 
 private struct MarbleTerminalFullscreenView: View {
     @Environment(\.dismiss) private var dismiss
-    @ObservedObject var controller: MarbleTerminalController
+    let controllers: MarbleTerminalControllerCache
     @Binding var live: MarbleActivityLive
     @Binding var cliSessions: [MarbleCliSession]
     @Binding var selection: MarbleActivityLiveSelection
     @Binding var hasManualSelection: Bool
     @Binding var fontSize: CGFloat
-    @Binding var keyboardVisible: Bool
+    var onCreateTerminal: () async -> Void
+    var onCloseTerminal: (MarbleTerminalSession) -> Void
+    var onCloseTerminalView: (MarbleTerminalSession) -> Void
+    var onStopAndCloseTerminal: (MarbleTerminalSession) async -> Void
+
     @State private var pinchBaseFontSize: CGFloat?
+    @State private var extraKeysOpen = false
+    @State private var customizeKeysPresented = false
+    @State private var createInFlight = false
+    @State private var closeCandidate: MarbleTerminalSession?
 
     private var terminals: [MarbleTerminalSession] {
         sortedActivityTerminals(live.terminals)
@@ -879,9 +873,8 @@ private struct MarbleTerminalFullscreenView: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            MarbleTerminalTheme.background.ignoresSafeArea()
             VStack(spacing: 0) {
-                topBar
                 if let terminal = selectedTerminal {
                     terminalContent(terminal)
                 } else {
@@ -891,68 +884,200 @@ private struct MarbleTerminalFullscreenView: View {
         }
         .preferredColorScheme(.dark)
         .statusBarHidden(true)
-    }
-
-    private var topBar: some View {
-        HStack(spacing: 7) {
-            terminalSwitcher
-            fontButton(title: "A−", accessibilityLabel: "Decrease terminal font size") {
-                fontSize = MarbleTerminalGeometry.clampedFontSize(fontSize - 1)
-            }
-            fontButton(title: "A+", accessibilityLabel: "Increase terminal font size") {
-                fontSize = MarbleTerminalGeometry.clampedFontSize(fontSize + 1)
-            }
-            keyboardButton
-            doneButton
+        .sheet(isPresented: $customizeKeysPresented) {
+            MarbleTerminalCustomizeKeysSheet()
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(.ultraThinMaterial)
+        .confirmationDialog("Close this running CLI?", isPresented: Binding(
+            get: { closeCandidate != nil },
+            set: { if !$0 { closeCandidate = nil } }
+        ), titleVisibility: .visible, presenting: closeCandidate) { terminal in
+            Button("Close view") {
+                closeCandidate = nil
+                onCloseTerminalView(terminal)
+            }
+            Button("Stop CLI", role: .destructive) {
+                closeCandidate = nil
+                Task { await onStopAndCloseTerminal(terminal) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { terminal in
+            Text("\(terminalTitle(terminal)) is still running. Close only this view, or stop the agent CLI and close its terminal.")
+        }
     }
 
-    private var terminalSwitcher: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 5) {
-                ForEach(terminals) { terminal in
-                    fullscreenTerminalPill(terminal)
+    private func terminalTitle(_ terminal: MarbleTerminalSession) -> String {
+        activityTerminalTitle(terminal, terminals: terminals, cliSessions: cliSessions)
+    }
+
+    private func terminalContent(_ terminal: MarbleTerminalSession) -> some View {
+        let controller = controllers.controller(for: terminal.id)
+        return VStack(spacing: 0) {
+            MarbleTerminalEmulatorView(
+                controller: controller,
+                interactive: terminal.running,
+                fontSize: fontSize,
+                autofocus: terminal.running && !extraKeysOpen,
+                tapToFocus: !extraKeysOpen
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .layoutPriority(1)
+            .background(MarbleTerminalTheme.background)
+            .simultaneousGesture(pinchGesture)
+            .accessibilityLabel("Full screen terminal")
+            bottomControlBar(terminal: terminal, controller: controller)
+            MarbleTerminalShortcutRow(
+                controller: controller,
+                interactive: terminal.running,
+                onDismissKeyboard: {
+                    controller.dismissKeyboard()
+                }
+            )
+            if extraKeysOpen {
+                MarbleTerminalExtraKeysGrid(
+                    controller: controller,
+                    interactive: terminal.running,
+                    onCustomize: {
+                        customizeKeysPresented = true
+                    }
+                )
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(.easeOut(duration: 0.18), value: extraKeysOpen)
+    }
+
+    private func bottomControlBar(terminal: MarbleTerminalSession, controller: MarbleTerminalController) -> some View {
+        HStack(spacing: 7) {
+            controlCircle(accessibilityLabel: "Close terminal full screen") {
+                dismiss()
+            } content: {
+                Image(systemName: "chevron.left")
+            }
+            .accessibilityIdentifier("terminal.fullscreen.done")
+            activeTerminalPill(terminal)
+            controlCircle(accessibilityLabel: "New terminal") {
+                guard !createInFlight else { return }
+                createInFlight = true
+                Task {
+                    await onCreateTerminal()
+                    createInFlight = false
+                }
+            } content: {
+                Image(systemName: "plus")
+            }
+            .disabled(createInFlight)
+            .opacity(createInFlight ? 0.45 : 1)
+            fontMenu
+            controlCircle(accessibilityLabel: extraKeysOpen ? "Show keyboard" : "Show extra keys") {
+                if extraKeysOpen {
+                    extraKeysOpen = false
+                    if terminal.running {
+                        controller.focusTerminal()
+                    }
+                } else {
+                    controller.dismissKeyboard()
+                    extraKeysOpen = true
+                }
+            } content: {
+                if extraKeysOpen {
+                    Text("ABC")
+                        .font(.caption2.weight(.bold))
+                } else {
+                    Image(systemName: "square.grid.2x2")
                 }
             }
-            .padding(.vertical, 1)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .layoutPriority(0)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color(white: 0.075))
+        .accessibilityElement(children: .contain)
     }
 
-    private func fullscreenTerminalPill(_ terminal: MarbleTerminalSession) -> some View {
-        let selected = selection == .terminal(terminal.id)
-        return Button {
-            hasManualSelection = true
-            selection = .terminal(terminal.id)
-        } label: {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(terminal.running ? MarbleTheme.ready : Color.white.opacity(0.45))
-                    .frame(width: 5, height: 5)
-                Text(activityTerminalTitle(terminal, terminals: terminals, cliSessions: cliSessions))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: 118, alignment: .leading)
+    private func activeTerminalPill(_ terminal: MarbleTerminalSession) -> some View {
+        HStack(spacing: 0) {
+            Menu {
+                ForEach(terminals) { candidate in
+                    Button {
+                        hasManualSelection = true
+                        selection = .terminal(candidate.id)
+                    } label: {
+                        Label(
+                            terminalTitle(candidate),
+                            systemImage: candidate.id == terminal.id ? "checkmark" : "terminal"
+                        )
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(terminal.running ? MarbleTheme.ready : Color.white.opacity(0.45))
+                        .frame(width: 5, height: 5)
+                    Text(terminalTitle(terminal))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 104, alignment: .leading)
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.94))
+                .padding(.leading, 10)
+                .padding(.trailing, 2)
+                .frame(height: 36)
+                .contentShape(Rectangle())
             }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(selected ? MarbleTheme.onTint : Color.white.opacity(0.9))
-            .padding(.horizontal, 10)
-            .frame(height: 36)
-            .background(selected ? MarbleTheme.tint : Color.white.opacity(0.12), in: Capsule())
-            .contentShape(Capsule())
+            .accessibilityLabel("Switch terminal")
+            Button {
+                closeTerminalFromFullscreen(terminal)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.82))
+                    .frame(width: 34, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close \(terminalTitle(terminal))")
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Switch to \(activityTerminalTitle(terminal, terminals: terminals, cliSessions: cliSessions))")
+        .background(Color.white.opacity(0.12), in: Capsule())
+        .clipShape(Capsule())
     }
 
-    private func fontButton(title: String, accessibilityLabel: String, action: @escaping () -> Void) -> some View {
+    private var fontMenu: some View {
+        Menu {
+            Button {
+                fontSize = MarbleTerminalGeometry.clampedFontSize(fontSize - 1)
+            } label: {
+                Label("Smaller font", systemImage: "minus")
+            }
+            Button {
+                fontSize = MarbleTerminalGeometry.clampedFontSize(fontSize + 1)
+            } label: {
+                Label("Larger font", systemImage: "plus")
+            }
+            Button {
+                fontSize = MarbleTerminalGeometry.defaultFontSize
+            } label: {
+                Label("Default size", systemImage: "arrow.counterclockwise")
+            }
+        } label: {
+            Image(systemName: "textformat.size")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 36, height: 36)
+                .background(Color.white.opacity(0.12), in: Circle())
+                .contentShape(Circle())
+        }
+        .accessibilityLabel("Terminal font settings")
+    }
+
+    private func controlCircle<Content: View>(
+        accessibilityLabel: String,
+        action: @escaping () -> Void,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
         Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.bold))
+            content()
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 36, height: 36)
                 .background(Color.white.opacity(0.12), in: Circle())
@@ -962,40 +1087,12 @@ private struct MarbleTerminalFullscreenView: View {
         .accessibilityLabel(accessibilityLabel)
     }
 
-    private var keyboardButton: some View {
-        Button {
-            if keyboardVisible {
-                controller.dismissKeyboard()
-                keyboardVisible = false
-            } else {
-                controller.focusTerminal()
-                keyboardVisible = true
-            }
-        } label: {
-            Image(systemName: keyboardVisible ? "keyboard.chevron.compact.down" : "keyboard")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 36, height: 36)
-                .background(Color.white.opacity(0.12), in: Circle())
-                .contentShape(Circle())
+    private func closeTerminalFromFullscreen(_ terminal: MarbleTerminalSession) {
+        if terminal.kind == "cli", terminal.running {
+            closeCandidate = terminal
+        } else {
+            onCloseTerminal(terminal)
         }
-        .buttonStyle(.plain)
-        .disabled(selectedTerminal?.running != true)
-        .opacity(selectedTerminal?.running == true ? 1 : 0.45)
-        .accessibilityLabel(keyboardVisible ? "Hide terminal keyboard" : "Show terminal keyboard")
-    }
-
-    private var doneButton: some View {
-        Button("Done") {
-            dismiss()
-        }
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(MarbleTheme.onTint)
-        .padding(.horizontal, 12)
-        .frame(height: 36)
-        .background(MarbleTheme.tint, in: Capsule())
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("terminal.fullscreen.done")
     }
 
     private var pinchGesture: some Gesture {
@@ -1013,48 +1110,6 @@ private struct MarbleTerminalFullscreenView: View {
             }
     }
 
-    private func terminalContent(_ terminal: MarbleTerminalSession) -> some View {
-        VStack(spacing: 0) {
-            MarbleTerminalEmulatorView(
-                interactive: terminal.running,
-                fontSize: fontSize,
-                autofocus: terminal.running,
-                onReady: { terminalView in
-                    controller.attachTerminalView(terminalView)
-                },
-                onDismantle: { terminalView in
-                    controller.detachTerminalView(terminalView)
-                },
-                onInput: { bytes in
-                    controller.sendInput(bytes)
-                },
-                onResize: { cols, rows in
-                    controller.sendResize(cols: cols, rows: rows)
-                },
-                onFocusChange: { focused in
-                    keyboardVisible = focused && terminal.running
-                }
-            )
-            .id(terminal.id)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .layoutPriority(1)
-            .background(Color.black)
-            .simultaneousGesture(pinchGesture)
-            .accessibilityLabel("Full screen terminal")
-            if terminal.running {
-                MarbleTerminalKeyBar(
-                    controller: controller,
-                    interactive: terminal.running,
-                    onDismissKeyboard: {
-                        controller.dismissKeyboard()
-                        keyboardVisible = false
-                    }
-                )
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
     private var missingTerminal: some View {
         VStack(spacing: 12) {
             Image(systemName: "terminal")
@@ -1068,93 +1123,5 @@ private struct MarbleTerminalFullscreenView: View {
                 .tint(MarbleTheme.tint)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-private struct MarbleTerminalKeyBar: View {
-    @ObservedObject var controller: MarbleTerminalController
-    var interactive = true
-    var onDismissKeyboard: () -> Void
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                keyButton(title: "Ctrl", active: controller.controlModifierArmed) {
-                    controller.toggleControlModifier()
-                }
-                keyButton(title: "^C") {
-                    send([0x03])
-                }
-                keyButton(title: "Esc") {
-                    send([0x1b])
-                }
-                keyButton(title: "Tab") {
-                    send([0x09])
-                }
-                keyButton(title: "←", accessibilityLabel: "Left arrow") {
-                    controller.sendCursorKey(normal: EscapeSequences.moveLeftNormal, application: EscapeSequences.moveLeftApp)
-                }
-                keyButton(title: "↑", accessibilityLabel: "Up arrow") {
-                    controller.sendCursorKey(normal: EscapeSequences.moveUpNormal, application: EscapeSequences.moveUpApp)
-                }
-                keyButton(title: "↓", accessibilityLabel: "Down arrow") {
-                    controller.sendCursorKey(normal: EscapeSequences.moveDownNormal, application: EscapeSequences.moveDownApp)
-                }
-                keyButton(title: "→", accessibilityLabel: "Right arrow") {
-                    controller.sendCursorKey(normal: EscapeSequences.moveRightNormal, application: EscapeSequences.moveRightApp)
-                }
-                keyButton(title: "Paste") {
-                    controller.pasteFromClipboard()
-                }
-                keyButton(
-                    systemImage: "keyboard.chevron.compact.down",
-                    accessibilityLabel: "Hide keyboard",
-                    requiresInteractive: false,
-                    action: onDismissKeyboard
-                )
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-        }
-        .frame(height: 46)
-        .background(Color(white: 0.075))
-        .accessibilityElement(children: .contain)
-    }
-
-    private func send(_ bytes: [UInt8]) {
-        controller.sendInput(bytes[...])
-    }
-
-    private func keyButton(
-        title: String? = nil,
-        systemImage: String? = nil,
-        accessibilityLabel: String? = nil,
-        active: Bool = false,
-        requiresInteractive: Bool = true,
-        action: @escaping () -> Void
-    ) -> some View {
-        let label = accessibilityLabel ?? title ?? systemImage ?? "Terminal key"
-        return Button(action: action) {
-            Group {
-                if let systemImage {
-                    Image(systemName: systemImage)
-                } else {
-                    Text(title ?? "")
-                }
-            }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(active ? MarbleTheme.onTint : Color.white.opacity(0.92))
-            .padding(.horizontal, systemImage == nil ? 9 : 0)
-            .frame(minWidth: 38, minHeight: 36)
-            .background(
-                active ? MarbleTheme.tint : Color.white.opacity(0.11),
-                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .disabled(requiresInteractive && !interactive)
-        .opacity(requiresInteractive && !interactive ? 0.45 : 1)
-        .accessibilityLabel(label)
     }
 }

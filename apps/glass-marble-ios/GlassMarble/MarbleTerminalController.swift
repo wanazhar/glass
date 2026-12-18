@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import SwiftTerm
+import UIKit
 
 enum MarbleTerminalConnectionPhase: Equatable {
     case idle
@@ -8,6 +9,43 @@ enum MarbleTerminalConnectionPhase: Equatable {
     case connected
     case exited
     case failed
+}
+
+
+/// Session-keyed controller cache. Keeping controllers (and therefore their
+/// controller-owned TerminalViews) alive for every active terminal makes
+/// terminal switching and inline/full-screen reparenting instant instead of
+/// rebuilding SwiftTerm state.
+@MainActor
+final class MarbleTerminalControllerCache: ObservableObject {
+    private var controllers: [String: MarbleTerminalController] = [:]
+
+    func controller(for terminalId: String) -> MarbleTerminalController {
+        if let controller = controllers[terminalId] {
+            return controller
+        }
+        let controller = MarbleTerminalController()
+        controllers[terminalId] = controller
+        return controller
+    }
+
+    func remove(terminalId: String) {
+        guard let controller = controllers.removeValue(forKey: terminalId) else { return }
+        controller.shutdown()
+    }
+
+    func removeMissing(validTerminalIds: Set<String>) {
+        let staleIds = controllers.keys.filter { !validTerminalIds.contains($0) }
+        for terminalId in staleIds {
+            remove(terminalId: terminalId)
+        }
+    }
+
+    func disconnectAll() {
+        for controller in controllers.values {
+            controller.disconnect()
+        }
+    }
 }
 
 /// Frame-paced terminal output batcher. The first bytes after an idle period
@@ -131,7 +169,6 @@ private func parseTerminalTextFrame(_ text: String) -> MarbleTerminalTextFrame? 
 /// WebSocket payloads; neither is written to diagnostics or persisted here.
 @MainActor
 final class MarbleTerminalController: ObservableObject {
-    private static let outputJournalLimit = 256 * 1024
     private static let inputFrameLimit = 16 * 1024
     private static let pendingInputLimit = 64 * 1024
     private static let failedRetryInterval: TimeInterval = 10
@@ -141,9 +178,18 @@ final class MarbleTerminalController: ObservableObject {
     @Published private(set) var safeErrorMessage: String?
     @Published private(set) var exitCode: Int?
     @Published private(set) var controlModifierArmed = false
+    @Published private(set) var altModifierArmed = false
+    @Published private(set) var terminalFocused = false
 
-    private weak var terminalView: TerminalView?
+    var allowsTapFocus = true
+
+    /// One persistent SwiftTerm surface per terminal controller/session. It is
+    /// reparented by SwiftUI hosts and is never recreated for presentation
+    /// changes such as inline ↔ full screen.
+    let terminalView: TerminalView
+    private let terminalInputDelegate: MarbleTerminalViewDelegate
     private var controlResetObserver: NSObjectProtocol?
+    private var metaResetObserver: NSObjectProtocol?
     private var socket: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
     private var inputSendTask: Task<Void, Never>?
@@ -152,8 +198,6 @@ final class MarbleTerminalController: ObservableObject {
     private var inputContinuation: AsyncStream<Data>.Continuation?
     private var controlContinuation: AsyncStream<String>.Continuation?
     private var outputBatcher = MarbleTerminalOutputBatcher()
-    private var outputJournalChunks: [Data] = []
-    private var outputJournalByteCount = 0
     private var pendingInput = Data()
     private var generation = 0
     private var endpointKey: String?
@@ -161,6 +205,35 @@ final class MarbleTerminalController: ObservableObject {
     private var lastResize: (cols: Int, rows: Int)?
     private var lastSentResize: (cols: Int, rows: Int)?
     private var lastOutputSequence: UInt64?
+
+    init() {
+        let inputDelegate = MarbleTerminalViewDelegate()
+        terminalInputDelegate = inputDelegate
+        let terminal = MarbleAcceleratedTerminalView(frame: .zero)
+        terminalView = terminal
+        MarbleTerminalTheme.configure(terminal)
+        terminal.font = MarbleTerminalTheme.font(size: MarbleTerminalGeometry.defaultFontSize)
+        terminal.inputAccessoryView = nil
+        terminal.terminalDelegate = inputDelegate
+        let focusTap = UITapGestureRecognizer(target: inputDelegate, action: #selector(MarbleTerminalViewDelegate.requestTerminalFocus))
+        focusTap.cancelsTouchesInView = false
+        terminal.addGestureRecognizer(focusTap)
+
+        inputDelegate.onInput = { [weak self] bytes in
+            self?.sendInput(bytes)
+        }
+        inputDelegate.onResize = { [weak self] cols, rows in
+            self?.sendResize(cols: cols, rows: rows)
+        }
+        inputDelegate.onFocusRequest = { [weak self] in
+            guard let self, self.allowsTapFocus else { return }
+            self.focusTerminal()
+        }
+        terminal.onFocusChange = { [weak self] focused in
+            self?.terminalFocused = focused
+        }
+        observeModifierResetNotifications(for: terminal)
+    }
 
     deinit {
         receiveTask?.cancel()
@@ -172,6 +245,9 @@ final class MarbleTerminalController: ObservableObject {
         socket?.cancel(with: .normalClosure, reason: nil)
         if let controlResetObserver {
             NotificationCenter.default.removeObserver(controlResetObserver)
+        }
+        if let metaResetObserver {
+            NotificationCenter.default.removeObserver(metaResetObserver)
         }
     }
 
@@ -187,26 +263,172 @@ final class MarbleTerminalController: ObservableObject {
         }
     }
 
-    func attachTerminalView(_ view: TerminalView) {
-        terminalView = view
-        controlModifierArmed = view.controlModifier
-        observeControlModifierReset(for: view)
-        let history = outputJournalData()
-        guard !history.isEmpty else { return }
-        // A replacement inline/full-screen surface starts blank. Replaying the
-        // bounded byte journal reconstructs it without dropping the websocket.
-        view.resetToInitialState()
-        let bytes = [UInt8](history)
-        view.feed(byteArray: bytes[...])
+    func setFontSize(_ size: CGFloat) {
+        let font = MarbleTerminalTheme.font(size: size)
+        if terminalView.font.fontName != font.fontName || abs(terminalView.font.pointSize - font.pointSize) > 0.01 {
+            terminalView.font = font
+        }
     }
 
-    func detachTerminalView(_ view: TerminalView) {
-        guard terminalView === view else { return }
-        terminalView = nil
-        controlModifierArmed = false
-        if let observer = controlResetObserver {
-            NotificationCenter.default.removeObserver(observer)
-            controlResetObserver = nil
+    func focusTerminal() {
+        if terminalView.becomeFirstResponder() {
+            terminalFocused = true
+        }
+    }
+
+    func dismissKeyboard() {
+        if terminalView.resignFirstResponder() {
+            terminalFocused = false
+        }
+    }
+
+    @discardableResult
+    func toggleControlModifier() -> Bool {
+        terminalView.controlModifier.toggle()
+        controlModifierArmed = terminalView.controlModifier
+        return controlModifierArmed
+    }
+
+    @discardableResult
+    func toggleAltModifier() -> Bool {
+        terminalView.metaModifier.toggle()
+        altModifierArmed = terminalView.metaModifier
+        return altModifierArmed
+    }
+
+    func pasteFromClipboard() {
+        terminalView.paste(nil)
+    }
+
+    func sendLiteralBytes(_ bytes: [UInt8]) {
+        sendInput(bytes[...])
+    }
+
+    func sendText(_ text: String) {
+        sendInput(Array(text.utf8)[...])
+    }
+
+    func performExtraKey(_ key: MarbleTerminalKeyID) {
+        switch key {
+        case .escape:
+            sendLiteralBytes([0x1b])
+        case .tab:
+            sendLiteralBytes([0x09])
+        case .ctrl:
+            toggleControlModifier()
+        case .alt:
+            toggleAltModifier()
+        case .controlC:
+            sendLiteralBytes([0x03])
+        case .home:
+            terminalView.sendKeyHome()
+        case .pageUp:
+            sendLiteralBytes([0x1b, 0x5b, 0x35, 0x7e])
+        case .pageDown:
+            sendLiteralBytes([0x1b, 0x5b, 0x36, 0x7e])
+        case .end:
+            terminalView.sendKeyEnd()
+        case .shiftTab:
+            sendLiteralBytes([0x1b, 0x5b, 0x5a])
+        case .left:
+            terminalView.sendKeyLeft()
+        case .up:
+            terminalView.sendKeyUp()
+        case .down:
+            terminalView.sendKeyDown()
+        case .right:
+            terminalView.sendKeyRight()
+        case .slash:
+            sendText("/")
+        case .pipe:
+            sendText("|")
+        case .tilde:
+            sendText("~")
+        case .dash:
+            sendText("-")
+        case .asterisk:
+            sendText("*")
+        case .dollar:
+            sendText("$")
+        case .percent:
+            sendText("%")
+        case .caret:
+            sendText("^")
+        case .leftBrace:
+            sendText("{")
+        case .rightBrace:
+            sendText("}")
+        case .leftBracket:
+            sendText("[")
+        case .rightBracket:
+            sendText("]")
+        case .equals:
+            sendText("=")
+        case .colon:
+            sendText(":")
+        case .semicolon:
+            sendText(";")
+        case .bang:
+            sendText("!")
+        case .lessThan:
+            sendText("<")
+        case .greaterThan:
+            sendText(">")
+        case .leftParen:
+            sendText("(")
+        case .rightParen:
+            sendText(")")
+        case .paste:
+            pasteFromClipboard()
+        case .forwardDelete:
+            sendLiteralBytes([0x1b, 0x5b, 0x33, 0x7e])
+        case .insert:
+            sendLiteralBytes([0x1b, 0x5b, 0x32, 0x7e])
+        case .at:
+            sendText("@")
+        case .keyboard:
+            dismissKeyboard()
+        }
+    }
+
+    func sendCursorKey(normal: [UInt8], application: [UInt8]) {
+        let useApplicationCursor = terminalView.terminalInputStateSnapshot()?.applicationCursor ?? false
+        let bytes = useApplicationCursor ? application : normal
+        sendInput(bytes[...])
+    }
+
+    func shutdown() {
+        disconnect()
+        terminalView.terminalDelegate = nil
+        closeTerminalViewWhenReady()
+    }
+
+    private func closeTerminalViewWhenReady(attemptsRemaining: Int = 20) {
+        if terminalView.updateUiClosed() || attemptsRemaining <= 0 { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            self?.closeTerminalViewWhenReady(attemptsRemaining: attemptsRemaining - 1)
+        }
+    }
+
+    private func observeModifierResetNotifications(for view: TerminalView) {
+        controlResetObserver = NotificationCenter.default.addObserver(
+            forName: .terminalViewControlModifierReset,
+            object: view,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.controlModifierArmed = false
+            }
+        }
+        metaResetObserver = NotificationCenter.default.addObserver(
+            forName: .terminalViewMetaModifierReset,
+            object: view,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.altModifierArmed = false
+            }
         }
     }
 
@@ -239,10 +461,9 @@ final class MarbleTerminalController: ObservableObject {
         lastOutputSequence = nil
         lastSentResize = nil
         pendingInput.removeAll(keepingCapacity: false)
-        clearOutputJournal()
         outputBatcher = MarbleTerminalOutputBatcher()
         configureOutputSink()
-        terminalView?.resetToInitialState()
+        terminalView.resetToInitialState()
         do {
             let socket = try api.terminalWebSocket(terminalId: terminalId, cliSessionId: cliSessionId)
             generation += 1
@@ -278,7 +499,6 @@ final class MarbleTerminalController: ObservableObject {
         socket?.cancel(with: .normalClosure, reason: nil)
         socket = nil
         pendingInput.removeAll(keepingCapacity: false)
-        clearOutputJournal()
         terminal = nil
         exitCode = nil
         safeErrorMessage = nil
@@ -322,53 +542,13 @@ final class MarbleTerminalController: ObservableObject {
         enqueueControl(["type": "resize", "cols": cols, "rows": rows])
     }
 
-    func focusTerminal() {
-        _ = terminalView?.becomeFirstResponder()
-    }
-
-    func dismissKeyboard() {
-        _ = terminalView?.resignFirstResponder()
-    }
-
-    @discardableResult
-    func toggleControlModifier() -> Bool {
-        guard let terminalView else { return false }
-        terminalView.controlModifier.toggle()
-        controlModifierArmed = terminalView.controlModifier
-        return controlModifierArmed
-    }
-
-    func pasteFromClipboard() {
-        terminalView?.paste(nil)
-    }
-
-    func sendCursorKey(normal: [UInt8], application: [UInt8]) {
-        let useApplicationCursor = terminalView?.terminalInputStateSnapshot()?.applicationCursor ?? false
-        let bytes = useApplicationCursor ? application : normal
-        sendInput(bytes[...])
-    }
-
-    private func observeControlModifierReset(for view: TerminalView) {
-        if let controlResetObserver {
-            NotificationCenter.default.removeObserver(controlResetObserver)
-        }
-        controlResetObserver = NotificationCenter.default.addObserver(
-            forName: .terminalViewControlModifierReset,
-            object: view,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.controlModifierArmed = false
-            }
-        }
-    }
-
     private func configureOutputSink() {
         let batcher = outputBatcher
         Task.detached(priority: .userInitiated) { [weak self] in
-            await batcher.setSink { bytes in
+            await batcher.setSink { [weak batcher] bytes in
                 Task { @MainActor [weak self] in
-                    self?.feedBatchedOutput(bytes)
+                    guard let self, let batcher, self.outputBatcher === batcher else { return }
+                    self.feedBatchedOutput(bytes)
                 }
             }
         }
@@ -480,42 +660,7 @@ final class MarbleTerminalController: ObservableObject {
 
     private func feedBatchedOutput(_ bytes: [UInt8]) {
         guard !bytes.isEmpty else { return }
-        appendOutputJournal(bytes)
-        terminalView?.feed(byteArray: bytes[...])
-    }
-
-    private func appendOutputJournal(_ bytes: [UInt8]) {
-        guard !bytes.isEmpty else { return }
-        let data = Data(bytes)
-        outputJournalByteCount += data.count
-        outputJournalChunks.append(data)
-        while outputJournalByteCount > Self.outputJournalLimit,
-              var first = outputJournalChunks.first {
-            let excess = outputJournalByteCount - Self.outputJournalLimit
-            if first.count <= excess {
-                outputJournalChunks.removeFirst()
-                outputJournalByteCount -= first.count
-            } else {
-                first.removeFirst(excess)
-                outputJournalChunks[0] = first
-                outputJournalByteCount -= excess
-            }
-        }
-    }
-
-    private func clearOutputJournal() {
-        outputJournalChunks.removeAll(keepingCapacity: false)
-        outputJournalByteCount = 0
-    }
-
-    private func outputJournalData() -> Data {
-        guard !outputJournalChunks.isEmpty else { return Data() }
-        var result = Data()
-        result.reserveCapacity(outputJournalByteCount)
-        for chunk in outputJournalChunks {
-            result.append(chunk)
-        }
-        return result
+        terminalView.feed(byteArray: bytes[...])
     }
 
     private func enqueueControl(_ object: [String: Any]) {

@@ -18,7 +18,7 @@ enum MarbleTerminalGeometry {
     }
 
     static func dimensions(width: CGFloat, height: CGFloat, fontSize: CGFloat = defaultFontSize) -> (cols: Int, rows: Int) {
-        let font = UIFont.monospacedSystemFont(ofSize: clampedFontSize(fontSize), weight: .regular)
+        let font = MarbleTerminalTheme.font(size: clampedFontSize(fontSize))
         let attributes: [NSAttributedString.Key: Any] = [.font: font]
         let cellWidth = max(1, ("W" as NSString).size(withAttributes: attributes).width)
         let cellHeight = max(1, ceil(font.lineHeight))
@@ -39,10 +39,83 @@ enum MarbleTerminalGeometry {
     }
 }
 
+/// Shared terminal palette and font. The charcoal default background is softer
+/// than pure black, while the ANSI palette keeps bright shell colors legible.
+enum MarbleTerminalTheme {
+    static let backgroundUIColor = color(0x1C1C22)
+    static let foregroundUIColor = color(0xF2F2F7)
+    static let background = Color(uiColor: backgroundUIColor)
+
+    static func font(size: CGFloat) -> UIFont {
+        let pointSize = MarbleTerminalGeometry.clampedFontSize(size)
+        for name in ["JetBrainsMonoNFM-Regular", "JetBrainsMono NFM"] {
+            if let font = UIFont(name: name, size: pointSize) {
+                return font
+            }
+        }
+        return UIFont.monospacedSystemFont(ofSize: pointSize, weight: .regular)
+    }
+
+    static func configure(_ terminal: TerminalView) {
+        terminal.nativeBackgroundColor = backgroundUIColor
+        terminal.nativeForegroundColor = foregroundUIColor
+        terminal.caretColor = foregroundUIColor
+        terminal.backgroundColor = backgroundUIColor
+        terminal.installColors(ansiColors)
+    }
+
+    private static func color(_ hex: UInt32) -> UIColor {
+        UIColor(
+            red: CGFloat((hex >> 16) & 0xff) / 255,
+            green: CGFloat((hex >> 8) & 0xff) / 255,
+            blue: CGFloat(hex & 0xff) / 255,
+            alpha: 1
+        )
+    }
+
+    private static func swiftColor(_ red: UInt16, _ green: UInt16, _ blue: UInt16) -> SwiftTerm.Color {
+        SwiftTerm.Color(red8: red, green8: green, blue8: blue)
+    }
+
+    private static let ansiColors: [SwiftTerm.Color] = [
+        swiftColor(0x2A, 0x2A, 0x33), // black
+        swiftColor(0xFF, 0x6B, 0x6B), // red
+        swiftColor(0x6E, 0xE7, 0xA8), // green
+        swiftColor(0xFF, 0xD8, 0x66), // yellow
+        swiftColor(0x82, 0xAA, 0xFF), // blue
+        swiftColor(0xC7, 0x92, 0xEA), // magenta
+        swiftColor(0x5C, 0xE1, 0xE6), // cyan
+        swiftColor(0xD8, 0xDE, 0xE9), // white
+        swiftColor(0x6B, 0x72, 0x80), // bright black
+        swiftColor(0xFF, 0x85, 0x85), // bright red
+        swiftColor(0x8C, 0xFF, 0xC0), // bright green
+        swiftColor(0xFF, 0xE0, 0x82), // bright yellow
+        swiftColor(0x9B, 0xC4, 0xFF), // bright blue
+        swiftColor(0xDD, 0xB3, 0xFF), // bright magenta
+        swiftColor(0x8C, 0xF8, 0xFF), // bright cyan
+        swiftColor(0xFF, 0xFF, 0xFF), // bright white
+    ]
+}
+
 /// Enables SwiftTerm's GPU renderer once UIKit attaches the view. If Metal is
 /// unavailable the throwing setup fails silently and SwiftTerm remains on its
-/// CoreGraphics path.
-private final class MarbleAcceleratedTerminalView: TerminalView {
+/// CoreGraphics path. The same instance is never discarded while its terminal
+/// session is active; SwiftUI hosts reparent it instead.
+final class MarbleAcceleratedTerminalView: TerminalView {
+    var onFocusChange: ((Bool) -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let didBecome = super.becomeFirstResponder()
+        if didBecome { onFocusChange?(true) }
+        return didBecome
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let didResign = super.resignFirstResponder()
+        if didResign { onFocusChange?(false) }
+        return didResign
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         guard window != nil, !isUsingMetalRenderer else { return }
@@ -53,152 +126,133 @@ private final class MarbleAcceleratedTerminalView: TerminalView {
     }
 }
 
-/// SwiftTerm surface bound to the authenticated terminal controller. SwiftTerm
-/// owns terminal parsing, colors, cursor state, selection, resize geometry, and
-/// scrollback; callbacks here only transport bytes and never inspect or log them.
+/// Persistent SwiftTerm delegate owned by MarbleTerminalController. Terminal
+/// bytes are transported only through the controller callbacks and are never
+/// inspected, logged, or persisted here.
+@MainActor
+final class MarbleTerminalViewDelegate: NSObject, TerminalViewDelegate {
+    var onInput: (ArraySlice<UInt8>) -> Void = { _ in }
+    var onResize: (Int, Int) -> Void = { _, _ in }
+    var onFocusRequest: () -> Void = {}
+
+    @objc func requestTerminalFocus() {
+        onFocusRequest()
+    }
+
+    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
+        onResize(newCols, newRows)
+    }
+
+    func setTerminalTitle(source: TerminalView, title: String) {}
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+
+    func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        onInput(data)
+    }
+
+    func scrolled(source: TerminalView, position: Double) {}
+
+    func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
+        openLink(request.link)
+    }
+
+    private func openLink(_ link: String) {
+        guard let url = URL(string: link),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else { return }
+        UIApplication.shared.open(url)
+    }
+
+    func bell(source: TerminalView) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    func clipboardCopy(source: TerminalView, content: Data) {}
+    func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
+    func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+}
+
+/// Plain UIKit container that can accept the persistent TerminalView when the
+/// inline and full-screen SwiftUI representations trade places.
+final class MarbleTerminalReparentingHost: UIView {
+    var onAttachedToWindow: (() -> Void)?
+
+    func install(_ terminal: TerminalView) {
+        if terminal.superview !== self {
+            terminal.removeFromSuperview()
+            addSubview(terminal)
+        }
+        terminal.frame = bounds
+        terminal.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        for subview in subviews {
+            subview.frame = bounds
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            onAttachedToWindow?()
+        }
+    }
+}
+
+/// Reparenting host for the controller-owned persistent SwiftTerm surface. It
+/// deliberately does not dismantle, reset, close, or journal-replay the
+/// terminal when SwiftUI removes this representable.
 struct MarbleTerminalEmulatorView: UIViewRepresentable {
+    var controller: MarbleTerminalController
     var interactive = true
     var fontSize: CGFloat = MarbleTerminalGeometry.defaultFontSize
     var autofocus = false
-    var onReady: (TerminalView) -> Void
-    var onDismantle: (TerminalView) -> Void
-    var onInput: (ArraySlice<UInt8>) -> Void
-    var onResize: (Int, Int) -> Void
-    var onFocusChange: (Bool) -> Void
+    var tapToFocus = true
 
-    func makeCoordinator() -> Coordinator {
-        let coordinator = Coordinator(
-            onInput: onInput,
-            onResize: onResize,
-            onFocusChange: onFocusChange
-        )
-        coordinator.onDismantle = onDismantle
-        return coordinator
+    final class Coordinator {
+        var autofocusedControllerID: ObjectIdentifier?
     }
 
-    func makeUIView(context: Context) -> TerminalView {
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> MarbleTerminalReparentingHost {
         TerminalView.textInputDebugEnabled = false
-        let terminal = MarbleAcceleratedTerminalView(frame: .zero)
-        terminal.terminalDelegate = context.coordinator
-        terminal.nativeBackgroundColor = .black
-        terminal.nativeForegroundColor = UIColor(white: 0.92, alpha: 1)
-        terminal.caretColor = UIColor(white: 0.92, alpha: 1)
-        terminal.font = UIFont.monospacedSystemFont(
-            ofSize: MarbleTerminalGeometry.clampedFontSize(fontSize),
-            weight: .regular
-        )
-        // SwiftTerm's stock accessory is easy to clip on narrow phones. The
-        // app renders its own SwiftUI key bar beneath the emulator instead.
-        terminal.inputAccessoryView = nil
-        context.coordinator.terminalView = terminal
-        context.coordinator.interactive = interactive
-        let focusTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.focusTerminal))
-        focusTap.cancelsTouchesInView = false
-        terminal.addGestureRecognizer(focusTap)
+        let host = MarbleTerminalReparentingHost(frame: .zero)
+        host.backgroundColor = MarbleTerminalTheme.backgroundUIColor
+        host.install(controller.terminalView)
+        attachFocusHandler(to: host, coordinator: context.coordinator)
+        controller.setFontSize(fontSize)
+        controller.allowsTapFocus = tapToFocus
+        return host
+    }
+
+    func updateUIView(_ host: MarbleTerminalReparentingHost, context: Context) {
+        host.install(controller.terminalView)
+        attachFocusHandler(to: host, coordinator: context.coordinator)
+        controller.setFontSize(fontSize)
+        controller.allowsTapFocus = tapToFocus
+        if !interactive {
+            controller.dismissKeyboard()
+        } else if autofocus, host.window != nil {
+            focusOnce(controller: controller, coordinator: context.coordinator)
+        }
+    }
+
+    private func attachFocusHandler(to host: MarbleTerminalReparentingHost, coordinator: Coordinator) {
+        host.onAttachedToWindow = { [weak controller] in
+            guard interactive, autofocus, let controller else { return }
+            focusOnce(controller: controller, coordinator: coordinator)
+        }
+    }
+
+    private func focusOnce(controller: MarbleTerminalController, coordinator: Coordinator) {
+        let identifier = ObjectIdentifier(controller)
+        guard coordinator.autofocusedControllerID != identifier else { return }
+        coordinator.autofocusedControllerID = identifier
         Task { @MainActor in
-            onReady(terminal)
-            guard interactive, autofocus else { return }
-            if terminal.becomeFirstResponder() {
-                onFocusChange(true)
-            } else {
-                Task { @MainActor in
-                    guard interactive, autofocus, !terminal.isFirstResponder else { return }
-                    if terminal.becomeFirstResponder() {
-                        onFocusChange(true)
-                    }
-                }
-            }
+            controller.focusTerminal()
         }
-        return terminal
-    }
-
-    func updateUIView(_ terminal: TerminalView, context: Context) {
-        context.coordinator.onInput = onInput
-        context.coordinator.onResize = onResize
-        context.coordinator.onFocusChange = onFocusChange
-        context.coordinator.interactive = interactive
-        let nextFontSize = MarbleTerminalGeometry.clampedFontSize(fontSize)
-        if abs(terminal.font.pointSize - nextFontSize) > 0.01 {
-            terminal.font = UIFont.monospacedSystemFont(ofSize: nextFontSize, weight: .regular)
-        }
-        terminal.inputAccessoryView = nil
-        if !interactive, terminal.isFirstResponder {
-            _ = terminal.resignFirstResponder()
-            context.coordinator.onFocusChange(false)
-        }
-    }
-
-    static func dismantleUIView(_ terminal: TerminalView, coordinator: Coordinator) {
-        coordinator.onDismantle?(terminal)
-        terminal.terminalDelegate = nil
-        closeTerminalViewWhenReady(terminal)
-    }
-
-    @MainActor
-    private static func closeTerminalViewWhenReady(_ terminal: TerminalView, attemptsRemaining: Int = 20) {
-        if terminal.updateUiClosed() || attemptsRemaining <= 0 { return }
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(100))
-            closeTerminalViewWhenReady(terminal, attemptsRemaining: attemptsRemaining - 1)
-        }
-    }
-
-    @MainActor
-    final class Coordinator: NSObject, TerminalViewDelegate {
-        var onInput: (ArraySlice<UInt8>) -> Void
-        var onResize: (Int, Int) -> Void
-        var onFocusChange: (Bool) -> Void
-        var onDismantle: ((TerminalView) -> Void)?
-        var interactive = true
-        weak var terminalView: TerminalView?
-
-        init(
-            onInput: @escaping (ArraySlice<UInt8>) -> Void,
-            onResize: @escaping (Int, Int) -> Void,
-            onFocusChange: @escaping (Bool) -> Void
-        ) {
-            self.onInput = onInput
-            self.onResize = onResize
-            self.onFocusChange = onFocusChange
-        }
-
-        @objc func focusTerminal() {
-            guard interactive else { return }
-            if terminalView?.becomeFirstResponder() == true {
-                onFocusChange(true)
-            }
-        }
-
-        func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
-            onResize(newCols, newRows)
-        }
-
-        func setTerminalTitle(source: TerminalView, title: String) {}
-        func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
-
-        func send(source: TerminalView, data: ArraySlice<UInt8>) {
-            onInput(data)
-        }
-
-        func scrolled(source: TerminalView, position: Double) {}
-
-        func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
-            openLink(request.link)
-        }
-
-        private func openLink(_ link: String) {
-            guard let url = URL(string: link),
-                  let scheme = url.scheme?.lowercased(),
-                  scheme == "http" || scheme == "https" else { return }
-            UIApplication.shared.open(url)
-        }
-
-        func bell(source: TerminalView) {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        }
-
-        func clipboardCopy(source: TerminalView, content: Data) {}
-        func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
-        func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
     }
 }

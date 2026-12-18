@@ -1543,10 +1543,12 @@ fn spawn_input_worker(
                     if stop.load(Ordering::Acquire) {
                         return;
                     }
-                    if pointer_move_can_coalesce(&work, held_pointer_buttons) {
+                    if owner_input_can_coalesce(&work, held_pointer_buttons) {
                         match receiver.try_recv() {
-                            Ok(next) if pointer_move_can_coalesce(&next, held_pointer_buttons) => {
-                                work = next;
+                            Ok(next)
+                                if can_merge_owner_input(&work, &next, held_pointer_buttons) =>
+                            {
+                                work = merge_owner_inputs(work, next);
                                 continue;
                             }
                             Ok(next) => {
@@ -1597,9 +1599,51 @@ fn spawn_input_worker(
     Ok((sender, join))
 }
 
-fn pointer_move_can_coalesce(work: &OwnerInputWork, held_pointer_buttons: u8) -> bool {
-    held_pointer_buttons == 0
-        && matches!(work, OwnerInputWork::Input(input) if input["action"] == "pointer-move")
+fn owner_input_can_coalesce(work: &OwnerInputWork, held_pointer_buttons: u8) -> bool {
+    match work {
+        OwnerInputWork::Input(input) if input["action"] == "pointer-move" => {
+            held_pointer_buttons == 0
+        }
+        OwnerInputWork::Input(input) if input["action"] == "scroll" => true,
+        _ => false,
+    }
+}
+
+fn can_merge_owner_input(
+    current: &OwnerInputWork,
+    next: &OwnerInputWork,
+    held_pointer_buttons: u8,
+) -> bool {
+    match (current, next) {
+        (OwnerInputWork::Input(current), OwnerInputWork::Input(next))
+            if current["action"] == "pointer-move" && next["action"] == "pointer-move" =>
+        {
+            held_pointer_buttons == 0
+        }
+        (OwnerInputWork::Input(current), OwnerInputWork::Input(next))
+            if current["action"] == "scroll" && next["action"] == "scroll" =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
+fn merge_owner_inputs(current: OwnerInputWork, next: OwnerInputWork) -> OwnerInputWork {
+    match (current, next) {
+        (OwnerInputWork::Input(current), OwnerInputWork::Input(mut next)) => {
+            if current["action"] == "scroll" && next["action"] == "scroll" {
+                let delta_x = current["deltaX"].as_f64().unwrap_or(0.0)
+                    + next["deltaX"].as_f64().unwrap_or(0.0);
+                let delta_y = current["deltaY"].as_f64().unwrap_or(0.0)
+                    + next["deltaY"].as_f64().unwrap_or(0.0);
+                next["deltaX"] = json!(delta_x.clamp(-800.0, 800.0));
+                next["deltaY"] = json!(delta_y.clamp(-800.0, 800.0));
+            }
+            OwnerInputWork::Input(next)
+        }
+        (_, next) => next,
+    }
 }
 
 fn pointer_button_transition(work: &OwnerInputWork) -> Option<(u8, bool)> {
@@ -2198,8 +2242,8 @@ mod tests {
     #[test]
     fn pointer_moves_do_not_coalesce_while_a_button_is_held() {
         let movement = OwnerInputWork::Input(json!({"action":"pointer-move","x":0.5,"y":0.5}));
-        assert!(pointer_move_can_coalesce(&movement, 0));
-        assert!(!pointer_move_can_coalesce(&movement, 1));
+        assert!(owner_input_can_coalesce(&movement, 0));
+        assert!(!owner_input_can_coalesce(&movement, 1));
         let press = OwnerInputWork::Input(
             json!({"action":"pointer-button","button":"left","pressed":true}),
         );
@@ -2218,7 +2262,7 @@ mod tests {
         apply_pointer_button_transition(&mut held, (4, true));
         apply_pointer_button_transition(&mut held, (1, false));
         assert_eq!(held, 4);
-        assert!(!pointer_move_can_coalesce(&movement, held));
+        assert!(!owner_input_can_coalesce(&movement, held));
     }
 
     #[test]

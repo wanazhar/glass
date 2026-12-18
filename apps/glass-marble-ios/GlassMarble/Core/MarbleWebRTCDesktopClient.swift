@@ -100,6 +100,7 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
         reconnectTask?.cancel()
         reconnectTask = nil
         closePeer(notifyHost: true)
+        MarbleDesktopPiPController.shared.shutdown()
         phase = .idle
         realtimeState = MarbleDesktopRealtimeState()
     }
@@ -268,6 +269,7 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
         peerConnection?.close()
         peerConnection = nil
         videoTrack = nil
+        MarbleDesktopPiPController.shared.attach(track: nil)
         inputReady = false
         sessionId = nil
         pendingCandidates.removeAll()
@@ -329,6 +331,7 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
 
     private func handleVideoTrack(_ track: RTCVideoTrack) {
         videoTrack = track
+        MarbleDesktopPiPController.shared.attach(track: track)
     }
 
     private func handleInputChannelState(_ channel: RTCDataChannel) {
@@ -436,39 +439,43 @@ extension MarbleWebRTCDesktopClient: RTCDataChannelDelegate {
     }
 }
 
-/// Metal-backed H.264 video renderer. The surrounding SwiftUI view applies the
-/// same aspect-fit/zoom/pan geometry as the MJPEG fallback, so pointer
-/// coordinates remain normalized against the desktop picture rather than the
-/// device screen.
+/// Host that reparents the persistent sample-buffer video surface. Reparenting
+/// one UIView keeps the AVSampleBufferDisplayLayer eligible for PiP while
+/// avoiding any teardown/recreate step in the WebRTC media path.
+final class MarbleWebRTCVideoSurfaceHost: UIView {
+    private weak var hostedSurface: UIView?
+
+    func install(_ surface: UIView) {
+        if hostedSurface !== surface {
+            hostedSurface?.removeFromSuperview()
+            hostedSurface = surface
+        }
+        if surface.superview !== self {
+            surface.removeFromSuperview()
+            addSubview(surface)
+        }
+        surface.frame = bounds
+        surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    }
+}
+
+/// Hardware-composited H.264 video surface. The surrounding SwiftUI view
+/// applies the same aspect-fit/zoom/pan geometry as the MJPEG fallback, so
+/// pointer coordinates remain normalized against the desktop picture rather
+/// than the device screen. The persistent surface is also the PiP source.
 struct MarbleWebRTCVideoView: UIViewRepresentable {
     var track: RTCVideoTrack?
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> RTCMTLVideoView {
-        let view = RTCMTLVideoView(frame: .zero)
-        view.videoContentMode = .scaleAspectFit
+    func makeUIView(context: Context) -> MarbleWebRTCVideoSurfaceHost {
+        let view = MarbleWebRTCVideoSurfaceHost(frame: .zero)
+        view.backgroundColor = .black
         view.isOpaque = false
+        view.install(MarbleDesktopPiPController.shared.videoSurface)
         return view
     }
 
-    func updateUIView(_ uiView: RTCMTLVideoView, context: Context) {
-        guard context.coordinator.track !== track else { return }
-        if let old = context.coordinator.track {
-            old.remove(uiView)
-        }
-        context.coordinator.track = track
-        if let track {
-            track.add(uiView)
-        }
-    }
-
-    static func dismantleUIView(_ uiView: RTCMTLVideoView, coordinator: Coordinator) {
-        coordinator.track?.remove(uiView)
-    }
-
-    final class Coordinator {
-        var track: RTCVideoTrack?
+    func updateUIView(_ uiView: MarbleWebRTCVideoSurfaceHost, context: Context) {
+        uiView.install(MarbleDesktopPiPController.shared.videoSurface)
     }
 }
 

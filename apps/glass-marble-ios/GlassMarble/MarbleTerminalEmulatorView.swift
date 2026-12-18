@@ -3,7 +3,6 @@ import SwiftTerm
 import SwiftUI
 import UIKit
 
-
 /// Phone-fitted PTY spawn geometry. SwiftTerm still owns the authoritative
 /// size after layout and reports every later reflow through `sizeChanged`;
 /// these estimates only avoid a desktop-sized shell wrapping its first output
@@ -20,15 +19,15 @@ enum MarbleTerminalGeometry {
 
     static func dimensions(width: CGFloat, height: CGFloat, fontSize: CGFloat = defaultFontSize) -> (cols: Int, rows: Int) {
         let font = UIFont.monospacedSystemFont(ofSize: clampedFontSize(fontSize), weight: .regular)
-        let attributes = [NSAttributedString.Key.font: font]
-        let cellWidth = max(1, "W".size(withAttributes: attributes).width)
+        let attributes: [NSAttributedString.Key: Any] = [.font: font]
+        let cellWidth = max(1, ("W" as NSString).size(withAttributes: attributes).width)
         let cellHeight = max(1, ceil(font.lineHeight))
         let cols = Int((width / cellWidth).rounded(.down))
         let rows = Int((height / cellHeight).rounded(.down))
         return (min(max(cols, 36), 160), min(max(rows, 10), 60))
     }
 
-    static func inlineSpawnDimensions() -> (cols: Int, rows: Int) {
+    static func inlineSpawnDimensions(fontSize: CGFloat = defaultFontSize) -> (cols: Int, rows: Int) {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let screenWidth = scenes.first(where: { $0.activationState == .foregroundActive })?.screen.bounds.width
             ?? scenes.first?.screen.bounds.width
@@ -36,7 +35,21 @@ enum MarbleTerminalGeometry {
         // The Activity card and its row insets consume roughly 52 pt on a
         // compact phone; using the terminal's usable width keeps the initial
         // shell near the 45-60 column target instead of the desktop 120.
-        return dimensions(width: max(240, screenWidth - 52), height: inlineHeight)
+        return dimensions(width: max(240, screenWidth - 52), height: inlineHeight, fontSize: fontSize)
+    }
+}
+
+/// Enables SwiftTerm's GPU renderer once UIKit attaches the view. If Metal is
+/// unavailable the throwing setup fails silently and SwiftTerm remains on its
+/// CoreGraphics path.
+private final class MarbleAcceleratedTerminalView: TerminalView {
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil, !isUsingMetalRenderer else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.window != nil, !self.isUsingMetalRenderer else { return }
+            try? self.setUseMetal(true)
+        }
     }
 }
 
@@ -45,35 +58,54 @@ enum MarbleTerminalGeometry {
 /// scrollback; callbacks here only transport bytes and never inspect or log them.
 struct MarbleTerminalEmulatorView: UIViewRepresentable {
     var interactive = true
+    var fontSize: CGFloat = MarbleTerminalGeometry.defaultFontSize
+    var autofocus = false
     var onReady: (TerminalView) -> Void
+    var onDismantle: (TerminalView) -> Void
     var onInput: (ArraySlice<UInt8>) -> Void
     var onResize: (Int, Int) -> Void
+    var onFocusChange: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onInput: onInput, onResize: onResize)
+        let coordinator = Coordinator(
+            onInput: onInput,
+            onResize: onResize,
+            onFocusChange: onFocusChange
+        )
+        coordinator.onDismantle = onDismantle
+        return coordinator
     }
 
     func makeUIView(context: Context) -> TerminalView {
         TerminalView.textInputDebugEnabled = false
-        let terminal = TerminalView(frame: .zero)
-        terminal.getTerminal().silentLog = true
+        let terminal = MarbleAcceleratedTerminalView(frame: .zero)
         terminal.terminalDelegate = context.coordinator
         terminal.nativeBackgroundColor = .black
         terminal.nativeForegroundColor = UIColor(white: 0.92, alpha: 1)
         terminal.caretColor = UIColor(white: 0.92, alpha: 1)
-        terminal.font = UIFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-        terminal.inputAccessoryView = MarbleTerminalAccessoryView(terminalView: terminal)
+        terminal.font = UIFont.monospacedSystemFont(
+            ofSize: MarbleTerminalGeometry.clampedFontSize(fontSize),
+            weight: .regular
+        )
+        // SwiftTerm's stock accessory is easy to clip on narrow phones. The
+        // app renders its own SwiftUI key bar beneath the emulator instead.
+        terminal.inputAccessoryView = nil
         context.coordinator.terminalView = terminal
         context.coordinator.interactive = interactive
         let focusTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.focusTerminal))
         focusTap.cancelsTouchesInView = false
         terminal.addGestureRecognizer(focusTap)
-        DispatchQueue.main.async {
+        Task { @MainActor in
             onReady(terminal)
-            if interactive {
-                _ = terminal.becomeFirstResponder()
-                DispatchQueue.main.async {
-                    _ = terminal.becomeFirstResponder()
+            guard interactive, autofocus else { return }
+            if terminal.becomeFirstResponder() {
+                onFocusChange(true)
+            } else {
+                Task { @MainActor in
+                    guard interactive, autofocus, !terminal.isFirstResponder else { return }
+                    if terminal.becomeFirstResponder() {
+                        onFocusChange(true)
+                    }
                 }
             }
         }
@@ -83,30 +115,58 @@ struct MarbleTerminalEmulatorView: UIViewRepresentable {
     func updateUIView(_ terminal: TerminalView, context: Context) {
         context.coordinator.onInput = onInput
         context.coordinator.onResize = onResize
+        context.coordinator.onFocusChange = onFocusChange
         context.coordinator.interactive = interactive
+        let nextFontSize = MarbleTerminalGeometry.clampedFontSize(fontSize)
+        if abs(terminal.font.pointSize - nextFontSize) > 0.01 {
+            terminal.font = UIFont.monospacedSystemFont(ofSize: nextFontSize, weight: .regular)
+        }
+        terminal.inputAccessoryView = nil
         if !interactive, terminal.isFirstResponder {
             _ = terminal.resignFirstResponder()
+            context.coordinator.onFocusChange(false)
         }
     }
 
     static func dismantleUIView(_ terminal: TerminalView, coordinator: Coordinator) {
-        terminal.updateUiClosed()
+        coordinator.onDismantle?(terminal)
+        terminal.terminalDelegate = nil
+        closeTerminalViewWhenReady(terminal)
     }
 
+    @MainActor
+    private static func closeTerminalViewWhenReady(_ terminal: TerminalView, attemptsRemaining: Int = 20) {
+        if terminal.updateUiClosed() || attemptsRemaining <= 0 { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(100))
+            closeTerminalViewWhenReady(terminal, attemptsRemaining: attemptsRemaining - 1)
+        }
+    }
+
+    @MainActor
     final class Coordinator: NSObject, TerminalViewDelegate {
         var onInput: (ArraySlice<UInt8>) -> Void
         var onResize: (Int, Int) -> Void
+        var onFocusChange: (Bool) -> Void
+        var onDismantle: ((TerminalView) -> Void)?
         var interactive = true
         weak var terminalView: TerminalView?
 
-        init(onInput: @escaping (ArraySlice<UInt8>) -> Void, onResize: @escaping (Int, Int) -> Void) {
+        init(
+            onInput: @escaping (ArraySlice<UInt8>) -> Void,
+            onResize: @escaping (Int, Int) -> Void,
+            onFocusChange: @escaping (Bool) -> Void
+        ) {
             self.onInput = onInput
             self.onResize = onResize
+            self.onFocusChange = onFocusChange
         }
 
         @objc func focusTerminal() {
             guard interactive else { return }
-            _ = terminalView?.becomeFirstResponder()
+            if terminalView?.becomeFirstResponder() == true {
+                onFocusChange(true)
+            }
         }
 
         func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
@@ -122,151 +182,23 @@ struct MarbleTerminalEmulatorView: UIViewRepresentable {
 
         func scrolled(source: TerminalView, position: Double) {}
 
-        func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
+        func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
+            openLink(request.link)
+        }
+
+        private func openLink(_ link: String) {
             guard let url = URL(string: link),
                   let scheme = url.scheme?.lowercased(),
                   scheme == "http" || scheme == "https" else { return }
-            Task { @MainActor in
-                UIApplication.shared.open(url)
-            }
+            UIApplication.shared.open(url)
         }
 
         func bell(source: TerminalView) {
-            Task { @MainActor in
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
 
         func clipboardCopy(source: TerminalView, content: Data) {}
         func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
         func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
     }
-}
-
-/// Compact terminal key bar. The Ctrl key arms SwiftTerm's one-shot control
-/// modifier; all other buttons send terminal input through the normal terminal
-/// input path so application cursor modes and bracketed paste stay correct.
-final class MarbleTerminalAccessoryView: UIVisualEffectView {
-    private weak var terminalView: TerminalView?
-    private weak var controlButton: UIButton?
-    private var controlResetObserver: NSObjectProtocol?
-
-    init(terminalView: TerminalView) {
-        self.terminalView = terminalView
-        super.init(effect: UIBlurEffect(style: .systemChromeMaterialDark))
-        frame = CGRect(x: 0, y: 0, width: 640, height: 46)
-        autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        buildButtons()
-        controlResetObserver = NotificationCenter.default.addObserver(
-            forName: .terminalViewControlModifierReset,
-            object: terminalView,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.updateControlButton() }
-        }
-    }
-
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        buildButtons()
-    }
-
-    deinit {
-        if let controlResetObserver {
-            NotificationCenter.default.removeObserver(controlResetObserver)
-        }
-    }
-
-    private func buildButtons() {
-        let scrollView = UIScrollView()
-        scrollView.showsHorizontalScrollIndicator = false
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(scrollView)
-        NSLayoutConstraint.activate([
-            scrollView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: contentView.topAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-        ])
-
-        let stack = UIStackView()
-        stack.axis = .horizontal
-        stack.alignment = .center
-        stack.spacing = 6
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -8),
-            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 5),
-            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -5),
-            stack.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor, constant: -10),
-        ])
-
-        let control = button("Ctrl", action: #selector(controlTapped))
-        controlButton = control
-        [
-            control,
-            button("Esc", action: #selector(escapeTapped)),
-            button("Tab", action: #selector(tabTapped)),
-            button("Del", action: #selector(deleteTapped)),
-            button("←", action: #selector(leftTapped)),
-            button("↑", action: #selector(upTapped)),
-            button("↓", action: #selector(downTapped)),
-            button("→", action: #selector(rightTapped)),
-            button("Paste", action: #selector(pasteTapped)),
-        ].forEach(stack.addArrangedSubview)
-    }
-
-    private func button(_ title: String, action: Selector) -> UIButton {
-        let button = UIButton(type: .system)
-        button.setTitle(title, for: .normal)
-        button.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-        button.tintColor = .white
-        button.backgroundColor = UIColor.white.withAlphaComponent(0.12)
-        button.layer.cornerRadius = 8
-        button.addTarget(self, action: action, for: .touchUpInside)
-        button.heightAnchor.constraint(equalToConstant: 34).isActive = true
-        button.widthAnchor.constraint(greaterThanOrEqualToConstant: 42).isActive = true
-        return button
-    }
-
-    private func updateControlButton() {
-        let armed = terminalView?.controlModifier == true
-        controlButton?.backgroundColor = armed
-            ? UIColor.tintColor.withAlphaComponent(0.75)
-            : UIColor.white.withAlphaComponent(0.12)
-    }
-
-    private func send(_ bytes: [UInt8]) {
-        terminalView?.send(data: bytes[...])
-    }
-
-    private func sendCursorKey(normal: [UInt8], application: [UInt8]) {
-        guard let terminalView else { return }
-        send(terminalView.getTerminal().applicationCursor ? application : normal)
-    }
-
-    @objc private func controlTapped() {
-        guard let terminalView else { return }
-        terminalView.controlModifier.toggle()
-        updateControlButton()
-    }
-
-    @objc private func escapeTapped() { send([0x1b]) }
-    @objc private func tabTapped() { send([0x09]) }
-    @objc private func deleteTapped() { send([0x1b, 0x5b, 0x33, 0x7e]) }
-    @objc private func leftTapped() {
-        sendCursorKey(normal: EscapeSequences.moveLeftNormal, application: EscapeSequences.moveLeftApp)
-    }
-    @objc private func upTapped() {
-        sendCursorKey(normal: EscapeSequences.moveUpNormal, application: EscapeSequences.moveUpApp)
-    }
-    @objc private func downTapped() {
-        sendCursorKey(normal: EscapeSequences.moveDownNormal, application: EscapeSequences.moveDownApp)
-    }
-    @objc private func rightTapped() {
-        sendCursorKey(normal: EscapeSequences.moveRightNormal, application: EscapeSequences.moveRightApp)
-    }
-    @objc private func pasteTapped() { terminalView?.paste(nil) }
 }

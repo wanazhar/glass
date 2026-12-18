@@ -195,7 +195,7 @@ final class MarbleTerminalController: ObservableObject {
         guard !history.isEmpty else { return }
         // A replacement inline/full-screen surface starts blank. Replaying the
         // bounded byte journal reconstructs it without dropping the websocket.
-        view.feed(text: "\u{1b}c")
+        view.resetToInitialState()
         let bytes = [UInt8](history)
         view.feed(byteArray: bytes[...])
     }
@@ -242,7 +242,7 @@ final class MarbleTerminalController: ObservableObject {
         clearOutputJournal()
         outputBatcher = MarbleTerminalOutputBatcher()
         configureOutputSink()
-        terminalView?.feed(text: "\u{1b}c")
+        terminalView?.resetToInitialState()
         do {
             let socket = try api.terminalWebSocket(terminalId: terminalId, cliSessionId: cliSessionId)
             generation += 1
@@ -260,6 +260,7 @@ final class MarbleTerminalController: ObservableObject {
     }
 
     func disconnect() {
+        guard endpointKey != nil || socket != nil || phase != .idle else { return }
         generation += 1
         endpointKey = nil
         receiveTask?.cancel()
@@ -286,7 +287,7 @@ final class MarbleTerminalController: ObservableObject {
         Task.detached(priority: .utility) {
             await batcher.reset()
         }
-        if phase != .exited { phase = .idle }
+        phase = .idle
     }
 
     func sendInput(_ bytes: ArraySlice<UInt8>) {
@@ -339,6 +340,12 @@ final class MarbleTerminalController: ObservableObject {
 
     func pasteFromClipboard() {
         terminalView?.paste(nil)
+    }
+
+    func sendCursorKey(normal: [UInt8], application: [UInt8]) {
+        let useApplicationCursor = terminalView?.terminalInputStateSnapshot()?.applicationCursor ?? false
+        let bytes = useApplicationCursor ? application : normal
+        sendInput(bytes[...])
     }
 
     private func observeControlModifierReset(for view: TerminalView) {

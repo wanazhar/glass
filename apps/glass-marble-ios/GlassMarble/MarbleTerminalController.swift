@@ -109,7 +109,7 @@ private func parseTerminalTextFrame(_ text: String) -> MarbleTerminalTextFrame? 
     switch envelope.type {
     case "hello":
         guard let hello = try? decoder.decode(HelloMessage.self, from: data) else { return nil }
-        let scrollback = hello.scrollbackBase64.flatMap(Data.init(base64Encoded:))
+        let scrollback = hello.scrollbackBase64.flatMap { Data(base64Encoded: $0) }
         return .hello(terminal: hello.terminal, scrollback: scrollback)
     case "output":
         guard let output = try? decoder.decode(OutputMessage.self, from: data),

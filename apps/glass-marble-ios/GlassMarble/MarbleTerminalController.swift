@@ -204,8 +204,8 @@ final class MarbleTerminalController: ObservableObject {
         guard terminalView === view else { return }
         terminalView = nil
         controlModifierArmed = false
-        if let controlResetObserver {
-            NotificationCenter.default.removeObserver(controlResetObserver)
+        if let observer = controlResetObserver {
+            NotificationCenter.default.removeObserver(observer)
             controlResetObserver = nil
         }
     }

@@ -574,6 +574,9 @@ pub(super) fn start_capture(
             (started, epoch)
         }
     };
+    #[cfg(not(target_os = "linux"))]
+    let _ = cookie;
+    #[cfg(target_os = "linux")]
     match super::xcb_capture::XcbCapture::start(display, cookie, frames.clone(), started, epoch) {
         Ok(capture) => return Ok(super::capture::Capture::Xcb(capture)),
         Err(error) => {

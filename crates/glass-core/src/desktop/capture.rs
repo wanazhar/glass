@@ -335,6 +335,7 @@ pub(super) fn read_frames(
 /// the ffmpeg child remains as the fallback for displays that cannot speak
 /// DAMAGE or MIT-SHM.
 pub(super) enum Capture {
+    #[cfg(target_os = "linux")]
     Xcb(super::xcb_capture::XcbCapture),
     Ffmpeg(Child),
 }
@@ -342,6 +343,7 @@ pub(super) enum Capture {
 impl Capture {
     pub(super) fn exited(&mut self) -> bool {
         match self {
+            #[cfg(target_os = "linux")]
             Self::Xcb(capture) => capture.exited(),
             Self::Ffmpeg(child) => child.try_wait().ok().flatten().is_some(),
         }
@@ -349,6 +351,7 @@ impl Capture {
 
     pub(super) fn terminate(&mut self) {
         match self {
+            #[cfg(target_os = "linux")]
             Self::Xcb(capture) => capture.terminate(),
             Self::Ffmpeg(child) => stop_child(child),
         }
@@ -368,10 +371,13 @@ pub(super) fn wait_for_first_frame(
     // first action and then stays silent until pixels change; requiring more
     // than that first frame would fail every session that starts on a static
     // desktop.
+    #[cfg(target_os = "linux")]
     let required_frames = match capture {
         Capture::Xcb(_) => 1,
         Capture::Ffmpeg(_) => MIN_STARTUP_FRAME_SEQUENCE,
     };
+    #[cfg(not(target_os = "linux"))]
+    let required_frames = MIN_STARTUP_FRAME_SEQUENCE;
     let startup_seq = baseline_seq.saturating_add(required_frames);
     let mut checked_seq = baseline_seq;
     while Instant::now() < deadline {

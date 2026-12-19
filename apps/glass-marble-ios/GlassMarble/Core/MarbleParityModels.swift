@@ -489,7 +489,11 @@ struct MarbleDesktopInputFocus: Codable, Equatable {
     var width: Double
     var height: Double
 
-    private enum CodingKeys: String, CodingKey { case editable, secure, protected, x, y, width, height }
+    // CodingKeys must mirror the stored properties exactly or the synthesized
+    // Encodable conformance fails to build. The decode-only `protected` alias
+    // the host actually sends therefore lives in a separate decoding enum.
+    private enum CodingKeys: String, CodingKey { case editable, secure, x, y, width, height }
+    private enum DecodingKeys: String, CodingKey { case editable, secure, protected, x, y, width, height }
 
     init(editable: Bool = false, secure: Bool = false, x: Double = 0, y: Double = 0, width: Double = 0, height: Double = 0) {
         self.editable = editable
@@ -501,7 +505,7 @@ struct MarbleDesktopInputFocus: Codable, Equatable {
     }
 
     init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let c = try decoder.container(keyedBy: DecodingKeys.self)
         editable = try c.decodeIfPresent(Bool.self, forKey: .editable) ?? false
         // The host payload names this field `protected`; `secure` is the
         // older client-side alias kept so stale hosts still decode.

@@ -362,7 +362,17 @@ pub(super) fn wait_for_first_frame(
 ) -> bool {
     let wait_started = Instant::now();
     let deadline = wait_started + Duration::from_secs(15);
-    let startup_seq = baseline_seq.saturating_add(MIN_STARTUP_FRAME_SEQUENCE);
+    // ffmpeg frames trickle in one capture interval apart, so a handful of
+    // sequence numbers is what proves the child is producing a usable stream.
+    // The XCB backend instead publishes one complete full-screen frame as its
+    // first action and then stays silent until pixels change; requiring more
+    // than that first frame would fail every session that starts on a static
+    // desktop.
+    let required_frames = match capture {
+        Capture::Xcb(_) => 1,
+        Capture::Ffmpeg(_) => MIN_STARTUP_FRAME_SEQUENCE,
+    };
+    let startup_seq = baseline_seq.saturating_add(required_frames);
     let mut checked_seq = baseline_seq;
     while Instant::now() < deadline {
         let current = frames.lock().unwrap().current.as_ref().and_then(|frame| {

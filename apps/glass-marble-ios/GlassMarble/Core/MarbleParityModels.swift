@@ -489,7 +489,7 @@ struct MarbleDesktopInputFocus: Codable, Equatable {
     var width: Double
     var height: Double
 
-    private enum CodingKeys: String, CodingKey { case editable, secure, x, y, width, height }
+    private enum CodingKeys: String, CodingKey { case editable, secure, protected, x, y, width, height }
 
     init(editable: Bool = false, secure: Bool = false, x: Double = 0, y: Double = 0, width: Double = 0, height: Double = 0) {
         self.editable = editable
@@ -503,7 +503,11 @@ struct MarbleDesktopInputFocus: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         editable = try c.decodeIfPresent(Bool.self, forKey: .editable) ?? false
-        secure = try c.decodeIfPresent(Bool.self, forKey: .secure) ?? false
+        // The host payload names this field `protected`; `secure` is the
+        // older client-side alias kept so stale hosts still decode.
+        secure = try c.decodeIfPresent(Bool.self, forKey: .protected)
+            ?? c.decodeIfPresent(Bool.self, forKey: .secure)
+            ?? false
         x = try c.decodeIfPresent(Double.self, forKey: .x) ?? 0
         y = try c.decodeIfPresent(Double.self, forKey: .y) ?? 0
         width = try c.decodeIfPresent(Double.self, forKey: .width) ?? 0

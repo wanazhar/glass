@@ -886,10 +886,16 @@ mod tests {
         if !std::path::Path::new("/usr/bin/Xvfb").exists() {
             return;
         }
-        let display_number = 200 + (std::process::id() % 100);
+        // Probe for a display no live server owns instead of unlinking
+        // anything: removing a socket file that belongs to a running server
+        // — including one another test process or the host desktop relies
+        // on — would cut its clients off. Xvfb itself rebinds over stale
+        // socket and lock files, so absence of a live server is the only
+        // condition that matters.
+        let display_number =
+            first_free_display_number().expect("a free X display for the capture test");
         let display = format!(":{display_number}");
         let socket = format!("/tmp/.X11-unix/X{display_number}");
-        let _ = std::fs::remove_file(&socket);
         let mut xvfb = std::process::Command::new("/usr/bin/Xvfb")
             .args([
                 display.as_str(),
@@ -1028,6 +1034,36 @@ mod tests {
         conn.flush().expect("flush");
     }
 
+    fn display_in_use(number: u32) -> bool {
+        // A live server accepts connections on its socket; authentication is
+        // post-connect, so even a server that would reject us still proves
+        // itself this way. The lock file additionally covers the startup
+        // window before a server has bound its socket.
+        if std::os::unix::net::UnixStream::connect(format!("/tmp/.X11-unix/X{number}")).is_ok() {
+            return true;
+        }
+        let lock = format!("/tmp/.X{number}-lock");
+        if let Ok(contents) = std::fs::read_to_string(lock)
+            && let Ok(pid) = contents.trim().parse::<i32>()
+        {
+            // kill(pid, 0) reports existence: success or EPERM both mean a
+            // live process holds the display.
+            if unsafe { libc::kill(pid, 0) } == 0 {
+                return true;
+            }
+            let error = std::io::Error::last_os_error();
+            return error.raw_os_error() == Some(libc::EPERM);
+        }
+        false
+    }
+
+    fn first_free_display_number() -> Option<u32> {
+        let start = (std::process::id() % 100) as u32;
+        (0..100u32)
+            .map(|offset| 200 + (start + offset) % 100)
+            .find(|number| !display_in_use(*number))
+    }
+
     fn wait_for_content(
         frames: &Arc<Mutex<Frames>>,
         after_content: u64,
@@ -1037,10 +1073,10 @@ mod tests {
         loop {
             {
                 let state = frames.lock().unwrap();
-                if let Some(frame) = &state.current {
-                    if frame.content >= after_content {
-                        return Some(frame.clone());
-                    }
+                if let Some(frame) = &state.current
+                    && frame.content >= after_content
+                {
+                    return Some(frame.clone());
                 }
             }
             if Instant::now() > deadline {
@@ -1059,10 +1095,10 @@ mod tests {
         loop {
             {
                 let state = frames.lock().unwrap();
-                if let Some(frame) = &state.current {
-                    if frame.seq >= after_seq {
-                        return Some(frame.clone());
-                    }
+                if let Some(frame) = &state.current
+                    && frame.seq >= after_seq
+                {
+                    return Some(frame.clone());
                 }
             }
             if Instant::now() > deadline {

@@ -1143,6 +1143,7 @@ private struct MarbleDesktopInputCapture: UIViewRepresentable {
         var longPress: (CGPoint) -> Void
         private var lastTouchCount = 1
         private var longPressTriggered = false
+        private var suppressTapUntil = Date.distantPast
 
         init(
             pan: @escaping (MarbleDesktopGesturePhase, Int, CGPoint, CGSize) -> Void,
@@ -1186,17 +1187,26 @@ private struct MarbleDesktopInputCapture: UIViewRepresentable {
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard gesture.state == .ended else { return }
-            if longPressTriggered {
+            if longPressTriggered || Date() < suppressTapUntil {
                 longPressTriggered = false
+                suppressTapUntil = .distantPast
                 return
             }
             tap(gesture.location(in: gesture.view))
         }
 
         @objc func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-            guard gesture.state == .began else { return }
-            longPressTriggered = true
-            longPress(gesture.location(in: gesture.view))
+            switch gesture.state {
+            case .began:
+                longPressTriggered = true
+                longPress(gesture.location(in: gesture.view))
+            case .ended, .cancelled, .failed:
+                guard longPressTriggered else { return }
+                longPressTriggered = false
+                suppressTapUntil = Date().addingTimeInterval(0.2)
+            default:
+                return
+            }
         }
 
         func gestureRecognizer(

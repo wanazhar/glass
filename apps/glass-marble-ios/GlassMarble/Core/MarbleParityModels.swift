@@ -399,16 +399,18 @@ struct MarbleWebRTCCapability: Codable, Equatable {
     var height: Int
     var fps: Int
     var inputChannel: String
+    var motionChannel: String?
     var inputFocus: Bool
     var signaling: MarbleWebRTCSignaling?
 
     private enum CodingKeys: String, CodingKey {
-        case supported, codec, width, height, fps, inputChannel, inputFocus, signaling
+        case supported, codec, width, height, fps, inputChannel, motionChannel, inputFocus, signaling
     }
 
     init(
         supported: Bool = false, codec: String = "h264", width: Int = 0, height: Int = 0,
-        fps: Int = 0, inputChannel: String = "input", inputFocus: Bool = false,
+        fps: Int = 0, inputChannel: String = "input", motionChannel: String? = nil,
+        inputFocus: Bool = false,
         signaling: MarbleWebRTCSignaling? = nil
     ) {
         self.supported = supported
@@ -417,6 +419,7 @@ struct MarbleWebRTCCapability: Codable, Equatable {
         self.height = height
         self.fps = fps
         self.inputChannel = inputChannel
+        self.motionChannel = motionChannel
         self.inputFocus = inputFocus
         self.signaling = signaling
     }
@@ -429,6 +432,7 @@ struct MarbleWebRTCCapability: Codable, Equatable {
         height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 0
         fps = try c.decodeIfPresent(Int.self, forKey: .fps) ?? 0
         inputChannel = try c.decodeIfPresent(String.self, forKey: .inputChannel) ?? "input"
+        motionChannel = try c.decodeIfPresent(String.self, forKey: .motionChannel)
         inputFocus = try c.decodeIfPresent(Bool.self, forKey: .inputFocus) ?? false
         signaling = try c.decodeIfPresent(MarbleWebRTCSignaling.self, forKey: .signaling)
     }
@@ -485,7 +489,11 @@ struct MarbleDesktopInputFocus: Codable, Equatable {
     var width: Double
     var height: Double
 
+    // CodingKeys must mirror the stored properties exactly or the synthesized
+    // Encodable conformance fails to build. The decode-only `protected` alias
+    // the host actually sends therefore lives in a separate decoding enum.
     private enum CodingKeys: String, CodingKey { case editable, secure, x, y, width, height }
+    private enum DecodingKeys: String, CodingKey { case editable, secure, protected, x, y, width, height }
 
     init(editable: Bool = false, secure: Bool = false, x: Double = 0, y: Double = 0, width: Double = 0, height: Double = 0) {
         self.editable = editable
@@ -497,9 +505,13 @@ struct MarbleDesktopInputFocus: Codable, Equatable {
     }
 
     init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let c = try decoder.container(keyedBy: DecodingKeys.self)
         editable = try c.decodeIfPresent(Bool.self, forKey: .editable) ?? false
-        secure = try c.decodeIfPresent(Bool.self, forKey: .secure) ?? false
+        // The host payload names this field `protected`; `secure` is the
+        // older client-side alias kept so stale hosts still decode.
+        secure = try c.decodeIfPresent(Bool.self, forKey: .protected)
+            ?? c.decodeIfPresent(Bool.self, forKey: .secure)
+            ?? false
         x = try c.decodeIfPresent(Double.self, forKey: .x) ?? 0
         y = try c.decodeIfPresent(Double.self, forKey: .y) ?? 0
         width = try c.decodeIfPresent(Double.self, forKey: .width) ?? 0

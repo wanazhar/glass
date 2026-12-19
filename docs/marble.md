@@ -794,10 +794,37 @@ returns the SDP answer and `sessionId`; `/api/desktop/webrtc/candidate` and
 receive-only video m-line and opens the ordered reliable data channel named
 `input`. One active realtime viewer is supported; a replacement offer closes
 the previous session. Video is constrained-baseline H.264 at 1280×800 and 30
-fps. Unchanged capture content is not encoded, and congestion-control estimates
-adapt the bitrate between 300 kbit/s and 4 Mbit/s. Signaling embeds host
+fps. Capture is driven by XDamage events with MIT-SHM rasterization rather
+than fixed-interval polling, so capture starts when pixels change and idle
+screens cost no X server or encoder work — the capture republishes the
+unchanged screen at a slow keepalive cadence purely so consumers can tell a
+healthy static desktop from a dead capture source; the ffmpeg x11grab poller
+remains as a fallback when the direct XCB path cannot initialize. Unchanged capture content is not encoded,
+and congestion-control estimates adapt the bitrate between 300 kbit/s and
+4 Mbit/s. Bitrate changes are applied to the live OpenH264 encoder without
+recreating it, so adaptation no longer forces keyframes onto an already
+congested link; keyframes are generated on join, on reference-chain resets,
+and on receiver PLI/FIR requests (rate-limited) rather than on a fixed timer.
+The host stamps the playout-delay RTP extension with min=max=0 on every video
+packet, which tells libwebrtc receivers to render frames immediately on decode
+instead of buffering them in the adaptive jitter buffer. Signaling embeds host
 candidates for routable interfaces, preferring Tailscale; there is no public
 STUN/TURN dependency, so the client needs a direct overlay or LAN route.
+
+Besides `input`, hosts advertise an optional second data channel named
+`motion` that is unordered and unreliable. It carries only hover
+pointer-moves: positions are absolute and self-describing, so dropping a stale
+one is strictly better than retransmitting it behind newer input. Buttons,
+clicks, scrolls, keys, pastes, and control transitions never use it — they
+stay on the ordered reliable channel, and the host ignores anything except
+`pointer-move` arriving on `motion`. Because the two channels order
+independently, the host also drops a sideband move that surfaces while a
+pointer button is held: clients stop using `motion` the moment a button
+presses, so such a move is always a delayed pre-press hover that would warp
+the drag back to a stale position. Sideband traffic is additionally capped to
+a small share of the bounded input queue, so a hover burst can never crowd
+clicks and keys out. Clients fall back to `input` for everything when the
+host does not advertise `motionChannel` in the capability payload.
 
 The realtime `input` channel carries only JSON messages. Owner input is
 `{"type":"input","input":{…}}`, where the inner object is the same bounded

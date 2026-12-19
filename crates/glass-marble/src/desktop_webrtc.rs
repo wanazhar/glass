@@ -19,9 +19,11 @@ use str0m::bwe::{Bitrate, BweKind};
 use str0m::change::SdpOffer;
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
 use str0m::format::Codec;
+use str0m::media::MediaTime;
 use str0m::media::Mid;
 use str0m::media::{KeyframeRequest, MediaKind};
 use str0m::net::{Protocol, Receive};
+use str0m::rtp::Extension;
 use str0m::{Candidate, Event, Input, Output, Rtc, RtcConfig};
 use tracing::debug;
 
@@ -39,9 +41,22 @@ const DEFAULT_VIDEO_BITRATE: u32 = 1_500_000;
 const MIN_VIDEO_BITRATE: u32 = 300_000;
 const MAX_VIDEO_BITRATE: u32 = 4_000_000;
 const INPUT_CHANNEL_LABEL: &str = "input";
+const MOTION_CHANNEL_LABEL: &str = "motion";
+// Receiver-driven keyframe requests (PLI/FIR) can arrive in bursts on lossy
+// links. IDRs are large; answering every request would congest the link the
+// receiver is trying to recover on. Correctness-driven host keyframes (queue
+// drops, reference-chain resets) do not pass through this throttle.
+const KEYFRAME_REQUEST_MIN_INTERVAL: Duration = Duration::from_millis(250);
+// Header extension id 5 is free in the standard map (1-4, 10, 11, 13 are
+// taken). The answerer remaps to whatever id the offer used, so the local
+// choice only matters when the peer mirrors our session-level ids.
+const PLAYOUT_DELAY_EXTENSION_ID: u8 = 5;
 const MAX_INTERFACES: usize = 8;
 const WORK_QUEUE_DEPTH: usize = 256;
 const INPUT_QUEUE_DEPTH: usize = 256;
+/// Droppable hover moves may occupy at most this many slots of the shared
+/// input queue, reserving the rest for ordered clicks, keys, and control.
+const MOTION_QUEUE_ALLOWANCE: usize = 64;
 const OWNER_CONTROL_DISCONNECT_GRACE: Duration = Duration::from_secs(5);
 const CONNECT_NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECTED_NETWORK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -67,6 +82,7 @@ pub(crate) fn capability() -> Value {
         "height":VIDEO_HEIGHT,
         "fps":VIDEO_FPS,
         "inputChannel":INPUT_CHANNEL_LABEL,
+        "motionChannel":MOTION_CHANNEL_LABEL,
         "inputFocus":true,
         "signaling":{
             "offer":"/api/desktop/webrtc/offer",
@@ -169,6 +185,7 @@ impl DesktopWebRtcHub {
             "sdp":answer,
             "sessionId":session_id,
             "inputChannel":INPUT_CHANNEL_LABEL,
+            "motionChannel":MOTION_CHANNEL_LABEL,
             "video":{
                 "codec":"h264",
                 "width":VIDEO_WIDTH,
@@ -317,13 +334,22 @@ struct SessionHandle {
 
 impl SessionHandle {
     fn initiate_shutdown(&mut self) {
-        if self
-            .commands
-            .try_send(SessionWork::Command(SessionCommand::Close))
-            .is_err()
-        {
-            self.stop.store(true, Ordering::Release);
+        // A saturated work queue must not silently skip the orderly close:
+        // without it the peer never receives DTLS close_notify or an RTCP
+        // BYE. Give the queue a brief bounded moment to drain — teardown
+        // already joins the session thread, so a short wait here is not what
+        // bounds shutdown latency — before falling back to the hard stop.
+        for _ in 0..25 {
+            if self
+                .commands
+                .try_send(SessionWork::Command(SessionCommand::Close))
+                .is_ok()
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
+        self.stop.store(true, Ordering::Release);
     }
 
     fn join_thread(&mut self) {
@@ -353,6 +379,7 @@ struct SessionShared {
     target_bitrate: AtomicU32,
     video_queue_depth: AtomicUsize,
     input_focus: Mutex<Option<Value>>,
+    last_receiver_keyframe_request: Mutex<Option<Instant>>,
 }
 
 impl SessionShared {
@@ -365,6 +392,7 @@ impl SessionShared {
             target_bitrate: AtomicU32::new(DEFAULT_VIDEO_BITRATE),
             video_queue_depth: AtomicUsize::new(0),
             input_focus: Mutex::new(None),
+            last_receiver_keyframe_request: Mutex::new(None),
         }
     }
 
@@ -398,6 +426,23 @@ impl SessionShared {
 
     fn request_keyframe(&self) {
         self.keyframe_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Receiver-driven keyframe requests share one minimum interval. If a
+    /// correctness-driven keyframe is already pending, the epoch deduplicates
+    /// anyway, so this only rate-limits independent bursts.
+    fn request_keyframe_from_receiver(&self) {
+        let mut last = self
+            .last_receiver_keyframe_request
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let now = Instant::now();
+        if last.is_some_and(|at| now.duration_since(at) < KEYFRAME_REQUEST_MIN_INTERVAL) {
+            return;
+        }
+        *last = Some(now);
+        drop(last);
+        self.request_keyframe();
     }
 
     fn video_frame_dequeued(&self) {
@@ -557,6 +602,8 @@ impl PreparedSession {
         let now = Instant::now();
         let mut config = RtcConfig::new()
             .set_ice_lite(true)
+            .set_extension(PLAYOUT_DELAY_EXTENSION_ID, Extension::PlayoutDelay)
+            .set_stats_interval(Some(Duration::from_secs(1)))
             .enable_bwe(Some(Bitrate::bps(u64::from(DEFAULT_VIDEO_BITRATE))));
         config.codec_config().clear();
         config.codec_config().add_h264(
@@ -742,9 +789,32 @@ fn bind_interface_sockets() -> Result<Vec<UdpSocket>, WebRtcFailure> {
         socket
             .set_read_timeout(Some(UDP_READ_TIMEOUT))
             .map_err(|error| WebRtcFailure::internal(error.to_string()))?;
+        enlarge_udp_buffers(&socket);
         sockets.push(socket);
     }
     Ok(sockets)
+}
+
+/// Video keyframes arrive as large same-millisecond bursts. The default
+/// ~200 KiB kernel buffers can drop part of a burst when the session thread
+/// is scheduled away for a few milliseconds, which then costs a PLI and a
+/// retransmitted keyframe — the most expensive loss pattern there is. Best
+/// effort: keep the system default when the kernel refuses the increase.
+fn enlarge_udp_buffers(socket: &UdpSocket) {
+    use std::os::unix::io::AsRawFd;
+    const TARGET: libc::c_int = 2 * 1024 * 1024;
+    let fd = socket.as_raw_fd();
+    for option in [libc::SO_RCVBUF, libc::SO_SNDBUF] {
+        unsafe {
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                option,
+                (&TARGET as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
+    }
 }
 
 fn interface_rank(name: &str, ip: IpAddr) -> (u8, u8, String) {
@@ -810,7 +880,7 @@ fn run_session(prepared: PreparedSession) {
         desktop,
     } = prepared;
 
-    let (input_sender, input_worker) =
+    let (input_sender, input_worker, motion_in_flight) =
         match spawn_input_worker(desktop.clone(), stop.clone(), id.clone(), commands.clone()) {
             Ok(worker) => worker,
             Err(error) => {
@@ -870,7 +940,7 @@ fn run_session(prepared: PreparedSession) {
 
     let mut timeout = initial_timeout;
     let mut media_mid = None;
-    let mut input_channel = None;
+    let mut channels = OwnerChannels::default();
     let mut close_requested = false;
     let mut last_state_payload = String::new();
     let mut next_state_check = Instant::now();
@@ -880,9 +950,10 @@ fn run_session(prepared: PreparedSession) {
         &mut rtc,
         initial_events,
         &mut media_mid,
-        &mut input_channel,
+        &mut channels,
         &shared,
         &input_sender,
+        &motion_in_flight,
     );
 
     while !close_requested && !stop.load(Ordering::Acquire) {
@@ -905,7 +976,7 @@ fn run_session(prepared: PreparedSession) {
         let now = Instant::now();
         if now >= next_state_check {
             next_state_check = now + CONTROL_STATE_INTERVAL;
-            if let Some(channel_id) = input_channel {
+            if let Some(channel_id) = channels.input {
                 let payload = control_state_payload(&desktop, &shared);
                 if payload != last_state_payload {
                     let payload_bytes = payload.clone().into_bytes();
@@ -921,9 +992,10 @@ fn run_session(prepared: PreparedSession) {
                                 &mut rtc,
                                 driven.events,
                                 &mut media_mid,
-                                &mut input_channel,
+                                &mut channels,
                                 &shared,
                                 &input_sender,
+                                &motion_in_flight,
                             );
                         }
                         Ok((_, driven)) => {
@@ -932,9 +1004,10 @@ fn run_session(prepared: PreparedSession) {
                                 &mut rtc,
                                 driven.events,
                                 &mut media_mid,
-                                &mut input_channel,
+                                &mut channels,
                                 &shared,
                                 &input_sender,
+                                &motion_in_flight,
                             );
                         }
                         Err(error) => {
@@ -960,9 +1033,10 @@ fn run_session(prepared: PreparedSession) {
                         &mut rtc,
                         driven.events,
                         &mut media_mid,
-                        &mut input_channel,
+                        &mut channels,
                         &shared,
                         &input_sender,
+                        &motion_in_flight,
                     );
                     continue;
                 }
@@ -996,9 +1070,10 @@ fn run_session(prepared: PreparedSession) {
                         &mut rtc,
                         driven.events,
                         &mut media_mid,
-                        &mut input_channel,
+                        &mut channels,
                         &shared,
                         &input_sender,
+                        &motion_in_flight,
                     );
                 }
             }
@@ -1012,9 +1087,10 @@ fn run_session(prepared: PreparedSession) {
                             &mut rtc,
                             driven.events,
                             &mut media_mid,
-                            &mut input_channel,
+                            &mut channels,
                             &shared,
                             &input_sender,
+                            &motion_in_flight,
                         );
                     }
                     Err(error) => {
@@ -1053,9 +1129,10 @@ fn run_session(prepared: PreparedSession) {
                             &mut rtc,
                             driven.events,
                             &mut media_mid,
-                            &mut input_channel,
+                            &mut channels,
                             &shared,
                             &input_sender,
+                            &motion_in_flight,
                         );
                     }
                     Err(error) => {
@@ -1093,9 +1170,10 @@ fn run_session(prepared: PreparedSession) {
                             &mut rtc,
                             driven.events,
                             &mut media_mid,
-                            &mut input_channel,
+                            &mut channels,
                             &shared,
                             &input_sender,
+                            &motion_in_flight,
                         );
                     }
                     Err(error) => {
@@ -1108,7 +1186,7 @@ fn run_session(prepared: PreparedSession) {
                 if !shared.connected() {
                     continue;
                 }
-                let Some(channel_id) = input_channel else {
+                let Some(channel_id) = channels.input else {
                     continue;
                 };
                 let payload = json!({"type":"inputError","error":error})
@@ -1124,9 +1202,10 @@ fn run_session(prepared: PreparedSession) {
                             &mut rtc,
                             driven.events,
                             &mut media_mid,
-                            &mut input_channel,
+                            &mut channels,
                             &shared,
                             &input_sender,
+                            &motion_in_flight,
                         );
                     }
                     Err(write_error) => {
@@ -1218,7 +1297,12 @@ fn write_video_frame(
     else {
         return Ok(false);
     };
+    // Playout delay zero tells libwebrtc receivers to render on decode rather
+    // than targeting the adaptive jitter buffer depth. On a desktop-control
+    // stream there is no interactivity budget for receiver smoothing; frames
+    // are useful exactly once, when they arrive.
     writer
+        .playout_delay(MediaTime::ZERO, MediaTime::ZERO)
         .write(
             pt,
             Instant::now(),
@@ -1228,13 +1312,26 @@ fn write_video_frame(
         .map(|()| true)
 }
 
+/// The owner-control data channels. `input` is ordered and reliable and
+/// carries every stateful transition; `motion` is an optional lossy sideband
+/// for hover pointer positions, which are stale by definition and never worth
+/// a retransmission stall. Every positional input is coordinate-carrying and
+/// self-describing, so a dropped or reordered hover cannot corrupt the click,
+/// scroll, or key sequences on the reliable channel.
+#[derive(Default)]
+struct OwnerChannels {
+    input: Option<ChannelId>,
+    motion: Option<ChannelId>,
+}
+
 fn handle_events(
     rtc: &mut Rtc,
     events: Vec<Event>,
     media_mid: &mut Option<Mid>,
-    input_channel: &mut Option<ChannelId>,
+    channels: &mut OwnerChannels,
     shared: &SessionShared,
     input_sender: &mpsc::SyncSender<OwnerInputWork>,
+    motion_in_flight: &Arc<AtomicUsize>,
 ) {
     for event in events {
         match event {
@@ -1285,7 +1382,7 @@ fn handle_events(
                             .is_some_and(owner_input_channel_config_is_safe)
                     });
                     if ordered_reliable {
-                        *input_channel = Some(id);
+                        channels.input = Some(id);
                     } else {
                         // Input state is ordered and must never silently drop
                         // a key/button transition. A lossy or unordered data
@@ -1293,11 +1390,19 @@ fn handle_events(
                         // a safe owner-control transport.
                         debug!("Ignoring unreliable or unordered WebRTC owner-input channel");
                     }
+                } else if label == MOTION_CHANNEL_LABEL {
+                    // Only hover pointer-moves are honored on this channel, so
+                    // no reliability or ordering invariant is required of the
+                    // transport itself.
+                    channels.motion = Some(id);
                 }
             }
             Event::ChannelClose(id) => {
-                if *input_channel == Some(id) {
-                    *input_channel = None;
+                if channels.motion == Some(id) {
+                    channels.motion = None;
+                }
+                if channels.input == Some(id) {
+                    channels.input = None;
                     // Without the ordered input channel the owner can neither
                     // finish a drag/key sequence nor explicitly hand control
                     // back. Video may continue, but control must not remain
@@ -1315,7 +1420,34 @@ fn handle_events(
                 }
             }
             Event::ChannelData(data) => {
-                if *input_channel != Some(data.id) {
+                if channels.motion == Some(data.id) && channels.input != Some(data.id) {
+                    // The lossy sideband carries hover positions only. Buttons,
+                    // scrolls, keys, and control transitions must stay on the
+                    // reliable channel even if a client misroutes them.
+                    if let Ok(OwnerChannelMessage::Input(input)) =
+                        parse_owner_channel_message(&data.data, data.binary)
+                        && input["action"].as_str() == Some("pointer-move")
+                    {
+                        // Motion is latest-wins: a saturated worker queue means
+                        // the owner is already dragging or typing faster than
+                        // the X11 worker can apply. Dropping this hover is the
+                        // correct degradation, unlike reliable-channel input.
+                        // The in-flight allowance additionally reserves most
+                        // of the shared queue for reliable traffic, so a hover
+                        // burst behind a stalled worker can never crowd clicks
+                        // and keys out and close the session.
+                        motion_in_flight.fetch_add(1, Ordering::AcqRel);
+                        if motion_in_flight.load(Ordering::Acquire) > MOTION_QUEUE_ALLOWANCE
+                            || input_sender
+                                .try_send(OwnerInputWork::Motion(input))
+                                .is_err()
+                        {
+                            motion_in_flight.fetch_sub(1, Ordering::AcqRel);
+                        }
+                    }
+                    continue;
+                }
+                if channels.input != Some(data.id) {
                     continue;
                 }
                 let work = match parse_owner_channel_message(&data.data, data.binary) {
@@ -1339,7 +1471,7 @@ fn handle_events(
             }
             Event::KeyframeRequest(KeyframeRequest { mid, .. }) => {
                 if *media_mid == Some(mid) {
-                    shared.request_keyframe();
+                    shared.request_keyframe_from_receiver();
                 }
             }
             Event::EgressBitrateEstimate(kind) => {
@@ -1353,12 +1485,41 @@ fn handle_events(
                     shared.target_bitrate.store(bitrate, Ordering::Release);
                 }
             }
+            Event::PeerStats(stats) => {
+                debug!(
+                    rtt_ms = stats.rtt.map(|rtt| rtt.as_millis() as u64),
+                    egress_loss = stats.egress_loss_fraction,
+                    ingress_loss = stats.ingress_loss_fraction,
+                    bwe_tx = stats.bwe_tx.map(|bitrate| bitrate.as_u64()),
+                    "WebRTC peer stats"
+                );
+            }
+            Event::MediaEgressStats(stats) => {
+                debug!(
+                    rtt_ms = stats.rtt.map(|rtt| rtt.as_millis() as u64),
+                    loss = stats.loss,
+                    plis = stats.plis,
+                    firs = stats.firs,
+                    nacks = stats.nacks,
+                    remote_jitter = stats.remote.as_ref().map(|remote| remote.jitter),
+                    "WebRTC media egress stats"
+                );
+            }
             Event::Closed => {
                 shared.set_phase(PHASE_CLOSED);
             }
             _ => {}
         }
     }
+}
+
+fn pipeline_log_is_due(frames_since: &mut u32) -> bool {
+    *frames_since = frames_since.saturating_add(1);
+    if *frames_since >= 60 {
+        *frames_since = 0;
+        return true;
+    }
+    false
 }
 
 fn owner_input_channel_config_is_safe(config: &ChannelConfig) -> bool {
@@ -1462,6 +1623,12 @@ impl MediaTimestampTracker {
 
 enum OwnerInputWork {
     Input(Value),
+    /// A hover move that arrived on the lossy sideband. Unlike reliable input
+    /// it may be reordered against the reliable channel, so it is dropped
+    /// rather than executed whenever a pointer button is held: the client
+    /// stops using the sideband the moment a button presses, which makes any
+    /// sideband move that surfaces mid-drag a delayed pre-press hover.
+    Motion(Value),
     Paste(String),
     Control(OwnerControl),
     TransportClosed,
@@ -1525,21 +1692,40 @@ fn parse_owner_channel_message(data: &[u8], binary: bool) -> Result<OwnerChannel
     }
 }
 
+/// The input worker's moving parts: the ordered work queue, its thread, and
+/// the shared count of droppable sideband moves currently occupying the queue.
+type OwnerInputWorkerParts = (
+    mpsc::SyncSender<OwnerInputWork>,
+    JoinHandle<()>,
+    Arc<AtomicUsize>,
+);
+
 fn spawn_input_worker(
     desktop: Arc<DesktopProxy>,
     stop: Arc<AtomicBool>,
     control_owner: String,
     error_sender: mpsc::SyncSender<SessionWork>,
-) -> Result<(mpsc::SyncSender<OwnerInputWork>, JoinHandle<()>), String> {
+) -> Result<OwnerInputWorkerParts, String> {
     let (sender, receiver) = mpsc::sync_channel::<OwnerInputWork>(INPUT_QUEUE_DEPTH);
+    let motion_in_flight = Arc::new(AtomicUsize::new(0));
+    let worker_motion_in_flight = motion_in_flight.clone();
     let join = std::thread::Builder::new()
         .name("desktop-webrtc-input".into())
         .spawn(move || {
+            // Every sideband move the producer enqueues increments the shared
+            // allowance counter; popping one here releases that slot again.
+            // Merged moves still pop once per enqueue, so the count balances.
+            let release_motion_credit = |work: &OwnerInputWork| {
+                if matches!(work, OwnerInputWork::Motion(_)) {
+                    worker_motion_in_flight.fetch_sub(1, Ordering::AcqRel);
+                }
+            };
             let mut held_pointer_buttons = 0u8;
             while !stop.load(Ordering::Acquire) {
                 let Ok(mut work) = receiver.recv() else {
                     break;
                 };
+                release_motion_credit(&work);
                 loop {
                     if stop.load(Ordering::Acquire) {
                         return;
@@ -1549,10 +1735,12 @@ fn spawn_input_worker(
                             Ok(next)
                                 if can_merge_owner_input(&work, &next, held_pointer_buttons) =>
                             {
+                                release_motion_credit(&next);
                                 work = merge_owner_inputs(work, next);
                                 continue;
                             }
                             Ok(next) => {
+                                release_motion_credit(&next);
                                 execute_tracked_owner_input(
                                     &desktop,
                                     work,
@@ -1597,12 +1785,14 @@ fn spawn_input_worker(
             }
         })
         .map_err(|error| format!("could not start the WebRTC owner-input thread: {error}"))?;
-    Ok((sender, join))
+    Ok((sender, join, motion_in_flight))
 }
 
 fn owner_input_can_coalesce(work: &OwnerInputWork, held_pointer_buttons: u8) -> bool {
     match work {
-        OwnerInputWork::Input(input) if input["action"] == "pointer-move" => {
+        OwnerInputWork::Input(input) | OwnerInputWork::Motion(input)
+            if input["action"] == "pointer-move" =>
+        {
             held_pointer_buttons == 0
         }
         OwnerInputWork::Input(input) if input["action"] == "scroll" => true,
@@ -1617,6 +1807,11 @@ fn can_merge_owner_input(
 ) -> bool {
     match (current, next) {
         (OwnerInputWork::Input(current), OwnerInputWork::Input(next))
+            if current["action"] == "pointer-move" && next["action"] == "pointer-move" =>
+        {
+            held_pointer_buttons == 0
+        }
+        (OwnerInputWork::Motion(current), OwnerInputWork::Motion(next))
             if current["action"] == "pointer-move" && next["action"] == "pointer-move" =>
         {
             held_pointer_buttons == 0
@@ -1663,6 +1858,14 @@ fn pointer_button_transition(work: &OwnerInputWork) -> Option<(u8, bool)> {
     input["pressed"].as_bool().map(|pressed| (bit, pressed))
 }
 
+/// The client stops using the lossy sideband the moment a button presses,
+/// so a sideband move that surfaces while a button is held is necessarily a
+/// delayed pre-press hover. Executing it would warp the in-progress drag
+/// back to that stale position.
+fn should_drop_stale_motion(work: &OwnerInputWork, held_pointer_buttons: u8) -> bool {
+    matches!(work, OwnerInputWork::Motion(_)) && held_pointer_buttons != 0
+}
+
 fn execute_tracked_owner_input(
     desktop: &DesktopProxy,
     work: OwnerInputWork,
@@ -1670,6 +1873,9 @@ fn execute_tracked_owner_input(
     error_sender: &mpsc::SyncSender<SessionWork>,
     held_pointer_buttons: &mut u8,
 ) {
+    if should_drop_stale_motion(&work, *held_pointer_buttons) {
+        return;
+    }
     let transition = pointer_button_transition(&work);
     if execute_owner_input(desktop, work, control_owner, error_sender)
         && let Some(transition) = transition
@@ -1693,7 +1899,9 @@ fn execute_owner_input(
     error_sender: &mpsc::SyncSender<SessionWork>,
 ) -> bool {
     let result = match work {
-        OwnerInputWork::Input(input) => desktop.owner_input(input, control_owner).map(drop),
+        OwnerInputWork::Input(input) | OwnerInputWork::Motion(input) => {
+            desktop.owner_input(input, control_owner).map(drop)
+        }
         OwnerInputWork::Paste(text) => desktop.owner_paste(&text, control_owner).map(drop),
         OwnerInputWork::Control(OwnerControl::Take) => {
             desktop.arbiter.take_control_for(control_owner);
@@ -1780,9 +1988,12 @@ fn spawn_encoder_worker(
             let mut skip_content = None;
             let mut encoded_epoch = 0u64;
             let mut current_bitrate = DEFAULT_VIDEO_BITRATE;
-            let mut last_bitrate_change = Instant::now() - Duration::from_secs(2);
+            let mut last_bitrate_change = Instant::now()
+                .checked_sub(Duration::from_secs(2))
+                .unwrap_or_else(Instant::now);
             let mut media_timestamps = MediaTimestampTracker::default();
             let mut desktop_session = None::<String>;
+            let mut frames_since_log = 0u32;
             while !stop.load(Ordering::Acquire) {
                 if !shared.connected() {
                     after = 0;
@@ -1883,6 +2094,21 @@ fn spawn_encoder_worker(
                 let reported_keyframe = response["keyframe"].as_bool() == Some(true);
                 let timestamp_ms =
                     media_timestamps.timestamp(response["capturedAtMs"].as_u64().unwrap_or(0));
+                // Per-stage pipeline timing, sampled roughly once per two
+                // seconds of video. convert/encode come from Core's encoder;
+                // the capture watermark wait is approximated by the request
+                // round trip for frames that were not already available.
+                if pipeline_log_is_due(&mut frames_since_log) {
+                    debug!(
+                        convert_ms = response["convertMs"].as_u64(),
+                        encode_ms = response["encodeMs"].as_u64(),
+                        bitrate,
+                        keyframe = reported_keyframe,
+                        skipped = response["skipped"].as_bool() == Some(true),
+                        queue_depth = shared.video_queue_depth.load(Ordering::Acquire),
+                        "desktop video pipeline timing"
+                    );
+                }
                 let frame = EncodedVideoFrame { data, timestamp_ms };
                 if shared.video_queue_depth.load(Ordering::Acquire) >= 2 {
                     shared.request_keyframe();
@@ -2271,6 +2497,40 @@ mod tests {
     }
 
     #[test]
+    fn sideband_motion_merges_only_with_sideband_motion() {
+        let reliable = OwnerInputWork::Input(json!({"action":"pointer-move","x":0.5,"y":0.5}));
+        let motion_a = OwnerInputWork::Motion(json!({"action":"pointer-move","x":0.5,"y":0.5}));
+        let motion_b = OwnerInputWork::Motion(json!({"action":"pointer-move","x":0.6,"y":0.6}));
+        assert!(owner_input_can_coalesce(&motion_a, 0));
+        assert!(!owner_input_can_coalesce(&motion_a, 1));
+        assert!(can_merge_owner_input(&motion_a, &motion_b, 0));
+        assert!(
+            !can_merge_owner_input(&reliable, &motion_b, 0),
+            "merging a reliable move with sideband motion would lose the provenance the mid-drag drop needs"
+        );
+        assert!(!can_merge_owner_input(&motion_a, &reliable, 0));
+        assert!(!can_merge_owner_input(&motion_a, &motion_b, 1));
+        let merged = merge_owner_inputs(motion_a, motion_b);
+        assert!(
+            matches!(merged, OwnerInputWork::Motion(ref input) if input["x"] == json!(0.6)),
+            "the newer hover position replaces the older one whole"
+        );
+    }
+
+    #[test]
+    fn sideband_motion_drops_mid_drag_but_not_while_hovering() {
+        let motion = OwnerInputWork::Motion(json!({"action":"pointer-move","x":0.5,"y":0.5}));
+        assert!(!should_drop_stale_motion(&motion, 0));
+        assert!(should_drop_stale_motion(&motion, 1));
+        assert!(should_drop_stale_motion(&motion, 4));
+        let reliable = OwnerInputWork::Input(json!({"action":"pointer-move","x":0.5,"y":0.5}));
+        assert!(
+            !should_drop_stale_motion(&reliable, 1),
+            "reliable drag continuations must always execute"
+        );
+    }
+
+    #[test]
     fn browser_shaped_trickle_candidates_parse_for_str0m() {
         assert!(
             Candidate::from_sdp_string(
@@ -2374,6 +2634,8 @@ mod tests {
         media_frames: usize,
         media_bytes: usize,
         keyframes: usize,
+        playout_delay_zero_min: bool,
+        playout_delay_zero_max: bool,
     }
 
     impl ClientProbe {
@@ -2389,6 +2651,8 @@ mod tests {
                 media_frames: 0,
                 media_bytes: 0,
                 keyframes: 0,
+                playout_delay_zero_min: false,
+                playout_delay_zero_max: false,
             }
         }
     }
@@ -2417,6 +2681,10 @@ mod tests {
                 Event::MediaData(data) => {
                     probe.media_frames += 1;
                     probe.media_bytes = probe.media_bytes.max(data.data.len());
+                    probe.playout_delay_zero_min |=
+                        data.ext_vals.play_delay_min == Some(MediaTime::ZERO);
+                    probe.playout_delay_zero_max |=
+                        data.ext_vals.play_delay_max == Some(MediaTime::ZERO);
                     if data.is_keyframe() {
                         probe.keyframes += 1;
                     }
@@ -2446,6 +2714,123 @@ mod tests {
             }
         }
         filtered
+    }
+
+    /// The low-latency contract of the whole playout-delay work: when the
+    /// client offers the extension, the host must negotiate it and stamp
+    /// min=max=0 onto the media the client receives. This is what lets a
+    /// libwebrtc receiver render frames immediately instead of buffering
+    /// them in its adaptive jitter buffer.
+    #[test]
+    fn playout_delay_zero_is_negotiated_and_stamped_on_sent_media() {
+        let desktop = Arc::new(crate::desktop::DesktopProxy::new(std::path::PathBuf::from(
+            "/tmp/glass-webrtc-playout-delay-desktop.sock",
+        )));
+        let client_socket = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .expect("client UDP socket");
+        client_socket
+            .set_read_timeout(Some(Duration::from_millis(5)))
+            .expect("client socket timeout");
+        let host_socket =
+            std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).expect("host UDP socket");
+        let client_sockets = vec![client_socket.try_clone().expect("clone client socket")];
+
+        let client_config =
+            RtcConfig::new().set_extension(PLAYOUT_DELAY_EXTENSION_ID, Extension::PlayoutDelay);
+        let mut client = client_config.build(Instant::now());
+        let client_candidate = Candidate::host(
+            client_socket.local_addr().expect("client socket address"),
+            "udp",
+        )
+        .expect("client host candidate");
+        let mut probe = ClientProbe::new(Instant::now());
+        mutate_client(&mut client, &client_sockets, &mut probe, |rtc| {
+            rtc.add_local_candidate(client_candidate);
+        });
+        let (offer, pending) = mutate_client(&mut client, &client_sockets, &mut probe, |rtc| {
+            let mut api = rtc.sdp_api();
+            api.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+            api.add_channel(INPUT_CHANNEL_LABEL.into());
+            api.apply().expect("client offer")
+        });
+        let offered = offer.to_sdp_string();
+        assert!(
+            offered.contains("playout-delay"),
+            "the client must offer the playout-delay extension: {offered}"
+        );
+
+        let prepared =
+            PreparedSession::new_with_sockets(desktop.clone(), &offered, vec![host_socket])
+                .expect("host session");
+        let answer_sdp = prepared.answer.clone();
+        assert!(
+            answer_sdp.contains("playout-delay"),
+            "the host must accept the playout-delay extension: {answer_sdp}"
+        );
+        let host_commands = prepared.commands.clone();
+        let host = prepared.spawn().expect("host session thread");
+        let answer =
+            str0m::change::SdpAnswer::from_sdp_string(&answer_sdp).expect("host answer parses");
+        mutate_client(&mut client, &client_sockets, &mut probe, |rtc| {
+            rtc.sdp_api()
+                .accept_answer(pending, answer)
+                .expect("client accepts host answer");
+        });
+
+        let mut frame_injected = false;
+        let mut saw_zero_min = false;
+        let mut saw_zero_max = false;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut buffer = [0u8; 2048];
+        while Instant::now() < deadline {
+            if probe.connected && probe.state_messages > 0 && !frame_injected {
+                let mut data = Vec::new();
+                data.extend_from_slice(&[0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x20, 0xda, 0x05]);
+                data.extend_from_slice(&[0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80]);
+                data.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21, 0xa0]);
+                data.resize(3_600, 0x5a);
+                host_commands
+                    .try_send(SessionWork::Video(EncodedVideoFrame {
+                        data,
+                        timestamp_ms: 33,
+                    }))
+                    .expect("inject encoded frame");
+                frame_injected = true;
+            }
+            match client_socket.recv_from(&mut buffer) {
+                Ok((len, source)) => {
+                    let local = client_socket.local_addr().expect("client socket address");
+                    let received = Receive::new(Protocol::Udp, source, local, &buffer[..len])
+                        .expect("client UDP receive");
+                    mutate_client(&mut client, &client_sockets, &mut probe, |rtc| {
+                        rtc.handle_input(Input::Receive(Instant::now(), received))
+                            .expect("client network input");
+                    });
+                }
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    if Instant::now() >= probe.timeout {
+                        mutate_client(&mut client, &client_sockets, &mut probe, |rtc| {
+                            rtc.handle_input(Input::Timeout(Instant::now()))
+                                .expect("client timeout");
+                        });
+                    }
+                }
+                Err(error) => panic!("client UDP socket failed: {error}"),
+            }
+            saw_zero_min |= probe.playout_delay_zero_min;
+            saw_zero_max |= probe.playout_delay_zero_max;
+            if frame_injected && saw_zero_min && saw_zero_max {
+                break;
+            }
+        }
+        host.shutdown_and_join();
+        assert!(probe.media_frames > 0, "client must receive host media");
+        assert!(
+            saw_zero_min && saw_zero_max,
+            "host media must carry playout-delay min=max=0, got min={saw_zero_min} max={saw_zero_max}"
+        );
     }
 
     #[test]
@@ -2565,6 +2950,10 @@ mod tests {
         )
         .expect("host session");
         let answer_sdp = prepared.answer.clone();
+        assert!(
+            !answer_sdp.contains("playout-delay"),
+            "a client that does not offer playout-delay must not receive it back: {answer_sdp}"
+        );
         let host_commands = prepared.commands.clone();
         let host = prepared.spawn().expect("host session thread");
         let answer =

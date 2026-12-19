@@ -26,8 +26,13 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
     @Published private(set) var videoSize = CGSize(width: 1280, height: 800)
     @Published private(set) var realtimeState = MarbleDesktopRealtimeState()
     @Published private(set) var inputReady = false
+    @Published private(set) var hasControlState = false
     @Published private(set) var shouldUseMJPEG = false
     @Published private(set) var inputErrorMessage: String?
+
+    var inputUsable: Bool {
+        inputReady && phase == .connected
+    }
 
     private struct PendingCandidate {
         var candidate: String
@@ -51,14 +56,16 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
     private var reconnectTask: Task<Void, Never>?
     private var watchdogTask: Task<Void, Never>?
     private var pendingCandidates: [PendingCandidate] = []
-    private var queuedMessages: [Data] = []
     private var shouldRun = false
     private var hasEverConnected = false
     private var failedInitialAttempts = 0
     private var reconnectAttempt = 0
     private var consumers: [UUID: MarbleWebRTCCapability] = [:]
+    private var stopWhenEmptyTask: Task<Void, Never>?
 
     func acquire(api: MarbleClient, capability: MarbleWebRTCCapability, consumer: UUID) {
+        stopWhenEmptyTask?.cancel()
+        stopWhenEmptyTask = nil
         consumers[consumer] = capability
         if !shouldRun {
             start(api: api, capability: capability)
@@ -70,8 +77,11 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
 
     func release(consumer: UUID) {
         consumers.removeValue(forKey: consumer)
-        if consumers.isEmpty {
-            stop()
+        guard consumers.isEmpty, stopWhenEmptyTask == nil else { return }
+        stopWhenEmptyTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(750))
+            guard let self, !Task.isCancelled, self.consumers.isEmpty else { return }
+            self.stop()
         }
     }
 
@@ -95,6 +105,8 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
 
     func stop() {
         shouldRun = false
+        stopWhenEmptyTask?.cancel()
+        stopWhenEmptyTask = nil
         connectTask?.cancel()
         connectTask = nil
         reconnectTask?.cancel()
@@ -271,9 +283,9 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
         videoTrack = nil
         MarbleDesktopPiPController.shared.attach(track: nil)
         inputReady = false
+        hasControlState = false
         sessionId = nil
         pendingCandidates.removeAll()
-        queuedMessages.removeAll()
     }
 
     private func handleGeneratedCandidate(_ candidate: RTCIceCandidate) {
@@ -337,9 +349,7 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
     private func handleInputChannelState(_ channel: RTCDataChannel) {
         guard channel === inputChannel else { return }
         inputReady = channel.readyState == .open
-        if channel.readyState == .open {
-            flushQueuedMessages()
-        } else if channel.readyState == .closed, shouldRun, phase == .connected {
+        if channel.readyState == .closed, shouldRun, phase == .connected {
             scheduleReconnect()
         }
     }
@@ -351,6 +361,7 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
             return
         }
         guard message.type == "state" else { return }
+        hasControlState = true
         inputErrorMessage = nil
         if let video = message.video {
             realtimeState.video = video
@@ -367,20 +378,8 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
     private func sendMessage(_ message: [String: Any]) {
         guard JSONSerialization.isValidJSONObject(message),
               let data = try? JSONSerialization.data(withJSONObject: message) else { return }
-        if inputChannel?.readyState == .open {
-            inputChannel?.sendData(RTCDataBuffer(data: data, isBinary: false))
-        } else if queuedMessages.count < 96 {
-            queuedMessages.append(data)
-        }
-    }
-
-    private func flushQueuedMessages() {
         guard inputChannel?.readyState == .open else { return }
-        let pending = queuedMessages
-        queuedMessages.removeAll()
-        for data in pending {
-            inputChannel?.sendData(RTCDataBuffer(data: data, isBinary: false))
-        }
+        inputChannel?.sendData(RTCDataBuffer(data: data, isBinary: false))
     }
 }
 
@@ -442,10 +441,46 @@ extension MarbleWebRTCDesktopClient: RTCDataChannelDelegate {
 /// Host that reparents the persistent sample-buffer video surface. Reparenting
 /// one UIView keeps the AVSampleBufferDisplayLayer eligible for PiP while
 /// avoiding any teardown/recreate step in the WebRTC media path.
+@MainActor
 final class MarbleWebRTCVideoSurfaceHost: UIView {
-    private weak var hostedSurface: UIView?
+    private struct Registration {
+        weak var host: MarbleWebRTCVideoSurfaceHost?
+    }
 
-    func install(_ surface: UIView) {
+    private static var registrations: [Registration] = []
+    private static var nextToken: UInt64 = 0
+
+    private weak var hostedSurface: UIView?
+    private let token: UInt64
+    private var presentationActive = true
+    private var presentationPriority = 0
+
+    override init(frame: CGRect) {
+        let token = Self.issueToken()
+        self.token = token
+        super.init(frame: frame)
+        Self.register(self)
+    }
+
+    required init?(coder: NSCoder) {
+        let token = Self.issueToken()
+        self.token = token
+        super.init(coder: coder)
+        Self.register(self)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        Self.present(surface: MarbleDesktopPiPController.shared.videoSurface)
+    }
+
+    func install(_ surface: UIView, active: Bool, priority: Int) {
+        presentationActive = active
+        presentationPriority = priority
+        Self.present(surface: surface)
+    }
+
+    private func attach(_ surface: UIView) {
         if hostedSurface !== surface {
             hostedSurface?.removeFromSuperview()
             hostedSurface = surface
@@ -457,6 +492,30 @@ final class MarbleWebRTCVideoSurfaceHost: UIView {
         surface.frame = bounds
         surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     }
+
+    private static func issueToken() -> UInt64 {
+        nextToken += 1
+        return nextToken
+    }
+
+    private static func register(_ host: MarbleWebRTCVideoSurfaceHost) {
+        registrations = registrations.filter { $0.host != nil }
+        registrations.append(Registration(host: host))
+    }
+
+    private static func present(surface: UIView) {
+        registrations = registrations.filter { $0.host != nil }
+        let winner = registrations
+            .filter { $0.host?.presentationActive == true && $0.host?.window != nil }
+            .max { left, right in
+                let leftPriority = left.host?.presentationPriority ?? 0
+                let rightPriority = right.host?.presentationPriority ?? 0
+                if leftPriority != rightPriority { return leftPriority < rightPriority }
+                return (left.host?.token ?? 0) < (right.host?.token ?? 0)
+            }?
+            .host
+        winner?.attach(surface)
+    }
 }
 
 /// Hardware-composited H.264 video surface. The surrounding SwiftUI view
@@ -465,17 +524,27 @@ final class MarbleWebRTCVideoSurfaceHost: UIView {
 /// than the device screen. The persistent surface is also the PiP source.
 struct MarbleWebRTCVideoView: UIViewRepresentable {
     var track: RTCVideoTrack?
+    var active = true
+    var presentationPriority = 0
 
     func makeUIView(context: Context) -> MarbleWebRTCVideoSurfaceHost {
         let view = MarbleWebRTCVideoSurfaceHost(frame: .zero)
         view.backgroundColor = .black
         view.isOpaque = false
-        view.install(MarbleDesktopPiPController.shared.videoSurface)
+        view.install(
+            MarbleDesktopPiPController.shared.videoSurface,
+            active: active,
+            priority: presentationPriority
+        )
         return view
     }
 
     func updateUIView(_ uiView: MarbleWebRTCVideoSurfaceHost, context: Context) {
-        uiView.install(MarbleDesktopPiPController.shared.videoSurface)
+        uiView.install(
+            MarbleDesktopPiPController.shared.videoSurface,
+            active: active,
+            priority: presentationPriority
+        )
     }
 }
 

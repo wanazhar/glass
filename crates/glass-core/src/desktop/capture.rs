@@ -1,7 +1,7 @@
 use std::{
     io::Read,
     process::Child,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Condvar, Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
 };
@@ -34,6 +34,7 @@ pub(super) fn frame_for_test(seq: u64, content: u64, fill: u8) -> Arc<Frame> {
 
 #[derive(Default)]
 pub(super) struct Frames {
+    pub(super) changed: Arc<Condvar>,
     pub(super) current: Option<Arc<Frame>>,
     pub(super) error: Option<String>,
     /// One continuous capture timeline for the managed session. Restarting
@@ -256,6 +257,9 @@ pub(super) fn read_frames(
             let mut state = frames.lock().unwrap();
             if state.epoch == epoch {
                 state.error = Some("Desktop frame source exited".into());
+                let changed = state.changed.clone();
+                drop(state);
+                changed.notify_all();
             }
             return;
         }
@@ -285,6 +289,9 @@ pub(super) fn read_frames(
         previous = Some(frame.clone());
         state.current = Some(frame);
         state.error = None;
+        let changed = state.changed.clone();
+        drop(state);
+        changed.notify_all();
     }
 }
 

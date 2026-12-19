@@ -172,7 +172,7 @@ struct MarbleDesktopLiveView: View {
     }
 
     private var hasRealtimeControlState: Bool {
-        wantsWebRTC && webRTC.inputReady
+        wantsWebRTC && webRTC.inputUsable && webRTC.hasControlState
     }
 
     private var canSendInput: Bool {
@@ -221,8 +221,8 @@ struct MarbleDesktopLiveView: View {
                 .opacity(0.01)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
-                if !embedded, canSendInput, inputMode == .mouse {
-                    mouseControlOverlay(landscape: landscapeLayout)
+                if !embedded, canSendInput {
+                    desktopControlOverlay(landscape: landscapeLayout)
                 }
                 VStack(spacing: 0) {
                     if !landscapeLayout {
@@ -570,7 +570,7 @@ struct MarbleDesktopLiveView: View {
         .preferredColorScheme(.dark)
     }
 
-    private func mouseControlOverlay(landscape: Bool) -> some View {
+    private func desktopControlOverlay(landscape: Bool) -> some View {
         ZStack {
             MarbleDesktopScrollPill(horizontal: landscape) { amount in
                 sendMouseScroll(amount)
@@ -579,20 +579,22 @@ struct MarbleDesktopLiveView: View {
             .padding(.trailing, landscape ? 0 : 8)
             .padding(.leading, landscape ? 12 : 0)
             .padding(.bottom, landscape ? 76 : 0)
-            if landscape {
-                VStack(spacing: 12) {
-                    pointerButton(title: "L", button: .left, accessibilityLabel: "Left click")
-                    pointerButton(title: "R", button: .right, accessibilityLabel: "Right click")
+            if inputMode == .mouse {
+                if landscape {
+                    VStack(spacing: 12) {
+                        pointerButton(title: "L", button: .left, accessibilityLabel: "Left click")
+                        pointerButton(title: "R", button: .right, accessibilityLabel: "Right click")
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .padding(.leading, 10)
+                } else {
+                    HStack(spacing: 18) {
+                        pointerButton(title: "L", button: .left, accessibilityLabel: "Left click")
+                        pointerButton(title: "R", button: .right, accessibilityLabel: "Right click")
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, 86)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .padding(.leading, 10)
-            } else {
-                HStack(spacing: 18) {
-                    pointerButton(title: "L", button: .left, accessibilityLabel: "Left click")
-                    pointerButton(title: "R", button: .right, accessibilityLabel: "Right click")
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .padding(.bottom, 86)
             }
         }
         .accessibilityElement(children: .contain)
@@ -617,10 +619,14 @@ struct MarbleDesktopLiveView: View {
             )
             ZStack {
                 if usingWebRTCVideo {
-                    MarbleWebRTCVideoView(track: webRTC.videoTrack)
-                        .frame(width: geometry.size.width, height: geometry.size.height)
-                        .scaleEffect(zoom)
-                        .offset(pan)
+                    MarbleWebRTCVideoView(
+                        track: webRTC.videoTrack,
+                        active: externallyActive,
+                        presentationPriority: embedded ? 0 : 100
+                    )
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .scaleEffect(zoom)
+                    .offset(pan)
                 } else if let frame {
                     Image(uiImage: frame)
                         .resizable()
@@ -696,6 +702,7 @@ struct MarbleDesktopLiveView: View {
         case .touch:
             guard phase == .changed,
                   let point = viewport.desktopPoint(at: location, clamped: true) else { return }
+            cursorPosition = point
             let scrollScale: CGFloat = touches == 2 ? 2.2 : 1.7
             sendLowLatency(.scroll(
                 x: point.x,
@@ -766,7 +773,7 @@ struct MarbleDesktopLiveView: View {
 
     private func sendLowLatency(_ input: MarbleDesktopInput) {
         guard canSendInput else { return }
-        if wantsWebRTC {
+        if wantsWebRTC, webRTC.inputUsable {
             webRTC.send(input: input)
         } else {
             Task { await send(input) }
@@ -946,7 +953,7 @@ struct MarbleDesktopLiveView: View {
     private func changeControl() async {
         let action: MarbleDesktopControlAction = canSendInput ? .giveBack : .take
         do {
-            if wantsWebRTC, webRTC.inputReady {
+            if wantsWebRTC, webRTC.inputUsable {
                 webRTC.sendControl(action)
             } else {
                 try await store.setDesktopControl(action, conversationId: conversationId, threadId: threadId)
@@ -959,7 +966,7 @@ struct MarbleDesktopLiveView: View {
 
     private func send(_ input: MarbleDesktopInput) async {
         guard canSendInput else { return }
-        if wantsWebRTC {
+        if wantsWebRTC, webRTC.inputUsable {
             webRTC.send(input: input)
             return
         }
@@ -972,7 +979,7 @@ struct MarbleDesktopLiveView: View {
 
     private func sendPaste(_ text: String) async {
         guard canSendInput, !text.isEmpty else { return }
-        if wantsWebRTC {
+        if wantsWebRTC, webRTC.inputUsable {
             webRTC.sendPaste(text)
             return
         }
@@ -1121,7 +1128,6 @@ private struct MarbleDesktopInputCapture: UIViewRepresentable {
         longPressGesture.allowableMovement = 12
         longPressGesture.delegate = context.coordinator
         view.addGestureRecognizer(longPressGesture)
-        tapGesture.require(toFail: longPressGesture)
         return view
     }
 
@@ -1180,6 +1186,10 @@ private struct MarbleDesktopInputCapture: UIViewRepresentable {
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard gesture.state == .ended else { return }
+            if longPressTriggered {
+                longPressTriggered = false
+                return
+            }
             tap(gesture.location(in: gesture.view))
         }
 
@@ -1192,7 +1202,15 @@ private struct MarbleDesktopInputCapture: UIViewRepresentable {
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
-        ) -> Bool { true }
+        ) -> Bool {
+            if gestureRecognizer is UITapGestureRecognizer, otherGestureRecognizer is UILongPressGestureRecognizer {
+                return false
+            }
+            if gestureRecognizer is UILongPressGestureRecognizer, otherGestureRecognizer is UITapGestureRecognizer {
+                return false
+            }
+            return true
+        }
     }
 }
 

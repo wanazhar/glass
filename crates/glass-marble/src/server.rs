@@ -13800,8 +13800,8 @@ fn write_response(
             let mut sequence = 0;
             while let Ok(Some(jpeg)) = desktop.next_stream_frame(&mut sequence) {
                 let mut frame = format!(
-                    "--glassframe\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
-                    jpeg.len()
+                    "--glassframe\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nX-Frame-Seq: {}\r\n\r\n",
+                    jpeg.len(), sequence
                 )
                 .into_bytes();
                 frame.extend_from_slice(jpeg.as_slice());

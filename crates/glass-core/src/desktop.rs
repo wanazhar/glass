@@ -34,6 +34,10 @@ mod supervisor;
 mod updates;
 mod video;
 mod windows;
+// Damage-driven in-process capture is implemented over XCB, XDamage, and
+// SysV shared memory — all Linux infrastructure in the managed-desktop
+// deployment. Other targets compile the ffmpeg x11grab fallback only.
+#[cfg(target_os = "linux")]
 mod xcb_capture;
 use capture::Frames;
 

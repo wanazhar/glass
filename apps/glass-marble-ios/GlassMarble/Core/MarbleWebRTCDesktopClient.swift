@@ -326,6 +326,7 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
         inputChannel?.delegate = nil
         inputChannel?.close()
         inputChannel = nil
+        motionChannel?.delegate = nil
         motionChannel?.close()
         motionChannel = nil
         heldPointerButtons.removeAll()
@@ -536,7 +537,11 @@ extension MarbleWebRTCDesktopClient: RTCDataChannelDelegate {
     nonisolated func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
         let data = buffer.data
         Task { @MainActor [weak self] in
-            self?.handleDataMessage(data)
+            // Host-to-client traffic only ever flows on the reliable input
+            // channel; anything arriving on the lossy motion sideband is not
+            // a realtime-state message and must not mutate one.
+            guard let self, dataChannel === self.inputChannel else { return }
+            self.handleDataMessage(data)
         }
     }
 }
@@ -606,10 +611,33 @@ final class MarbleWebRTCVideoSurfaceHost: UIView {
         registrations.append(Registration(host: host))
     }
 
+    /// A host inside a covered view hierarchy still has a window, so window
+    /// presence alone cannot tell a visible fullscreen surface from a card
+    /// buried underneath it. Walking the presentation chain to the topmost
+    /// view controller can: only hosts inside that hierarchy are actually
+    /// exposed on screen. When nothing qualifies (transient dismissal states)
+    /// every windowed host competes as before.
+    private func isInTopmostPresentation() -> Bool {
+        guard let window, let root = window.rootViewController else { return false }
+        var top = root
+        while let presented = top.presentedViewController {
+            top = presented
+        }
+        var node: UIView? = self
+        while let current = node {
+            if current === top.view { return true }
+            node = current.superview
+        }
+        return false
+    }
+
     private static func present(surface: UIView) {
         registrations = registrations.filter { $0.host != nil }
-        let winner = registrations
+        let windowed = registrations
             .filter { $0.host?.presentationActive == true && $0.host?.window != nil }
+        let exposed = windowed.filter { $0.host?.isInTopmostPresentation() == true }
+        let candidates = exposed.isEmpty ? windowed : exposed
+        let winner = candidates
             .max { left, right in
                 let leftPriority = left.host?.presentationPriority ?? 0
                 let rightPriority = right.host?.presentationPriority ?? 0

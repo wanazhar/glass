@@ -39,6 +39,14 @@ use super::{HEIGHT, WIDTH};
 const CAPTURE_INTERVAL: Duration =
     Duration::from_nanos(1_000_000_000 / super::video::VIDEO_FPS as u64);
 
+/// Republish the unchanged screen while no damage arrives. Consumers treat
+/// the frame timestamp as the capture liveness signal (a ffmpeg-era
+/// convention), so a healthy but static desktop must still publish often
+/// enough to stay well inside that staleness window. Identical pixels keep
+/// the content number unchanged, so video encoding and content-aware viewers
+/// remain idle; the only cost is one sequence bump per interval.
+const KEEPALIVE_INTERVAL: Duration = Duration::from_millis(900);
+
 #[derive(Clone, Copy)]
 struct Rect {
     x: i32,
@@ -90,6 +98,10 @@ impl Rect {
 /// correct for any TrueColor layout the server reports.
 struct PixelLayout {
     bytes_per_pixel: usize,
+    /// Z_PIXMAP image scanlines are padded to a multiple of this many bits.
+    /// Irrelevant at 32 bits per pixel (every row is naturally aligned) but
+    /// significant at 24, where a partial-width damage row is usually not.
+    scanline_pad_bits: usize,
     little_endian: bool,
     red_shift: u32,
     green_shift: u32,
@@ -104,6 +116,13 @@ impl PixelLayout {
     fn channel_shift(mask: u32) -> (u32, u32) {
         let shift = mask.trailing_zeros();
         (shift, mask >> shift)
+    }
+
+    /// Bytes one scanline of `width` pixels occupies in GetImage data,
+    /// including the protocol scanline padding.
+    fn row_bytes(&self, width: usize) -> usize {
+        let pad = self.scanline_pad_bits.max(8);
+        (width * self.bytes_per_pixel * 8).div_ceil(pad) * pad / 8
     }
 
     fn extract(&self, pixel: u32) -> (u8, u8, u8) {
@@ -150,6 +169,11 @@ impl SharedCapture {
         }
         let memory = unsafe { libc::shmat(shmid, std::ptr::null(), 0) };
         if memory as *mut u8 == libc::MAP_FAILED as *mut u8 || memory.is_null() {
+            // The attach never happened, so the deletion mark must be placed
+            // here or the unused segment leaks for the process lifetime.
+            unsafe {
+                libc::shmctl(shmid, libc::IPC_RMID, std::ptr::null_mut());
+            }
             return Ok(None);
         }
         // Mark for deletion only after attaching: with zero current
@@ -159,9 +183,15 @@ impl SharedCapture {
         unsafe {
             libc::shmctl(shmid, libc::IPC_RMID, std::ptr::null_mut());
         }
-        let shmseg = conn
-            .generate_id()
-            .map_err(|error| format!("Allocating SHM segment id: {error}"))?;
+        let shmseg = match conn.generate_id() {
+            Ok(shmseg) => shmseg,
+            Err(error) => {
+                unsafe {
+                    libc::shmdt(memory);
+                }
+                return Err(format!("Allocating SHM segment id: {error}"));
+            }
+        };
         if conn
             .shm_attach(shmseg, shmid as u32, false)
             .map_err(|error| error.to_string())
@@ -186,6 +216,12 @@ impl SharedCapture {
 
     fn detach(self, conn: &RustConnection) {
         let _ = conn.shm_detach(self.shmseg);
+        // Drop releases the memory mapping.
+    }
+}
+
+impl Drop for SharedCapture {
+    fn drop(&mut self) {
         unsafe {
             libc::shmdt(self.memory.cast());
         }
@@ -228,7 +264,7 @@ impl XcbCapture {
         let stop = Arc::new(AtomicBool::new(false));
         let failed = Arc::new(AtomicBool::new(false));
         let mut pipe_fds = [0; 2];
-        if unsafe { libc::pipe(pipe_fds.as_mut_ptr()) } != 0 {
+        if unsafe { libc::pipe2(pipe_fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
             return Err("Creating capture wakeup pipe".into());
         }
         let wake_read = FdGuard(pipe_fds[0]);
@@ -375,6 +411,7 @@ fn validate_and_setup(conn: &RustConnection) -> Result<CaptureSetup, String> {
         && blue_shift % 8 == 0;
     let layout = PixelLayout {
         bytes_per_pixel,
+        scanline_pad_bits: usize::from(setup.bitmap_format_scanline_pad),
         little_endian: setup.image_byte_order == ImageOrder::LSB_FIRST,
         red_shift,
         green_shift,
@@ -393,7 +430,7 @@ fn validate_and_setup(conn: &RustConnection) -> Result<CaptureSetup, String> {
             .check()
             .map_err(|error| format!("Registering for X damage: {error}"))?;
     }
-    let full_frame_bytes = WIDTH as usize * HEIGHT as usize * bytes_per_pixel;
+    let full_frame_bytes = layout.row_bytes(WIDTH as usize) * HEIGHT as usize;
     let shared = if std::env::var_os("GLASS_XCB_DEBUG_NO_SHM").is_some() {
         None
     } else {
@@ -415,8 +452,9 @@ fn validate_and_setup(conn: &RustConnection) -> Result<CaptureSetup, String> {
 fn convert_region(source: &[u8], rect: Rect, layout: &PixelLayout, framebuffer: &mut [u8]) {
     let bpp = layout.bytes_per_pixel;
     let width = WIDTH as usize;
+    let row_bytes = layout.row_bytes(rect.width as usize);
     for row in 0..rect.height as usize {
-        let source_row = &source[row * layout_row_bytes(rect, layout)..];
+        let source_row = &source[row * row_bytes..];
         let fb_row = ((rect.y as usize + row) * width + rect.x as usize) * 3;
         for column in 0..rect.width as usize {
             let base = column * bpp;
@@ -446,10 +484,6 @@ fn convert_region(source: &[u8], rect: Rect, layout: &PixelLayout, framebuffer: 
     }
 }
 
-fn layout_row_bytes(rect: Rect, layout: &PixelLayout) -> usize {
-    rect.width as usize * layout.bytes_per_pixel
-}
-
 /// Rasterize one screen region through MIT-SHM into shared memory. The reply
 /// arrives after the server has finished writing, so the segment contents are
 /// complete when this returns.
@@ -461,7 +495,7 @@ fn capture_region_shm(
     layout: &PixelLayout,
     framebuffer: &mut [u8],
 ) -> Result<(), String> {
-    let needed = rect.width as usize * rect.height as usize * layout.bytes_per_pixel;
+    let needed = layout.row_bytes(rect.width as usize) * rect.height as usize;
     if needed > shared.size {
         return Err("Damage region exceeds the capture segment".into());
     }
@@ -599,56 +633,29 @@ fn run_capture_loop_inner(
     if !publisher.publish(frames, framebuffer.clone()) {
         return Ok(());
     }
+    // Two clocks with different jobs. last_capture paces screen reads:
+    // damage on an idle desktop is captured immediately, while continuous
+    // animation coalesces to the frame interval. last_publish paces only the
+    // keepalive. They must not share one timestamp — a keepalive republish
+    // is not a screen read, and resetting the pacing clock with one would
+    // make damage that arrives just after a keepalive wait out a whole frame
+    // interval on a desktop where capturing is effectively free.
     let mut last_capture = Instant::now();
+    let mut last_publish = last_capture;
 
     loop {
         if stop.load(Ordering::Acquire) {
             return Ok(());
         }
-        if pending.is_some() && last_capture.elapsed() >= CAPTURE_INTERVAL {
-            let rect = pending.take().and_then(Rect::clipped);
-            if let Some(rect) = rect {
-                capture_region(conn, setup, rect, &mut framebuffer)?;
-                if !publisher.publish(frames, framebuffer.clone()) {
-                    return Ok(());
-                }
-                last_capture = Instant::now();
-            }
-            continue;
-        }
-        let timeout_ms = match pending {
-            Some(_) => {
-                let remaining = CAPTURE_INTERVAL.saturating_sub(last_capture.elapsed());
-                remaining.as_millis().max(1) as libc::c_int
-            }
-            None => -1,
-        };
-        let mut fds = [
-            libc::pollfd {
-                fd: fds.xcb,
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: fds.wake,
-                events: libc::POLLIN,
-                revents: 0,
-            },
-        ];
-        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
-        if ready < 0 {
-            let error = std::io::Error::last_os_error();
-            if error.kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(format!("Polling the X connection: {error}"));
-        }
-        if fds[1].revents & libc::POLLIN != 0 {
-            return Ok(());
-        }
-        // Drain every queued event before deciding to capture: a burst of
-        // damage (scrolling, a video frame) coalesces into one bounding box
-        // and one screen read instead of one read per rectangle.
+        // Drain every queued event before anything else. x11rb buffers events
+        // it reads while waiting for capture replies, so damage generated
+        // during a capture can sit in the client-side queue while the socket
+        // itself is already drained. Sleeping in poll at that point would
+        // strand the damage indefinitely on an otherwise idle desktop, so
+        // draining must happen here — before any capture decision and before
+        // any sleep — not only after poll reports the socket readable.
+        // Coalescing still applies: a burst of damage merges into one
+        // bounding box and one screen read instead of one read per rectangle.
         loop {
             match conn.poll_for_event() {
                 Ok(Some(Event::DamageNotify(notify))) => {
@@ -673,6 +680,57 @@ fn run_capture_loop_inner(
                 Ok(None) => break,
                 Err(error) => return Err(format!("Reading X events: {error}")),
             }
+        }
+        let capture_elapsed = last_capture.elapsed();
+        if pending.is_some() && capture_elapsed >= CAPTURE_INTERVAL {
+            let rect = pending.take().and_then(Rect::clipped);
+            if let Some(rect) = rect {
+                capture_region(conn, setup, rect, &mut framebuffer)?;
+                if !publisher.publish(frames, framebuffer.clone()) {
+                    return Ok(());
+                }
+                last_capture = Instant::now();
+                last_publish = last_capture;
+            }
+            continue;
+        }
+        if pending.is_none() && last_publish.elapsed() >= KEEPALIVE_INTERVAL {
+            if !publisher.publish(frames, framebuffer.clone()) {
+                return Ok(());
+            }
+            last_publish = Instant::now();
+            continue;
+        }
+        // Sleep until the nearer of the outstanding deadlines; a damage or
+        // wakeup byte on either fd cuts the sleep short. The keepalive
+        // deadline always applies; pending damage adds its pacing deadline.
+        let mut remaining = KEEPALIVE_INTERVAL.saturating_sub(last_publish.elapsed());
+        if pending.is_some() {
+            remaining = remaining.min(CAPTURE_INTERVAL.saturating_sub(capture_elapsed));
+        }
+        let timeout_ms = remaining.as_millis().max(1) as libc::c_int;
+        let mut fds = [
+            libc::pollfd {
+                fd: fds.xcb,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: fds.wake,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
+        if ready < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(format!("Polling the X connection: {error}"));
+        }
+        if fds[1].revents & libc::POLLIN != 0 {
+            return Ok(());
         }
     }
 }
@@ -726,6 +784,7 @@ mod tests {
     fn pixel_layout_extracts_byte_aligned_and_packed_channels() {
         let bgrx = PixelLayout {
             bytes_per_pixel: 4,
+            scanline_pad_bits: 32,
             little_endian: true,
             red_shift: 16,
             green_shift: 8,
@@ -742,6 +801,7 @@ mod tests {
 
         let rgb565 = PixelLayout {
             bytes_per_pixel: 2,
+            scanline_pad_bits: 32,
             little_endian: true,
             red_shift: 11,
             green_shift: 5,
@@ -754,6 +814,67 @@ mod tests {
         assert_eq!(rgb565.extract(0xffff), (255, 255, 255));
         assert_eq!(rgb565.extract(0), (0, 0, 0));
         assert_eq!(rgb565.extract(0x001f), (0, 0, 255));
+    }
+
+    #[test]
+    fn scanline_padding_is_honored_for_unaligned_widths() {
+        let layout = PixelLayout {
+            bytes_per_pixel: 3,
+            scanline_pad_bits: 32,
+            little_endian: true,
+            red_shift: 16,
+            green_shift: 8,
+            blue_shift: 0,
+            red_max: 0xff,
+            green_max: 0xff,
+            blue_max: 0xff,
+            byte_aligned_channels: true,
+        };
+        // Three 24-bit pixels occupy 9 bytes, padded to the 32-bit scanline
+        // multiple of 12; widths that already align stay unpadded.
+        assert_eq!(layout.row_bytes(1), 4);
+        assert_eq!(layout.row_bytes(3), 12);
+        assert_eq!(layout.row_bytes(4), 12);
+
+        // Two rows of three pixels with junk padding bytes between rows: the
+        // second row must convert from its padded offset, not the tight one.
+        let mut source = vec![0xeeu8; 24];
+        let pixels = [
+            (10u8, 20u8, 30u8),
+            (40, 50, 60),
+            (70, 80, 90),
+            (15, 25, 35),
+            (45, 55, 65),
+            (75, 85, 95),
+        ];
+        for (index, (red, green, blue)) in pixels.iter().enumerate() {
+            let row = index / 3;
+            let column = index % 3;
+            let base = row * 12 + column * 3;
+            source[base] = *blue;
+            source[base + 1] = *green;
+            source[base + 2] = *red;
+        }
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 3,
+            height: 2,
+        };
+        let mut framebuffer = vec![0u8; (WIDTH * HEIGHT * 3) as usize];
+        convert_region(&source, rect, &layout, &mut framebuffer);
+        for (index, (red, green, blue)) in pixels.iter().enumerate() {
+            // The framebuffer is screen-width strided; the captured rect sits
+            // at its origin here, so row one lands 1280 pixels in.
+            let row = index / 3;
+            let column = index % 3;
+            let out = (row * WIDTH as usize + column) * 3;
+            assert_eq!(
+                &framebuffer[out..out + 3],
+                &[*red, *green, *blue],
+                "pixel {index} must convert from its padded scanline"
+            );
+        }
     }
 
     /// End-to-end against a real Xvfb: the initial full capture must arrive,
@@ -808,7 +929,6 @@ mod tests {
             .expect("capture must connect to a fresh Xvfb");
 
         let first = wait_for_frame(&frames, 1, Duration::from_secs(5));
-        let _ = xvfb.kill();
         let Some(first) = first else {
             capture.terminate();
             panic!("no initial capture frame within five seconds");
@@ -822,6 +942,20 @@ mod tests {
             "xvfb alive before paint: {} capture exited: {}",
             xvfb.try_wait().ok().flatten().is_none(),
             capture.exited()
+        );
+        // With nothing changing on screen, the keepalive must still advance
+        // the sequence within a little over one interval — capture liveness
+        // for consumers — while the content number stays frozen because the
+        // pixels are identical.
+        let keepalive = wait_for_frame(&frames, initial_seq + 1, Duration::from_millis(1500));
+        assert!(
+            keepalive.is_some(),
+            "an idle screen must keep publishing within the keepalive interval"
+        );
+        assert_eq!(
+            keepalive.map(|frame| frame.content),
+            Some(initial_content),
+            "identical pixels must not count as changed content"
         );
         // Some sandboxed CI environments reset secondary X11 client
         // connections once a capture client is active. Probe the painter
@@ -838,7 +972,10 @@ mod tests {
         // painter connection. The fill damages the screen exactly the way
         // production desktop activity does.
         paint_red_rectangle(&painter);
-        let updated = wait_for_frame(&frames, initial_seq + 1, Duration::from_secs(5));
+        // Sequence numbers no longer prove a capture happened — the keepalive
+        // advances them without any pixel change — so the damage verification
+        // must wait for the content number to move instead.
+        let updated = wait_for_content(&frames, initial_content + 1, Duration::from_secs(5));
         capture.terminate();
         let _ = xvfb.kill();
         let updated = updated.expect("damage must publish a frame after painting");
@@ -891,6 +1028,28 @@ mod tests {
         conn.flush().expect("flush");
     }
 
+    fn wait_for_content(
+        frames: &Arc<Mutex<Frames>>,
+        after_content: u64,
+        timeout: Duration,
+    ) -> Option<Arc<super::super::capture::Frame>> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            {
+                let state = frames.lock().unwrap();
+                if let Some(frame) = &state.current {
+                    if frame.content >= after_content {
+                        return Some(frame.clone());
+                    }
+                }
+            }
+            if Instant::now() > deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn wait_for_frame(
         frames: &Arc<Mutex<Frames>>,
         after_seq: u64,
@@ -917,6 +1076,7 @@ mod tests {
     fn convert_region_writes_rgb_rows_at_framebuffer_offsets() {
         let layout = PixelLayout {
             bytes_per_pixel: 4,
+            scanline_pad_bits: 32,
             little_endian: true,
             red_shift: 16,
             green_shift: 8,

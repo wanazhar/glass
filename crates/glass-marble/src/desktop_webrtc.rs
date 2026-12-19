@@ -54,6 +54,9 @@ const PLAYOUT_DELAY_EXTENSION_ID: u8 = 5;
 const MAX_INTERFACES: usize = 8;
 const WORK_QUEUE_DEPTH: usize = 256;
 const INPUT_QUEUE_DEPTH: usize = 256;
+/// Droppable hover moves may occupy at most this many slots of the shared
+/// input queue, reserving the rest for ordered clicks, keys, and control.
+const MOTION_QUEUE_ALLOWANCE: usize = 64;
 const OWNER_CONTROL_DISCONNECT_GRACE: Duration = Duration::from_secs(5);
 const CONNECT_NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECTED_NETWORK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -331,13 +334,22 @@ struct SessionHandle {
 
 impl SessionHandle {
     fn initiate_shutdown(&mut self) {
-        if self
-            .commands
-            .try_send(SessionWork::Command(SessionCommand::Close))
-            .is_err()
-        {
-            self.stop.store(true, Ordering::Release);
+        // A saturated work queue must not silently skip the orderly close:
+        // without it the peer never receives DTLS close_notify or an RTCP
+        // BYE. Give the queue a brief bounded moment to drain — teardown
+        // already joins the session thread, so a short wait here is not what
+        // bounds shutdown latency — before falling back to the hard stop.
+        for _ in 0..25 {
+            if self
+                .commands
+                .try_send(SessionWork::Command(SessionCommand::Close))
+                .is_ok()
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
+        self.stop.store(true, Ordering::Release);
     }
 
     fn join_thread(&mut self) {
@@ -868,7 +880,7 @@ fn run_session(prepared: PreparedSession) {
         desktop,
     } = prepared;
 
-    let (input_sender, input_worker) =
+    let (input_sender, input_worker, motion_in_flight) =
         match spawn_input_worker(desktop.clone(), stop.clone(), id.clone(), commands.clone()) {
             Ok(worker) => worker,
             Err(error) => {
@@ -941,6 +953,7 @@ fn run_session(prepared: PreparedSession) {
         &mut channels,
         &shared,
         &input_sender,
+        &motion_in_flight,
     );
 
     while !close_requested && !stop.load(Ordering::Acquire) {
@@ -982,6 +995,7 @@ fn run_session(prepared: PreparedSession) {
                                 &mut channels,
                                 &shared,
                                 &input_sender,
+                                &motion_in_flight,
                             );
                         }
                         Ok((_, driven)) => {
@@ -993,6 +1007,7 @@ fn run_session(prepared: PreparedSession) {
                                 &mut channels,
                                 &shared,
                                 &input_sender,
+                                &motion_in_flight,
                             );
                         }
                         Err(error) => {
@@ -1021,6 +1036,7 @@ fn run_session(prepared: PreparedSession) {
                         &mut channels,
                         &shared,
                         &input_sender,
+                        &motion_in_flight,
                     );
                     continue;
                 }
@@ -1057,6 +1073,7 @@ fn run_session(prepared: PreparedSession) {
                         &mut channels,
                         &shared,
                         &input_sender,
+                        &motion_in_flight,
                     );
                 }
             }
@@ -1073,6 +1090,7 @@ fn run_session(prepared: PreparedSession) {
                             &mut channels,
                             &shared,
                             &input_sender,
+                            &motion_in_flight,
                         );
                     }
                     Err(error) => {
@@ -1114,6 +1132,7 @@ fn run_session(prepared: PreparedSession) {
                             &mut channels,
                             &shared,
                             &input_sender,
+                            &motion_in_flight,
                         );
                     }
                     Err(error) => {
@@ -1154,6 +1173,7 @@ fn run_session(prepared: PreparedSession) {
                             &mut channels,
                             &shared,
                             &input_sender,
+                            &motion_in_flight,
                         );
                     }
                     Err(error) => {
@@ -1185,6 +1205,7 @@ fn run_session(prepared: PreparedSession) {
                             &mut channels,
                             &shared,
                             &input_sender,
+                            &motion_in_flight,
                         );
                     }
                     Err(write_error) => {
@@ -1310,6 +1331,7 @@ fn handle_events(
     channels: &mut OwnerChannels,
     shared: &SessionShared,
     input_sender: &mpsc::SyncSender<OwnerInputWork>,
+    motion_in_flight: &Arc<AtomicUsize>,
 ) {
     for event in events {
         match event {
@@ -1410,7 +1432,18 @@ fn handle_events(
                         // the owner is already dragging or typing faster than
                         // the X11 worker can apply. Dropping this hover is the
                         // correct degradation, unlike reliable-channel input.
-                        let _ = input_sender.try_send(OwnerInputWork::Input(input));
+                        // The in-flight allowance additionally reserves most
+                        // of the shared queue for reliable traffic, so a hover
+                        // burst behind a stalled worker can never crowd clicks
+                        // and keys out and close the session.
+                        motion_in_flight.fetch_add(1, Ordering::AcqRel);
+                        if motion_in_flight.load(Ordering::Acquire) > MOTION_QUEUE_ALLOWANCE
+                            || input_sender
+                                .try_send(OwnerInputWork::Motion(input))
+                                .is_err()
+                        {
+                            motion_in_flight.fetch_sub(1, Ordering::AcqRel);
+                        }
                     }
                     continue;
                 }
@@ -1590,6 +1623,12 @@ impl MediaTimestampTracker {
 
 enum OwnerInputWork {
     Input(Value),
+    /// A hover move that arrived on the lossy sideband. Unlike reliable input
+    /// it may be reordered against the reliable channel, so it is dropped
+    /// rather than executed whenever a pointer button is held: the client
+    /// stops using the sideband the moment a button presses, which makes any
+    /// sideband move that surfaces mid-drag a delayed pre-press hover.
+    Motion(Value),
     Paste(String),
     Control(OwnerControl),
     TransportClosed,
@@ -1653,21 +1692,40 @@ fn parse_owner_channel_message(data: &[u8], binary: bool) -> Result<OwnerChannel
     }
 }
 
+/// The input worker's moving parts: the ordered work queue, its thread, and
+/// the shared count of droppable sideband moves currently occupying the queue.
+type OwnerInputWorkerParts = (
+    mpsc::SyncSender<OwnerInputWork>,
+    JoinHandle<()>,
+    Arc<AtomicUsize>,
+);
+
 fn spawn_input_worker(
     desktop: Arc<DesktopProxy>,
     stop: Arc<AtomicBool>,
     control_owner: String,
     error_sender: mpsc::SyncSender<SessionWork>,
-) -> Result<(mpsc::SyncSender<OwnerInputWork>, JoinHandle<()>), String> {
+) -> Result<OwnerInputWorkerParts, String> {
     let (sender, receiver) = mpsc::sync_channel::<OwnerInputWork>(INPUT_QUEUE_DEPTH);
+    let motion_in_flight = Arc::new(AtomicUsize::new(0));
+    let worker_motion_in_flight = motion_in_flight.clone();
     let join = std::thread::Builder::new()
         .name("desktop-webrtc-input".into())
         .spawn(move || {
+            // Every sideband move the producer enqueues increments the shared
+            // allowance counter; popping one here releases that slot again.
+            // Merged moves still pop once per enqueue, so the count balances.
+            let release_motion_credit = |work: &OwnerInputWork| {
+                if matches!(work, OwnerInputWork::Motion(_)) {
+                    worker_motion_in_flight.fetch_sub(1, Ordering::AcqRel);
+                }
+            };
             let mut held_pointer_buttons = 0u8;
             while !stop.load(Ordering::Acquire) {
                 let Ok(mut work) = receiver.recv() else {
                     break;
                 };
+                release_motion_credit(&work);
                 loop {
                     if stop.load(Ordering::Acquire) {
                         return;
@@ -1677,10 +1735,12 @@ fn spawn_input_worker(
                             Ok(next)
                                 if can_merge_owner_input(&work, &next, held_pointer_buttons) =>
                             {
+                                release_motion_credit(&next);
                                 work = merge_owner_inputs(work, next);
                                 continue;
                             }
                             Ok(next) => {
+                                release_motion_credit(&next);
                                 execute_tracked_owner_input(
                                     &desktop,
                                     work,
@@ -1725,12 +1785,14 @@ fn spawn_input_worker(
             }
         })
         .map_err(|error| format!("could not start the WebRTC owner-input thread: {error}"))?;
-    Ok((sender, join))
+    Ok((sender, join, motion_in_flight))
 }
 
 fn owner_input_can_coalesce(work: &OwnerInputWork, held_pointer_buttons: u8) -> bool {
     match work {
-        OwnerInputWork::Input(input) if input["action"] == "pointer-move" => {
+        OwnerInputWork::Input(input) | OwnerInputWork::Motion(input)
+            if input["action"] == "pointer-move" =>
+        {
             held_pointer_buttons == 0
         }
         OwnerInputWork::Input(input) if input["action"] == "scroll" => true,
@@ -1745,6 +1807,11 @@ fn can_merge_owner_input(
 ) -> bool {
     match (current, next) {
         (OwnerInputWork::Input(current), OwnerInputWork::Input(next))
+            if current["action"] == "pointer-move" && next["action"] == "pointer-move" =>
+        {
+            held_pointer_buttons == 0
+        }
+        (OwnerInputWork::Motion(current), OwnerInputWork::Motion(next))
             if current["action"] == "pointer-move" && next["action"] == "pointer-move" =>
         {
             held_pointer_buttons == 0
@@ -1791,6 +1858,14 @@ fn pointer_button_transition(work: &OwnerInputWork) -> Option<(u8, bool)> {
     input["pressed"].as_bool().map(|pressed| (bit, pressed))
 }
 
+/// The client stops using the lossy sideband the moment a button presses,
+/// so a sideband move that surfaces while a button is held is necessarily a
+/// delayed pre-press hover. Executing it would warp the in-progress drag
+/// back to that stale position.
+fn should_drop_stale_motion(work: &OwnerInputWork, held_pointer_buttons: u8) -> bool {
+    matches!(work, OwnerInputWork::Motion(_)) && held_pointer_buttons != 0
+}
+
 fn execute_tracked_owner_input(
     desktop: &DesktopProxy,
     work: OwnerInputWork,
@@ -1798,6 +1873,9 @@ fn execute_tracked_owner_input(
     error_sender: &mpsc::SyncSender<SessionWork>,
     held_pointer_buttons: &mut u8,
 ) {
+    if should_drop_stale_motion(&work, *held_pointer_buttons) {
+        return;
+    }
     let transition = pointer_button_transition(&work);
     if execute_owner_input(desktop, work, control_owner, error_sender)
         && let Some(transition) = transition
@@ -1821,7 +1899,9 @@ fn execute_owner_input(
     error_sender: &mpsc::SyncSender<SessionWork>,
 ) -> bool {
     let result = match work {
-        OwnerInputWork::Input(input) => desktop.owner_input(input, control_owner).map(drop),
+        OwnerInputWork::Input(input) | OwnerInputWork::Motion(input) => {
+            desktop.owner_input(input, control_owner).map(drop)
+        }
         OwnerInputWork::Paste(text) => desktop.owner_paste(&text, control_owner).map(drop),
         OwnerInputWork::Control(OwnerControl::Take) => {
             desktop.arbiter.take_control_for(control_owner);
@@ -1908,7 +1988,9 @@ fn spawn_encoder_worker(
             let mut skip_content = None;
             let mut encoded_epoch = 0u64;
             let mut current_bitrate = DEFAULT_VIDEO_BITRATE;
-            let mut last_bitrate_change = Instant::now() - Duration::from_secs(2);
+            let mut last_bitrate_change = Instant::now()
+                .checked_sub(Duration::from_secs(2))
+                .unwrap_or_else(Instant::now);
             let mut media_timestamps = MediaTimestampTracker::default();
             let mut desktop_session = None::<String>;
             let mut frames_since_log = 0u32;
@@ -2412,6 +2494,40 @@ mod tests {
         apply_pointer_button_transition(&mut held, (1, false));
         assert_eq!(held, 4);
         assert!(!owner_input_can_coalesce(&movement, held));
+    }
+
+    #[test]
+    fn sideband_motion_merges_only_with_sideband_motion() {
+        let reliable = OwnerInputWork::Input(json!({"action":"pointer-move","x":0.5,"y":0.5}));
+        let motion_a = OwnerInputWork::Motion(json!({"action":"pointer-move","x":0.5,"y":0.5}));
+        let motion_b = OwnerInputWork::Motion(json!({"action":"pointer-move","x":0.6,"y":0.6}));
+        assert!(owner_input_can_coalesce(&motion_a, 0));
+        assert!(!owner_input_can_coalesce(&motion_a, 1));
+        assert!(can_merge_owner_input(&motion_a, &motion_b, 0));
+        assert!(
+            !can_merge_owner_input(&reliable, &motion_b, 0),
+            "merging a reliable move with sideband motion would lose the provenance the mid-drag drop needs"
+        );
+        assert!(!can_merge_owner_input(&motion_a, &reliable, 0));
+        assert!(!can_merge_owner_input(&motion_a, &motion_b, 1));
+        let merged = merge_owner_inputs(motion_a, motion_b);
+        assert!(
+            matches!(merged, OwnerInputWork::Motion(ref input) if input["x"] == json!(0.6)),
+            "the newer hover position replaces the older one whole"
+        );
+    }
+
+    #[test]
+    fn sideband_motion_drops_mid_drag_but_not_while_hovering() {
+        let motion = OwnerInputWork::Motion(json!({"action":"pointer-move","x":0.5,"y":0.5}));
+        assert!(!should_drop_stale_motion(&motion, 0));
+        assert!(should_drop_stale_motion(&motion, 1));
+        assert!(should_drop_stale_motion(&motion, 4));
+        let reliable = OwnerInputWork::Input(json!({"action":"pointer-move","x":0.5,"y":0.5}));
+        assert!(
+            !should_drop_stale_motion(&reliable, 1),
+            "reliable drag continuations must always execute"
+        );
     }
 
     #[test]

@@ -796,8 +796,10 @@ receive-only video m-line and opens the ordered reliable data channel named
 the previous session. Video is constrained-baseline H.264 at 1280×800 and 30
 fps. Capture is driven by XDamage events with MIT-SHM rasterization rather
 than fixed-interval polling, so capture starts when pixels change and idle
-screens cost nothing; the ffmpeg x11grab poller remains as a fallback when the
-direct XCB path cannot initialize. Unchanged capture content is not encoded,
+screens cost no X server or encoder work — the capture republishes the
+unchanged screen at a slow keepalive cadence purely so consumers can tell a
+healthy static desktop from a dead capture source; the ffmpeg x11grab poller
+remains as a fallback when the direct XCB path cannot initialize. Unchanged capture content is not encoded,
 and congestion-control estimates adapt the bitrate between 300 kbit/s and
 4 Mbit/s. Bitrate changes are applied to the live OpenH264 encoder without
 recreating it, so adaptation no longer forces keyframes onto an already
@@ -815,9 +817,14 @@ pointer-moves: positions are absolute and self-describing, so dropping a stale
 one is strictly better than retransmitting it behind newer input. Buttons,
 clicks, scrolls, keys, pastes, and control transitions never use it — they
 stay on the ordered reliable channel, and the host ignores anything except
-`pointer-move` arriving on `motion`. Clients fall back to `input` for
-everything when the host does not advertise `motionChannel` in the capability
-payload.
+`pointer-move` arriving on `motion`. Because the two channels order
+independently, the host also drops a sideband move that surfaces while a
+pointer button is held: clients stop using `motion` the moment a button
+presses, so such a move is always a delayed pre-press hover that would warp
+the drag back to a stale position. Sideband traffic is additionally capped to
+a small share of the bounded input queue, so a hover burst can never crowd
+clicks and keys out. Clients fall back to `input` for everything when the
+host does not advertise `motionChannel` in the capability payload.
 
 The realtime `input` channel carries only JSON messages. Owner input is
 `{"type":"input","input":{…}}`, where the inner object is the same bounded

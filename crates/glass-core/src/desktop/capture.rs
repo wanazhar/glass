@@ -232,6 +232,82 @@ pub(super) fn labelled(
     }))
 }
 
+/// Publishes frames into the shared slot with identical sequence, content,
+/// and epoch semantics no matter which capture backend produced the pixels.
+/// Sequence and damage numbers continue across a capture restart: a viewer
+/// watermark or RTP timestamp must never jump backwards when the capture
+/// source is replaced underneath the same managed desktop.
+pub(super) struct FramePublisher {
+    seq: u64,
+    previous: Option<Arc<Frame>>,
+    started: Instant,
+    epoch: u64,
+}
+
+impl FramePublisher {
+    pub(super) fn new(frames: &Arc<Mutex<Frames>>, started: Instant, epoch: u64) -> Option<Self> {
+        let state = frames.lock().unwrap();
+        if state.epoch != epoch {
+            return None;
+        }
+        let current = state.current.clone();
+        Some(Self {
+            seq: current.as_ref().map_or(0, |frame| frame.seq),
+            previous: current,
+            started,
+            epoch,
+        })
+    }
+
+    /// Publish one full RGB frame. Returns false once this publisher's capture
+    /// generation has been replaced, at which point the backend must exit
+    /// without touching shared state again.
+    pub(super) fn publish(&mut self, frames: &Arc<Mutex<Frames>>, rgb: Vec<u8>) -> bool {
+        let same_content = self.previous.as_ref().is_some_and(|last| last.rgb == rgb);
+        let captured_at = Instant::now();
+        let mut state = frames.lock().unwrap();
+        if state.epoch != self.epoch {
+            return false;
+        }
+        self.seq = self.seq.saturating_add(1);
+        let content = match &self.previous {
+            Some(last) if same_content => last.content,
+            Some(last) => last.content.saturating_add(1),
+            None => 1,
+        };
+        let frame = Arc::new(Frame {
+            seq: self.seq,
+            since_start_ms: captured_at
+                .saturating_duration_since(self.started)
+                .as_millis()
+                .min(u64::MAX as u128) as u64,
+            captured_at,
+            content,
+            rgb,
+            jpeg: OnceLock::new(),
+        });
+        self.previous = Some(frame.clone());
+        state.current = Some(frame);
+        state.error = None;
+        let changed = state.changed.clone();
+        drop(state);
+        changed.notify_all();
+        true
+    }
+
+    /// Report a fatal backend error into the shared slot, unless this capture
+    /// generation has already been replaced.
+    pub(super) fn publish_error(&mut self, frames: &Arc<Mutex<Frames>>, error: &str) {
+        let mut state = frames.lock().unwrap();
+        if state.epoch == self.epoch {
+            state.error = Some(error.into());
+            let changed = state.changed.clone();
+            drop(state);
+            changed.notify_all();
+        }
+    }
+}
+
 pub(super) fn read_frames(
     mut input: impl Read,
     frames: Arc<Mutex<Frames>>,
@@ -240,64 +316,48 @@ pub(super) fn read_frames(
 ) {
     // Always drain capture into one current raw frame. JPEG is lazy and cached
     // per frame; neither encoding nor a slow viewer can block this reader.
-    // Sequence and damage numbers continue across an ffmpeg restart: a viewer
-    // watermark or RTP timestamp must never jump backwards when the capture
-    // child is replaced underneath the same managed desktop.
-    let (mut seq, mut previous) = {
-        let state = frames.lock().unwrap();
-        if state.epoch != epoch {
-            return;
-        }
-        let current = state.current.clone();
-        (current.as_ref().map_or(0, |frame| frame.seq), current)
+    let Some(mut publisher) = FramePublisher::new(&frames, started, epoch) else {
+        return;
     };
     loop {
         let mut rgb = vec![0; (super::WIDTH * super::HEIGHT * 3) as usize];
         if input.read_exact(&mut rgb).is_err() {
-            let mut state = frames.lock().unwrap();
-            if state.epoch == epoch {
-                state.error = Some("Desktop frame source exited".into());
-                let changed = state.changed.clone();
-                drop(state);
-                changed.notify_all();
-            }
+            publisher.publish_error(&frames, "Desktop frame source exited");
             return;
         }
-        let same_content = previous.as_ref().is_some_and(|last| last.rgb == rgb);
-        let captured_at = Instant::now();
-        let mut state = frames.lock().unwrap();
-        if state.epoch != epoch {
+        if !publisher.publish(&frames, rgb) {
             return;
         }
-        seq = seq.saturating_add(1);
-        let content = match &previous {
-            Some(last) if same_content => last.content,
-            Some(last) => last.content.saturating_add(1),
-            None => 1,
-        };
-        let frame = Arc::new(Frame {
-            seq,
-            since_start_ms: captured_at
-                .saturating_duration_since(started)
-                .as_millis()
-                .min(u64::MAX as u128) as u64,
-            captured_at,
-            content,
-            rgb,
-            jpeg: OnceLock::new(),
-        });
-        previous = Some(frame.clone());
-        state.current = Some(frame);
-        state.error = None;
-        let changed = state.changed.clone();
-        drop(state);
-        changed.notify_all();
+    }
+}
+
+/// One capture generation. The XCB backend runs damage-driven in-process;
+/// the ffmpeg child remains as the fallback for displays that cannot speak
+/// DAMAGE or MIT-SHM.
+pub(super) enum Capture {
+    Xcb(super::xcb_capture::XcbCapture),
+    Ffmpeg(Child),
+}
+
+impl Capture {
+    pub(super) fn exited(&mut self) -> bool {
+        match self {
+            Self::Xcb(capture) => capture.exited(),
+            Self::Ffmpeg(child) => child.try_wait().ok().flatten().is_some(),
+        }
+    }
+
+    pub(super) fn terminate(&mut self) {
+        match self {
+            Self::Xcb(capture) => capture.terminate(),
+            Self::Ffmpeg(child) => stop_child(child),
+        }
     }
 }
 
 pub(super) fn wait_for_first_frame(
     frames: &Arc<Mutex<Frames>>,
-    capture: &mut Child,
+    capture: &mut Capture,
     baseline_seq: u64,
 ) -> bool {
     let wait_started = Instant::now();
@@ -319,7 +379,7 @@ pub(super) fn wait_for_first_frame(
                 return true;
             }
         }
-        if capture.try_wait().ok().flatten().is_some() {
+        if capture.exited() {
             return false;
         }
         thread::sleep(Duration::from_millis(40));

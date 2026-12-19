@@ -399,16 +399,18 @@ struct MarbleWebRTCCapability: Codable, Equatable {
     var height: Int
     var fps: Int
     var inputChannel: String
+    var motionChannel: String?
     var inputFocus: Bool
     var signaling: MarbleWebRTCSignaling?
 
     private enum CodingKeys: String, CodingKey {
-        case supported, codec, width, height, fps, inputChannel, inputFocus, signaling
+        case supported, codec, width, height, fps, inputChannel, motionChannel, inputFocus, signaling
     }
 
     init(
         supported: Bool = false, codec: String = "h264", width: Int = 0, height: Int = 0,
-        fps: Int = 0, inputChannel: String = "input", inputFocus: Bool = false,
+        fps: Int = 0, inputChannel: String = "input", motionChannel: String? = nil,
+        inputFocus: Bool = false,
         signaling: MarbleWebRTCSignaling? = nil
     ) {
         self.supported = supported
@@ -417,6 +419,7 @@ struct MarbleWebRTCCapability: Codable, Equatable {
         self.height = height
         self.fps = fps
         self.inputChannel = inputChannel
+        self.motionChannel = motionChannel
         self.inputFocus = inputFocus
         self.signaling = signaling
     }
@@ -429,6 +432,7 @@ struct MarbleWebRTCCapability: Codable, Equatable {
         height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 0
         fps = try c.decodeIfPresent(Int.self, forKey: .fps) ?? 0
         inputChannel = try c.decodeIfPresent(String.self, forKey: .inputChannel) ?? "input"
+        motionChannel = try c.decodeIfPresent(String.self, forKey: .motionChannel)
         inputFocus = try c.decodeIfPresent(Bool.self, forKey: .inputFocus) ?? false
         signaling = try c.decodeIfPresent(MarbleWebRTCSignaling.self, forKey: .signaling)
     }

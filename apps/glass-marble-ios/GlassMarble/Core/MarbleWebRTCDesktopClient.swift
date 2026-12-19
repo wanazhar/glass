@@ -51,10 +51,13 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
     private var factory: RTCPeerConnectionFactory?
     private var peerConnection: RTCPeerConnection?
     private var inputChannel: RTCDataChannel?
+    private var motionChannel: RTCDataChannel?
     private var sessionId: String?
     private var connectTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var watchdogTask: Task<Void, Never>?
+    private var statsTask: Task<Void, Never>?
+    private var heldPointerButtons: Set<MarbleDesktopButton> = []
     private var pendingCandidates: [PendingCandidate] = []
     private var shouldRun = false
     private var hasEverConnected = false
@@ -118,6 +121,25 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
     }
 
     func send(input: MarbleDesktopInput) {
+        if case .button(_, _, let button, let pressed) = input {
+            if pressed {
+                heldPointerButtons.insert(button)
+            } else {
+                heldPointerButtons.remove(button)
+            }
+        }
+        if case .move = input,
+           heldPointerButtons.isEmpty,
+           let motion = motionChannel,
+           motion.readyState == .open {
+            // A backed-up sideband means the network is already behind.
+            // Hover positions are latest-wins, so dropping this one is the
+            // correct degradation — the next gesture update carries a newer
+            // position and nothing of value was lost.
+            guard motion.bufferedAmount == 0 else { return }
+            sendMessage(["type": "input", "input": input.body], over: motion)
+            return
+        }
         sendMessage(["type": "input", "input": input.body])
     }
 
@@ -138,6 +160,16 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
 
         do {
             if factory == nil {
+                // Receiver-side belt and braces for the zero-playout contract.
+                // The host already stamps playout-delay min=max=0 onto every
+                // video packet, which libwebrtc honors per-stream; this process
+                // wide trial forces the same immediate-render behavior even if
+                // extension negotiation is stripped by a middlebox. It must be
+                // installed before the first factory is created, which this
+                // lazy creation point guarantees.
+                RTCInitFieldTrialDictionary([
+                    "WebRTC-ForcePlayoutDelay": "max_ms:0,min_ms:0"
+                ])
                 factory = RTCPeerConnectionFactory()
             }
             guard let factory else { throw MarbleClientError.invalidURL }
@@ -170,6 +202,23 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
             }
             channel.delegate = self
             inputChannel = channel
+
+            // The motion sideband is unordered and unreliable: hover pointer
+            // positions are stale by definition, so retransmitting one only
+            // ever delays newer input behind it. When the host does not
+            // advertise the capability the channel is never created and every
+            // input falls back to the reliable channel in send(input:).
+            if let motionChannelName = capability.motionChannel, !motionChannelName.isEmpty {
+                let motionConfiguration = RTCDataChannelConfiguration()
+                motionConfiguration.isOrdered = false
+                motionConfiguration.maxRetransmits = 0
+                motionConfiguration.maxPacketLifeTime = -1
+                motionConfiguration.isNegotiated = false
+                if let motion = connection.dataChannel(forLabel: motionChannelName, configuration: motionConfiguration) {
+                    motion.delegate = self
+                    motionChannel = motion
+                }
+            }
 
             let offerConstraints = RTCMediaConstraints(
                 mandatoryConstraints: [kRTCMediaConstraintsOfferToReceiveVideo: kRTCMediaConstraintsValueTrue],
@@ -277,6 +326,11 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
         inputChannel?.delegate = nil
         inputChannel?.close()
         inputChannel = nil
+        motionChannel?.close()
+        motionChannel = nil
+        heldPointerButtons.removeAll()
+        statsTask?.cancel()
+        statsTask = nil
         peerConnection?.delegate = nil
         peerConnection?.close()
         peerConnection = nil
@@ -326,6 +380,7 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
             watchdogTask?.cancel()
             watchdogTask = nil
             phase = .connected
+            startStatsPolling(for: connection)
         case .failed:
             failConnectionAttempt()
         case .disconnected:
@@ -338,6 +393,53 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
             break
         @unknown default:
             break
+        }
+    }
+
+    /// Once-per-second transport telemetry. The jitter-buffer target depth is
+    /// the number that proves the playout-delay work end to end: with zero
+    /// playout delay negotiated it collapses toward zero because frames are
+    /// rendered on decode instead of being smoothed. Dropped and skipped
+    /// frames surface encoder or decoder starvation before users feel it.
+    private func startStatsPolling(for connection: RTCPeerConnection) {
+        statsTask?.cancel()
+        statsTask = Task { @MainActor [weak self, weak connection] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+                guard let self, let connection, connection === self.peerConnection, self.shouldRun else { return }
+                let report = await Self.statistics(for: connection)
+                guard !Task.isCancelled else { return }
+                for statistics in report.statistics.values {
+                    guard statistics.type == "inbound-rtp",
+                          (statistics.values["kind"] as? String) == "video" else { continue }
+                    let emitted = (statistics.values["jitterBufferEmittedCount"] as? Double) ?? 0
+                    let delay = (statistics.values["jitterBufferDelay"] as? Double) ?? 0
+                    let targetDelay = (statistics.values["jitterBufferTargetDelay"] as? Double) ?? 0
+                    let decodeTime = (statistics.values["totalDecodeTime"] as? Double) ?? 0
+                    let decoded = (statistics.values["framesDecoded"] as? Double) ?? 0
+                    let meanJitterMs = emitted > 0 ? delay / emitted * 1000 : 0
+                    let meanTargetMs = emitted > 0 ? targetDelay / emitted * 1000 : 0
+                    let meanDecodeMs = decoded > 0 ? decodeTime / decoded * 1000 : 0
+                    print(
+                        "marble-webrtc stats: jitter mean \(String(format: "%.1f", meanJitterMs))ms "
+                        + "target \(String(format: "%.1f", meanTargetMs))ms "
+                        + "decode \(String(format: "%.1f", meanDecodeMs))ms "
+                        + "decoded \(Int(decoded)) dropped \(Int((statistics.values["framesDropped"] as? Double) ?? 0)) "
+                        + "fps \((statistics.values["framesPerSecond"] as? Double) ?? 0) "
+                        + "pli \(Int((statistics.values["pliCount"] as? Double) ?? 0)) "
+                        + "nack \(Int((statistics.values["nackCount"] as? Double) ?? 0))"
+                    )
+                }
+            }
+        }
+    }
+
+    private static func statistics(for connection: RTCPeerConnection) async -> RTCStatisticsReport {
+        await withCheckedContinuation { continuation in
+            connection.statistics { report in
+                continuation.resume(returning: report)
+            }
         }
     }
 
@@ -375,11 +477,12 @@ final class MarbleWebRTCDesktopClient: NSObject, ObservableObject {
 
     private func decoder() -> JSONDecoder { JSONDecoder() }
 
-    private func sendMessage(_ message: [String: Any]) {
+    private func sendMessage(_ message: [String: Any], over channel: RTCDataChannel? = nil) {
         guard JSONSerialization.isValidJSONObject(message),
               let data = try? JSONSerialization.data(withJSONObject: message) else { return }
-        guard inputChannel?.readyState == .open else { return }
-        inputChannel?.sendData(RTCDataBuffer(data: data, isBinary: false))
+        let target = channel ?? inputChannel
+        guard target?.readyState == .open else { return }
+        target?.sendData(RTCDataBuffer(data: data, isBinary: false))
     }
 }
 

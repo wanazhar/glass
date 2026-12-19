@@ -223,7 +223,7 @@ struct MarbleDesktopViewport: Equatable {
     }
 }
 
-enum MarbleDesktopButton: String, Equatable { case left, middle, right }
+enum MarbleDesktopButton: String, Equatable, Hashable { case left, middle, right }
 
 enum MarbleDesktopGesturePhase: Equatable { case began, changed, ended, cancelled }
 

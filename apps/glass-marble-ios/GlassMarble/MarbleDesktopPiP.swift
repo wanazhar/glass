@@ -42,6 +42,12 @@ final class MarbleDesktopSampleBufferVideoView: UIView {
 /// planar-copy fallback keeps software-decoded frames visible as well.
 final class MarbleDesktopSampleBufferRenderer: NSObject, RTCVideoRenderer {
     private weak var displayLayer: AVSampleBufferDisplayLayer?
+    /// AVSampleBufferVideoRenderer is explicitly safe to enqueue from any
+    /// thread, unlike the layer's own enqueue path, and it owns readiness
+    /// reporting for the same underlying display. The decoded-frame callback
+    /// arrives on a WebRTC worker thread, so every media operation in this
+    /// class goes through the renderer rather than the layer.
+    private let videoRenderer: AVSampleBufferVideoRenderer
     private let processingQueue = DispatchQueue(label: "marble.desktop.pip.frames", qos: .userInitiated)
     private let pauseLock = NSLock()
     private let frameStateLock = NSLock()
@@ -59,6 +65,7 @@ final class MarbleDesktopSampleBufferRenderer: NSObject, RTCVideoRenderer {
 
     init(displayLayer: AVSampleBufferDisplayLayer) {
         self.displayLayer = displayLayer
+        videoRenderer = displayLayer.sampleBufferRenderer
         super.init()
     }
 
@@ -66,6 +73,7 @@ final class MarbleDesktopSampleBufferRenderer: NSObject, RTCVideoRenderer {
         frameStateLock.lock()
         latestFrame = nil
         frameStateLock.unlock()
+        videoRenderer.flush()
         Task { @MainActor [weak self] in
             self?.displayLayer?.flushAndRemoveImage()
         }
@@ -125,12 +133,12 @@ final class MarbleDesktopSampleBufferRenderer: NSObject, RTCVideoRenderer {
         processingQueue.async { [weak self] in
             guard let self else { return }
             autoreleasepool {
-                if self.shouldRenderFrames(), let layer = self.displayLayer {
-                    if layer.status == .failed {
-                        layer.flush()
+                if self.shouldRenderFrames() {
+                    if self.videoRenderer.status == .failed {
+                        self.videoRenderer.flush()
                     }
-                    if layer.isReadyForMoreMediaData, let sampleBuffer = self.sampleBuffer(for: frame) {
-                        layer.enqueue(sampleBuffer)
+                    if self.videoRenderer.isReadyForMoreMediaData, let sampleBuffer = self.sampleBuffer(for: frame) {
+                        self.videoRenderer.enqueue(sampleBuffer)
                     }
                 }
             }

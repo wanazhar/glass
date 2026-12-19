@@ -174,7 +174,7 @@ final class MarbleDesktopSampleBufferRenderer: NSObject, RTCVideoRenderer {
         )
     }
 
-    private func makePixelBuffer(fromI420 buffer: RTCI420Buffer) -> CVPixelBuffer? {
+    private func makePixelBuffer(fromI420 buffer: any RTCI420BufferProtocol) -> CVPixelBuffer? {
         let width = Int(buffer.width)
         let height = Int(buffer.height)
         guard width > 0, height > 0 else { return nil }
@@ -361,7 +361,9 @@ final class MarbleDesktopPiPController: NSObject, ObservableObject {
         }
         controllerDelegate.onStop = { [weak self] in
             Task { @MainActor [weak self] in
+                self?.renderer.setPaused(false)
                 self?.isPictureInPictureActive = false
+                self?.pipController?.invalidatePlaybackState()
             }
         }
         isPictureInPictureSupported = AVPictureInPictureController.isPictureInPictureSupported()
@@ -406,7 +408,9 @@ final class MarbleDesktopPiPController: NSObject, ObservableObject {
     }
 
     func stopPictureInPicture() {
+        renderer.setPaused(false)
         pipController?.stopPictureInPicture()
+        pipController?.invalidatePlaybackState()
     }
 
     func shutdown() {

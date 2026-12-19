@@ -34,6 +34,7 @@ mod supervisor;
 mod updates;
 mod video;
 mod windows;
+mod xcb_capture;
 use capture::Frames;
 
 const WIDTH: u32 = 1280;
@@ -349,7 +350,7 @@ struct ManagedSession {
     directory: PathBuf,
     xvfb: Option<Child>,
     desktop: Option<Child>,
-    capture: Option<Child>,
+    capture: Option<capture::Capture>,
     capture_started_at: Option<Instant>,
     capture_retry_at: Option<Instant>,
     frames: Arc<Mutex<Frames>>,
@@ -384,7 +385,7 @@ enum SessionOwner {
 impl Drop for ManagedSession {
     fn drop(&mut self) {
         if let Some(capture) = self.capture.as_mut() {
-            capture::stop_child(capture);
+            capture.terminate();
         }
         if self.owner != SessionOwner::Attached {
             if let Some(desktop) = self.desktop.as_mut() {
@@ -1029,7 +1030,7 @@ impl Desktop {
         let frames = Arc::new(Mutex::new(Frames::default()));
         let auth_file = directory.join("Xauthority");
         Self::terminate_orphaned_capture(&display);
-        let capture = match process::start_capture(&display, &auth_file, &frames) {
+        let capture = match process::start_capture(&display, &auth_file, &auth_cookie, &frames) {
             Ok(capture) => Some(capture),
             Err(error) => {
                 frames.lock().unwrap().error = Some(error);
@@ -1898,8 +1899,7 @@ impl Desktop {
         let capture_exited = session
             .capture
             .as_mut()
-            .and_then(|capture| capture.try_wait().ok().flatten())
-            .is_some();
+            .is_some_and(capture::Capture::exited);
         let capture_bad = capture_exited || {
             let frames = session
                 .frames
@@ -1926,11 +1926,17 @@ impl Desktop {
             return Err("Desktop capture is restarting".into());
         }
         if let Some(mut capture) = session.capture.take() {
-            capture::stop_child(&mut capture);
+            capture.terminate();
         }
         session.frames.lock().unwrap().error = None;
         let auth_file = session.directory.join("Xauthority");
-        match process::start_capture(&session.display.clone(), &auth_file, &session.frames) {
+        let auth_cookie = session.auth_cookie;
+        match process::start_capture(
+            &session.display.clone(),
+            &auth_file,
+            &auth_cookie,
+            &session.frames,
+        ) {
             Ok(capture) => {
                 session.capture = Some(capture);
                 session.capture_started_at = Some(Instant::now());
@@ -2138,6 +2144,7 @@ impl Desktop {
                 "bitrate": bitrate,
                 "keyframe": encoded.keyframe,
                 "skipped": skipped,
+                "convertMs": encoded.convert_ms,
                 "encodeMs": encoded.encode_ms,
                 "h264": if skipped {
                     String::new()

@@ -40,6 +40,8 @@ futures-lite = "2.6"
 
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 openh264 = "=0.9.3"
+openh264-sys2 = "=0.9.10"
+x11rb = { version = "0.13.1", default-features = false, features = ["damage", "shm"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Pipes"] }

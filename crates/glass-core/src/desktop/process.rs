@@ -384,7 +384,7 @@ fn start_session_impl(
     }
     let frames = Arc::new(Mutex::new(Frames::default()));
     let capture = if capture_frames {
-        match start_capture_checked(&display, &auth_file, &frames) {
+        match start_capture_checked(&display, &auth_file, &auth_cookie, &frames) {
             Ok(capture) => Some(capture),
             Err(error) => {
                 let diagnostic = startup_diagnostic(&startup_log, &directory);
@@ -535,17 +535,18 @@ fn ffmpeg_frame_rate_mode_flag(version_output: &str) -> &'static str {
 fn start_capture_checked(
     display: &str,
     auth_file: &Path,
+    cookie: &[u8; 16],
     frames: &Arc<Mutex<Frames>>,
-) -> Result<Child, String> {
+) -> Result<super::capture::Capture, String> {
     let baseline_seq = frames
         .lock()
         .unwrap()
         .current
         .as_ref()
         .map_or(0, |frame| frame.seq);
-    let mut capture = start_capture(display, auth_file, frames)?;
+    let mut capture = start_capture(display, auth_file, cookie, frames)?;
     if !super::capture::wait_for_first_frame(frames, &mut capture, baseline_seq) {
-        super::capture::stop_child(&mut capture);
+        capture.terminate();
         return Err("Desktop capture did not produce a fresh frame".into());
     }
     Ok(capture)
@@ -554,8 +555,43 @@ fn start_capture_checked(
 pub(super) fn start_capture(
     display: &str,
     auth_file: &Path,
+    cookie: &[u8; 16],
     frames: &Arc<Mutex<Frames>>,
-) -> Result<Child, String> {
+) -> Result<super::capture::Capture, String> {
+    // One continuous capture timeline for the managed session, shared by both
+    // backends. Bumping the epoch before the replacement starts means a stale
+    // reader or capture thread can neither publish frames nor report its exit
+    // into the new generation.
+    let (started, epoch) = {
+        let mut state = frames.lock().unwrap();
+        state.epoch = state.epoch.saturating_add(1);
+        let epoch = state.epoch;
+        if let Some(started) = state.time_origin {
+            (started, epoch)
+        } else {
+            let started = Instant::now();
+            state.time_origin = Some(started);
+            (started, epoch)
+        }
+    };
+    match super::xcb_capture::XcbCapture::start(display, cookie, frames.clone(), started, epoch) {
+        Ok(capture) => return Ok(super::capture::Capture::Xcb(capture)),
+        Err(error) => {
+            eprintln!(
+                "Damage-driven desktop capture unavailable ({error}); falling back to ffmpeg x11grab"
+            );
+        }
+    }
+    start_ffmpeg_capture(display, auth_file, frames, started, epoch)
+}
+
+fn start_ffmpeg_capture(
+    display: &str,
+    auth_file: &Path,
+    frames: &Arc<Mutex<Frames>>,
+    started: Instant,
+    epoch: u64,
+) -> Result<super::capture::Capture, String> {
     let mut capture = command(
         "ffmpeg",
         &[
@@ -601,20 +637,8 @@ pub(super) fn start_capture(
         return Err("Desktop capture output unavailable".into());
     };
     let frame_sink = frames.clone();
-    let (started, epoch) = {
-        let mut state = frames.lock().unwrap();
-        state.epoch = state.epoch.saturating_add(1);
-        let epoch = state.epoch;
-        if let Some(started) = state.time_origin {
-            (started, epoch)
-        } else {
-            let started = Instant::now();
-            state.time_origin = Some(started);
-            (started, epoch)
-        }
-    };
     thread::spawn(move || super::capture::read_frames(stdout, frame_sink, started, epoch));
-    Ok(capture)
+    Ok(super::capture::Capture::Ffmpeg(capture))
 }
 
 fn wait_for_session_bus(path: &Path, child: &mut Child) -> Result<String, String> {

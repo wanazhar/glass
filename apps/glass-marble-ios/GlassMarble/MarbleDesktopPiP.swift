@@ -46,11 +46,16 @@ final class MarbleDesktopSampleBufferRenderer: NSObject, RTCVideoRenderer {
     private let pauseLock = NSLock()
     private let frameStateLock = NSLock()
     private var paused = false
+    private var pictureInPictureActive = false
     private var latestFrame: RTCVideoFrame?
     private var processingFrame = false
     private var pixelBufferPool: CVPixelBufferPool?
     private var pixelBufferPoolWidth = 0
     private var pixelBufferPoolHeight = 0
+    private var cachedFormatDescription: CMVideoFormatDescription?
+    private var cachedFormatWidth = 0
+    private var cachedFormatHeight = 0
+    private var cachedFormatPixelFormat: OSType = 0
 
     init(displayLayer: AVSampleBufferDisplayLayer) {
         self.displayLayer = displayLayer
@@ -79,10 +84,23 @@ final class MarbleDesktopSampleBufferRenderer: NSObject, RTCVideoRenderer {
         return value
     }
 
+    func setPictureInPictureActive(_ active: Bool) {
+        pauseLock.lock()
+        pictureInPictureActive = active
+        pauseLock.unlock()
+    }
+
+    private func shouldRenderFrames() -> Bool {
+        pauseLock.lock()
+        let value = !paused || !pictureInPictureActive
+        pauseLock.unlock()
+        return value
+    }
+
     func setSize(_ size: CGSize) {}
 
     func renderFrame(_ frame: RTCVideoFrame?) {
-        guard let frame, !isPaused() else { return }
+        guard let frame, shouldRenderFrames() else { return }
         frameStateLock.lock()
         latestFrame = frame
         let shouldStart = !processingFrame
@@ -107,13 +125,11 @@ final class MarbleDesktopSampleBufferRenderer: NSObject, RTCVideoRenderer {
         processingQueue.async { [weak self] in
             guard let self else { return }
             autoreleasepool {
-                if !self.isPaused(), let sampleBuffer = self.sampleBuffer(for: frame) {
-                    Task { @MainActor [weak self] in
-                        guard let self, let layer = self.displayLayer, !self.isPaused() else { return }
-                        if layer.status == .failed {
-                            layer.flush()
-                        }
-                        guard layer.isReadyForMoreMediaData else { return }
+                if self.shouldRenderFrames(), let layer = self.displayLayer {
+                    if layer.status == .failed {
+                        layer.flush()
+                    }
+                    if layer.isReadyForMoreMediaData, let sampleBuffer = self.sampleBuffer(for: frame) {
                         layer.enqueue(sampleBuffer)
                     }
                 }
@@ -133,12 +149,23 @@ final class MarbleDesktopSampleBufferRenderer: NSObject, RTCVideoRenderer {
         }
         guard let pixelBuffer else { return nil }
 
-        var formatDescription: CMVideoFormatDescription?
-        guard CMVideoFormatDescriptionCreateForImageBuffer(
-            allocator: kCFAllocatorDefault,
-            imageBuffer: pixelBuffer,
-            formatDescriptionOut: &formatDescription
-        ) == noErr, let formatDescription else { return nil }
+        let formatWidth = CVPixelBufferGetWidth(pixelBuffer)
+        let formatHeight = CVPixelBufferGetHeight(pixelBuffer)
+        let formatPixelFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        if cachedFormatWidth != formatWidth || cachedFormatHeight != formatHeight
+            || cachedFormatPixelFormat != formatPixelFormat || cachedFormatDescription == nil {
+            var createdFormatDescription: CMVideoFormatDescription?
+            guard CMVideoFormatDescriptionCreateForImageBuffer(
+                allocator: kCFAllocatorDefault,
+                imageBuffer: pixelBuffer,
+                formatDescriptionOut: &createdFormatDescription
+            ) == noErr, let createdFormatDescription else { return nil }
+            cachedFormatDescription = createdFormatDescription
+            cachedFormatWidth = formatWidth
+            cachedFormatHeight = formatHeight
+            cachedFormatPixelFormat = formatPixelFormat
+        }
+        guard let formatDescription = cachedFormatDescription else { return nil }
 
         // Without a control timebase the display layer interprets timestamps
         // against the host-time clock. Remote frame timestamps use a different
@@ -356,11 +383,13 @@ final class MarbleDesktopPiPController: NSObject, ObservableObject {
         super.init()
         controllerDelegate.onStart = { [weak self] in
             Task { @MainActor [weak self] in
+                self?.renderer.setPictureInPictureActive(true)
                 self?.isPictureInPictureActive = true
             }
         }
         controllerDelegate.onStop = { [weak self] in
             Task { @MainActor [weak self] in
+                self?.renderer.setPictureInPictureActive(false)
                 self?.renderer.setPaused(false)
                 self?.isPictureInPictureActive = false
                 self?.pipController?.invalidatePlaybackState()

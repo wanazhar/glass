@@ -91,7 +91,14 @@ impl H264Encoder {
     }
 }
 
+fn encoder_thread_count() -> u16 {
+    std::thread::available_parallelism()
+        .map(|count| count.get().min(4) as u16)
+        .unwrap_or(1)
+}
+
 fn make_encoder(bitrate: u32) -> Result<Encoder, String> {
+    let threads = encoder_thread_count();
     let config = EncoderConfig::new()
         .bitrate(BitRate::from_bps(bitrate))
         .max_frame_rate(FrameRate::from_hz(VIDEO_FPS as f32))
@@ -110,8 +117,13 @@ fn make_encoder(bitrate: u32) -> Result<Encoder, String> {
         .adaptive_quantization(false)
         .background_detection(false)
         .intra_frame_period(IntraFramePeriod::from_num_frames(VIDEO_FPS * 4))
-        .num_threads(1)
+        .num_threads(threads)
         .vui(VuiConfig::bt601());
+    let config = if threads > 1 {
+        config.max_slice_len(64 * 1024)
+    } else {
+        config
+    };
     Encoder::with_api_config(OpenH264API::from_source(), config)
         .map_err(|error| format!("Desktop H.264 encoder unavailable: {error}"))
 }

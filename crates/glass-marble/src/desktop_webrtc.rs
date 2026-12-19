@@ -46,6 +46,7 @@ const OWNER_CONTROL_DISCONNECT_GRACE: Duration = Duration::from_secs(5);
 const CONNECT_NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECTED_NETWORK_TIMEOUT: Duration = Duration::from_secs(10);
 const UDP_READ_TIMEOUT: Duration = Duration::from_millis(100);
+const CONTROL_STATE_INTERVAL: Duration = Duration::from_millis(25);
 
 const PHASE_CONNECTING: u8 = 0;
 const PHASE_CONNECTED: u8 = 1;
@@ -903,7 +904,7 @@ fn run_session(prepared: PreparedSession) {
         }
         let now = Instant::now();
         if now >= next_state_check {
-            next_state_check = now + Duration::from_millis(250);
+            next_state_check = now + CONTROL_STATE_INTERVAL;
             if let Some(channel_id) = input_channel {
                 let payload = control_state_payload(&desktop, &shared);
                 if payload != last_state_payload {
@@ -975,11 +976,11 @@ fn run_session(prepared: PreparedSession) {
         let now = Instant::now();
         let wait = timeout
             .saturating_duration_since(now)
+            .min(next_state_check.saturating_duration_since(now))
             .min(Duration::from_millis(200));
         let work = match receiver.recv_timeout(wait) {
             Ok(work) => work,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                // The 200 ms receive cap is only the control-state wakeup.
                 // str0m timeouts are fed at the top of the loop when they are
                 // actually due; feeding one early would distort its timers.
                 continue;
@@ -1760,7 +1761,7 @@ fn spawn_input_focus_worker(
                         shared.clear_input_focus();
                     }
                 }
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(Duration::from_millis(50));
             }
         })
         .map_err(|error| format!("could not start the WebRTC input-focus thread: {error}"))
@@ -1817,6 +1818,10 @@ fn spawn_encoder_worker(
                 let Some(session_id) = desktop_session.clone() else {
                     continue;
                 };
+                if shared.video_queue_depth.load(Ordering::Acquire) >= 2 {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                }
                 // Capture sequence numbers advance even while pixels are
                 // unchanged. A forced keyframe can therefore wait for the next
                 // capture watermark; `forceKeyframe` is what bypasses damage

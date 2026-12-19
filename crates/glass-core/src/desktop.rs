@@ -1994,13 +1994,13 @@ impl Desktop {
             self.ensure_capture()?;
         }
         let deadline = Instant::now() + timeout;
+        let mut frames = frame_state
+            .lock()
+            .map_err(|_| "Desktop frame state unavailable")?;
         let result = loop {
             if STOPPING.load(std::sync::atomic::Ordering::Acquire) {
                 return Err("Connect desktop service is stopping".into());
             }
-            let frames = frame_state
-                .lock()
-                .map_err(|_| "Desktop frame state unavailable")?;
             if let Some(frame) = frames.current.as_ref().filter(|frame| frame.seq > after) {
                 if frame.captured_at.elapsed() > FRAME_STALE_AFTER {
                     return Err("Desktop frame source is stale".into());
@@ -2010,12 +2010,15 @@ impl Desktop {
             if let Some(error) = frames.error.as_ref() {
                 return Err(error.clone());
             }
-            drop(frames);
-            if Instant::now() >= deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 return Ok(None);
             }
-            // A new frame lands every ~33 ms; checking often keeps waiting out of the latency budget.
-            thread::sleep(Duration::from_millis(4));
+            let changed = frames.changed.clone();
+            let (next, _) = changed
+                .wait_timeout(frames, remaining)
+                .map_err(|_| "Desktop frame state unavailable")?;
+            frames = next;
         };
         let guard = self
             .capture_session
@@ -2036,6 +2039,33 @@ impl Desktop {
                 jpeg,
             )
         }))
+    }
+
+    fn frame_after_unless_content_for_session(
+        &self,
+        expected_session_id: Option<&str>,
+        after: u64,
+        timeout: Duration,
+        skip_content: u64,
+    ) -> Result<Option<VerifiedDesktopFrame>, String> {
+        let deadline = Instant::now() + timeout;
+        let mut after = after;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(None);
+            }
+            let Some(frame) =
+                self.frame_after_for_session(expected_session_id, after, remaining)?
+            else {
+                return Ok(None);
+            };
+            if frame.4.content == skip_content {
+                after = frame.2;
+                continue;
+            }
+            return Ok(Some(frame));
+        }
     }
 
     fn encode_video_frame(
@@ -3496,7 +3526,8 @@ fn handle_agent_request(mut stream: UnixStream, desktop: Arc<Desktop>) -> Result
             .and_then(|workspace| desktop.clipboard(&request["value"], Path::new(workspace))),
         Some("owner-clipboard") => desktop.owner_clipboard_write(&request["value"]),
         Some("windows") => desktop.windows(&request["value"]),
-        Some("files") => request["workspace"].as_str()
+        Some("files") => request["workspace"]
+            .as_str()
             .ok_or_else(|| "trusted thread workspace is required".to_owned())
             .and_then(|workspace| desktop.files(&request["value"], Path::new(workspace))),
         Some("window_stack") => match request["sessionId"].as_str() {
@@ -3528,15 +3559,26 @@ fn handle_agent_request(mut stream: UnixStream, desktop: Arc<Desktop>) -> Result
             None => Err("sessionId is required from desktop_status".into()),
         },
         Some("frame") => match request["sessionId"].as_str() {
-            Some(session_id) => desktop
-                .frame_after_for_session(
-                    Some(session_id),
-                    request["after"].as_u64().unwrap_or(0),
-                    Duration::from_millis(
-                        request["timeoutMs"].as_u64().unwrap_or(2_000).clamp(1, 2_000),
-                    ),
-                )
-                .and_then(|frame| match frame {
+            Some(session_id) => (|| -> Result<Value, String> {
+                let skip_content = request["content"].as_u64();
+                let after = request["after"].as_u64().unwrap_or(0);
+                let timeout = Duration::from_millis(
+                    request["timeoutMs"]
+                        .as_u64()
+                        .unwrap_or(2_000)
+                        .clamp(1, 2_000),
+                );
+                let frame = if let Some(skip_content) = skip_content {
+                    desktop.frame_after_unless_content_for_session(
+                        Some(session_id),
+                        after,
+                        timeout,
+                        skip_content,
+                    )?
+                } else {
+                    desktop.frame_after_for_session(Some(session_id), after, timeout)?
+                };
+                match frame {
                     Some((session_id, workspace_root, seq, captured, frame)) => {
                         let mut value = if !request["labels"].is_null() {
                             capture::labelled(&frame.rgb, &request["labels"])?
@@ -3548,13 +3590,18 @@ fn handle_agent_request(mut stream: UnixStream, desktop: Arc<Desktop>) -> Result
                         value["sessionId"] = json!(session_id);
                         value["workspaceRoot"] = json!(workspace_root);
                         value["seq"] = json!(seq);
+                        value["content"] = json!(frame.content);
                         value["capturedAtMs"] = json!(captured);
                         Ok(value)
+                    }
+                    None if skip_content.is_some() => {
+                        Ok(json!({"timeout":true,"sessionId":session_id}))
                     }
                     None => {
                         Ok(json!({"error":"Desktop frame source did not produce a fresh frame"}))
                     }
-                }),
+                }
+            })(),
             None => Err("sessionId is required from desktop_status".into()),
         },
         _ => Err("Unsupported desktop agent operation".to_owned()),
@@ -4581,6 +4628,36 @@ mod tests {
             .frames
             .clone();
         frames.lock().unwrap().current = Some(capture::frame_for_test(seq, content, fill));
+    }
+
+    #[test]
+    fn jpeg_frame_content_skip_waits_for_damage() {
+        let root = std::env::temp_dir();
+        let desktop = desktop_with_test_session(&root, "jpeg-session");
+        install_capture_frame(&desktop, 1, 7, 32);
+        assert!(
+            desktop
+                .frame_after_unless_content_for_session(
+                    Some("jpeg-session"),
+                    0,
+                    Duration::from_millis(10),
+                    7,
+                )
+                .unwrap()
+                .is_none()
+        );
+        install_capture_frame(&desktop, 2, 8, 48);
+        let frame = desktop
+            .frame_after_unless_content_for_session(
+                Some("jpeg-session"),
+                0,
+                Duration::from_millis(10),
+                7,
+            )
+            .unwrap()
+            .expect("changed frame");
+        assert_eq!(frame.2, 2);
+        assert_eq!(frame.4.content, 8);
     }
 
     #[test]

@@ -38,7 +38,8 @@ pub type DesktopSnapshot = (
 
 const OWNER_IDLE: Duration = Duration::from_secs(60);
 const MAX_DESKTOP_STREAM_VIEWERS: usize = 4;
-const DESKTOP_STREAM_FRAME_INTERVAL: Duration = Duration::from_millis(500);
+const DESKTOP_STREAM_FRAME_TIMEOUT: Duration = Duration::from_millis(500);
+const DESKTOP_STREAM_HEARTBEAT_TIMEOUTS: u8 = 2;
 const MAX_OWNER_PASTE_BYTES: usize = 64 * 1024;
 const OWNER_INPUT_TIMEOUT: Duration = Duration::from_secs(4);
 pub(crate) const OWNER_CONTROL_HANDED_BACK: &str =
@@ -1957,7 +1958,7 @@ impl DesktopProxy {
                 .map_err(|error| error.to_string())?;
             let mut request = if action == "frame" {
                 let mut request = json!({"action":action,"sessionId":value["sessionId"]});
-                for key in ["after", "timeoutMs", "labels", "region"] {
+                for key in ["after", "content", "timeoutMs", "labels", "region"] {
                     if !value[key].is_null() {
                         request[key] = value[key].clone();
                     }
@@ -2322,6 +2323,43 @@ impl DesktopProxy {
             .ok_or_else(|| "desktop frame is unavailable".into())
     }
 
+    fn frame_jpeg_after(
+        &self,
+        session_id: &str,
+        after: u64,
+        content: Option<u64>,
+        timeout: Duration,
+    ) -> Result<Option<(u64, u64, Vec<u8>)>, String> {
+        let mut request = json!({
+            "sessionId":session_id,
+            "after":after,
+            "timeoutMs":timeout.as_millis().min(u128::from(u64::MAX)) as u64,
+        });
+        if let Some(content) = content {
+            request["content"] = json!(content);
+        }
+        let frame = self.call("frame", request)?;
+        if frame["timeout"].as_bool() == Some(true) {
+            return Ok(None);
+        }
+        if let Some(error) = frame["error"].as_str() {
+            return Err(error.to_owned());
+        }
+        let seq = frame["seq"]
+            .as_u64()
+            .ok_or("desktop frame is unavailable")?;
+        let content = frame["content"]
+            .as_u64()
+            .ok_or("desktop frame is unavailable")?;
+        let jpeg = frame["jpeg"]
+            .as_str()
+            .and_then(|encoded| {
+                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded).ok()
+            })
+            .ok_or_else(|| "desktop frame is unavailable".to_owned())?;
+        Ok(Some((seq, content, jpeg)))
+    }
+
     fn wait_for_frame(&self, arguments: &Value) -> Result<Value, String> {
         let session = arguments["sessionId"]
             .as_str()
@@ -2351,6 +2389,10 @@ impl DesktopProxy {
 fn capture_desktop_stream(hub: Arc<DesktopStreamHub>, socket: PathBuf) {
     let mut desktop = DesktopProxy::new(socket);
     desktop.stream_hub = Arc::clone(&hub);
+    let mut session_id = None::<String>;
+    let mut after = 0u64;
+    let mut content = None::<u64>;
+    let mut unchanged_timeouts = 0u8;
     loop {
         {
             let mut state = hub.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -2362,7 +2404,34 @@ fn capture_desktop_stream(hub: Arc<DesktopStreamHub>, socket: PathBuf) {
             }
         }
 
-        let frame = desktop.latest_frame_jpeg();
+        if session_id.is_none() {
+            session_id = desktop.current_session_id_timed(Duration::from_millis(500));
+            after = 0;
+            content = None;
+            unchanged_timeouts = 0;
+        }
+        let Some(session) = session_id.clone() else {
+            let mut state = hub.state.lock().unwrap_or_else(|error| error.into_inner());
+            if state.viewers == 0 {
+                state.capture_running = false;
+                state.latest_frame = None;
+                hub.changed.notify_all();
+                return;
+            }
+            state.capture_error = Some("desktop session is unavailable".into());
+            hub.changed.notify_all();
+            drop(state);
+            std::thread::sleep(Duration::from_millis(250));
+            continue;
+        };
+
+        let skip_content = if unchanged_timeouts >= DESKTOP_STREAM_HEARTBEAT_TIMEOUTS {
+            None
+        } else {
+            content
+        };
+        let frame =
+            desktop.frame_jpeg_after(&session, after, skip_content, DESKTOP_STREAM_FRAME_TIMEOUT);
         let mut state = hub.state.lock().unwrap_or_else(|error| error.into_inner());
         if state.viewers == 0 {
             state.capture_running = false;
@@ -2371,16 +2440,31 @@ fn capture_desktop_stream(hub: Arc<DesktopStreamHub>, socket: PathBuf) {
             return;
         }
         match frame {
-            Ok(frame) => {
+            Ok(Some((seq, next_content, jpeg))) => {
+                after = seq;
+                content = Some(next_content);
+                unchanged_timeouts = 0;
                 state.sequence = state.sequence.wrapping_add(1);
-                state.latest_frame = Some(Arc::new(frame));
+                state.latest_frame = Some(Arc::new(jpeg));
                 state.capture_error = None;
+                hub.changed.notify_all();
             }
-            Err(error) => state.capture_error = Some(error),
+            Ok(None) => {
+                unchanged_timeouts = unchanged_timeouts.saturating_add(1);
+                drop(state);
+                continue;
+            }
+            Err(error) => {
+                session_id = None;
+                after = 0;
+                content = None;
+                unchanged_timeouts = 0;
+                state.capture_error = Some(error);
+                hub.changed.notify_all();
+                drop(state);
+                std::thread::sleep(Duration::from_millis(250));
+            }
         }
-        hub.changed.notify_all();
-        drop(state);
-        std::thread::sleep(DESKTOP_STREAM_FRAME_INTERVAL);
     }
 }
 
@@ -2811,6 +2895,46 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn frame_jpeg_after_sends_capture_and_content_watermarks() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let root = std::env::temp_dir().join(format!("mdf-{}", crate::next_request_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let socket = root.join("s");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["action"], "frame");
+            assert_eq!(request["sessionId"], "session-stream");
+            assert_eq!(request["after"], 41);
+            assert_eq!(request["content"], 17);
+            assert_eq!(request["timeoutMs"], 500);
+            stream
+                .try_clone()
+                .unwrap()
+                .write_all(b"{\"seq\":42,\"content\":18,\"jpeg\":\"/9j/2Q==\"}\n")
+                .unwrap();
+        });
+
+        let frame = DesktopProxy::new(socket)
+            .frame_jpeg_after("session-stream", 41, Some(17), Duration::from_millis(500))
+            .unwrap()
+            .expect("frame response");
+        assert_eq!(frame.0, 42);
+        assert_eq!(frame.1, 18);
+        assert!(!frame.2.is_empty());
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn desktop_stream_fans_one_frame_out_to_two_simultaneous_viewers() {
         use std::io::{BufRead, BufReader, Write};
         use std::os::unix::net::UnixListener;
@@ -2832,7 +2956,7 @@ mod tests {
                 let request: Value = serde_json::from_str(&line).unwrap();
                 let response = match request["action"].as_str() {
                     Some("status") => json!({"sessionId":"session-stream"}),
-                    Some("frame") => json!({"jpeg":"/9j/2Q=="}),
+                    Some("frame") => json!({"seq":1,"content":1,"jpeg":"/9j/2Q=="}),
                     action => panic!("unexpected desktop action {action:?}"),
                 };
                 stream

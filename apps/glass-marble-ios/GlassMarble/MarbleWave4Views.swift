@@ -49,10 +49,12 @@ enum MarbleChatTimelineRow: Identifiable {
 
     var id: String {
         switch self {
-        case .entry(let entry): return "entry-\(entry.rowID)"
+        case .entry(let entry): return Self.entryID(for: entry.rowID)
         case .council(let council): return "council-\(council.id)"
         }
     }
+
+    static func entryID(for rowID: String) -> String { "entry-\(rowID)" }
 
     static func rows(entries: [MarbleEntry], councils: [MarbleCouncil]) -> [MarbleChatTimelineRow] {
         // Transcript pages usually begin after the conversation's first row.

@@ -294,6 +294,7 @@ struct MarbleEntryView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.marbleMeasuresHistory) private var measuresHistory
+    @Environment(\.marbleOutgoingRow) private var outgoingRow
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var creatingThread = false
     @State private var threadError = false
@@ -401,7 +402,7 @@ struct MarbleEntryView: View {
             }
         }
         .background {
-            if measuresHistory {
+            if measuresHistory || entry.rowID == outgoingRow {
                 GeometryReader { geometry in
                     Color.clear.preference(
                         key: MarbleHistoryRowPositions.self,
@@ -1723,6 +1724,7 @@ private struct MarbleHistoryRowPositions: PreferenceKey {
 
 private extension EnvironmentValues {
     @Entry var marbleMeasuresHistory = true
+    @Entry var marbleOutgoingRow: String? = nil
     @Entry var marbleComposerTop: CGFloat? = nil
     @Entry var marbleEndVisibility: Binding<Bool>? = nil
 }
@@ -1861,6 +1863,7 @@ private struct MarbleFollowLatest: ViewModifier {
         content
             .marbleScrollEdges()
             .environment(\.marbleMeasuresHistory, !startsAtLatest || !follow.following)
+            .environment(\.marbleOutgoingRow, pendingOutgoingScroll.map(MarbleOutgoing.rowID(for:)))
             .environment(\.marbleEndVisibility, $endMarkerIsVisible)
             .defaultScrollAnchor(hasMessages && searchJump == nil ? .bottom : .top, for: .initialOffset)
             .defaultScrollAnchor(startsAtLatest ? .bottom : nil, for: .alignment)
@@ -1988,22 +1991,31 @@ private struct MarbleFollowLatest: ViewModifier {
             }
             .onChange(of: searchJump, initial: true) { _, target in
                 if target != nil {
-                    follow.pauseForSearchJump()
+                    follow.pauseFollowing()
                 }
             }
             .onChange(of: outgoing) { _, send in
                 pendingOutgoingScroll = send
             }
             .task(id: pendingOutgoingScroll) {
-                guard pendingOutgoingScroll != nil else { return }
+                guard let send = pendingOutgoingScroll else { return }
                 follow.jumpToLatest()
                 await Task.yield()
                 guard !Task.isCancelled, follow.following, !phase.isUserScrolling else { return }
                 scrollToSentMessage(using: proxy)
                 try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, follow.following, !phase.isUserScrolling else { return }
+                if !transcriptEndIsVisible {
+                    scrollToSentMessage(using: proxy)
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
                 guard !Task.isCancelled, follow.following, !phase.isUserScrolling,
-                      !transcriptEndIsVisible else { return }
-                scrollToSentMessage(using: proxy)
+                      let layout = measurement.layout else { return }
+                let rowID = MarbleOutgoing.rowID(for: send)
+                if measurement.rowPositions[rowID].map({ $0 < layout.contentY }) ?? true {
+                    follow.pauseFollowing()
+                    proxy.scrollTo(MarbleChatTimelineRow.entryID(for: rowID), anchor: .center)
+                }
             }
             .onDisappear {
                 measurement.anchorCleanup?.cancel()

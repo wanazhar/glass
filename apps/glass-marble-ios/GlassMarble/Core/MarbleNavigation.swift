@@ -336,7 +336,7 @@ public struct MarbleScrollFollow: Sendable, Equatable {
 
     public var showJumpButton: Bool { !following && !atBottom }
 
-    mutating func pauseForSearchJump() { following = false }
+    mutating func pauseFollowing() { following = false }
 
     /// Tapping the button re-arms following and scrolls.
     public mutating func jumpToLatest() {

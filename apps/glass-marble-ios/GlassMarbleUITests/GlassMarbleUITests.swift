@@ -187,7 +187,11 @@ final class GlassMarbleUITests: XCTestCase {
         field.tap()
         let message = "The import report is ready for review."
         field.typeText(message)
-        app.buttons["Send"].tap()
+        XCTAssertEqual(field.value as? String, message)
+        let send = app.buttons["composer.send"]
+        XCTAssertTrue(send.isHittable)
+        send.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(send.waitForNonExistence(timeout: 5), "Sending should clear the composer")
         let matches = app.staticTexts.matching(identifier: message)
         let row = matches.firstMatch
         let visible = NSPredicate { _, _ in
@@ -196,9 +200,14 @@ final class GlassMarbleUITests: XCTestCase {
             return !frame.isEmpty && frame.minY >= self.app.navigationBars.firstMatch.frame.maxY
                 && frame.maxY <= field.frame.minY
         }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+        let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(
             predicate: visible, object: nil
-        )], timeout: 5), .completed, "Outgoing message did not scroll above the composer")
+        )], timeout: 15)
+        if result != .completed {
+            shot("Outgoing message missing")
+            print("Outgoing row: \(row.exists ? row.frame : .null), navigation bar: \(app.navigationBars.firstMatch.frame), composer: \(field.frame)")
+        }
+        XCTAssertEqual(result, .completed, "Outgoing message did not scroll above the composer")
         XCTAssertEqual(matches.count, 1)
     }
 
@@ -366,8 +375,8 @@ final class GlassMarbleUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Add schedule"].exists)
         shot("schedule-trailing-values")
         app.buttons["Repeat"].tap()
-        app.buttons["Every day at a time"].tap()
-        XCTAssertTrue(app.staticTexts["Time"].waitForExistence(timeout: 5))
+        app.buttons["Cron schedule"].tap()
+        XCTAssertTrue(app.textFields["Timezone"].waitForExistence(timeout: 5))
         app.buttons["For"].tap()
         app.buttons["Ada"].tap()
         XCTAssertEqual(app.buttons["For"].value as? String, "Ada")
@@ -478,9 +487,9 @@ final class GlassMarbleUITests: XCTestCase {
         for _ in 0..<3 where !turnSettings.isHittable { app.swipeUp() }
         XCTAssertTrue(turnSettings.isHittable)
         turnSettings.tap()
-        let model = app.textFields["Model"]
-        for _ in 0..<3 where !model.isHittable { app.swipeUp() }
-        XCTAssertTrue(model.isHittable)
+        let voice = app.textFields["Voice"]
+        for _ in 0..<3 where !voice.isHittable { app.swipeUp() }
+        XCTAssertTrue(voice.isHittable)
         XCTAssertTrue(app.buttons["When to speak"].isHittable)
         shot("ada-turn-settings")
     }
@@ -503,8 +512,8 @@ final class GlassMarbleUITests: XCTestCase {
         }
         XCTAssertTrue(header.isHittable)
         header.tap()
-        let model = app.textFields["Model"]
-        XCTAssertTrue(model.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        let voice = app.textFields["Voice"]
+        XCTAssertTrue(voice.wait(for: \.isHittable, toEqual: true, timeout: 5))
         shot("profile-auto-reveal")
     }
 

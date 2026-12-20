@@ -979,7 +979,7 @@ final class MarbleScrollFollowTests: XCTestCase {
 
     func testSearchJumpPausesFollowingUntilUserReturnsToBottom() {
         var follow = MarbleScrollFollow()
-        follow.pauseForSearchJump()
+        follow.pauseFollowing()
         XCTAssertFalse(follow.following)
         follow.userMoved(distanceFromBottom: 0)
         XCTAssertTrue(follow.following)
@@ -995,7 +995,7 @@ final class MarbleScrollFollowTests: XCTestCase {
 
     func testJumpButtonHidesWhenLayoutReachesBottomWithoutUserMotion() {
         var follow = MarbleScrollFollow()
-        follow.pauseForSearchJump()
+        follow.pauseFollowing()
         follow.layoutMoved(distanceFromBottom: 400)
         XCTAssertTrue(follow.showJumpButton)
         follow.layoutMoved(distanceFromBottom: -4)

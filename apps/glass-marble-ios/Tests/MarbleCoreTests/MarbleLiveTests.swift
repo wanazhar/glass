@@ -216,6 +216,17 @@ final class MarbleLiveTests: XCTestCase {
 }
 
 extension MarbleLiveTests {
+    func testTLSProofRequiresTLSOnLoopbackHTTP() async throws {
+        let endpoint = try endpoint(token: nil)
+        try XCTSkipUnless(endpoint.baseURL.scheme == "http", "Requires a loopback HTTP fixture")
+        let route = MarbleRoute.tlsProof(nonce: MarbleTLSPin.nonce())
+        let request = try endpoint.request(path: route.path, query: route.query)
+        let (data, response) = try await session.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 400)
+        let reply = try JSONDecoder().decode([String: String].self, from: data)
+        XCTAssertEqual(reply["error"], "tls_only")
+    }
+
     /// The real pinning check: fetch the leaf certificate over TLS with
     /// openssl, hash it locally, then verify the host's proof with the token —
     /// the same Core code the app uses.
@@ -244,15 +255,6 @@ extension MarbleLiveTests {
             return XCTFail("openssl produced no certificate")
         }
         let observed = MarbleSHA256.hex(der)
-
-        // tls-proof over plain HTTP must refuse.
-        let http = URL(string: "http://\(host):\(port)")!
-        var plainRequest = URLRequest(
-            url: http.appendingPathComponent("api/tls-proof")
-        )
-        plainRequest.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (_, plainResponse) = try await session.data(for: plainRequest)
-        XCTAssertEqual((plainResponse as? HTTPURLResponse)?.statusCode, 400)
 
         // The proof itself, over TLS (system trust accepts the ts.net cert).
         var proofURL = URLComponents(url: url.appendingPathComponent("api/tls-proof"),

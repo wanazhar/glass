@@ -36,7 +36,7 @@ An assistant that only exists while a terminal is open is not always on. Marble
 is designed to be installed as a login service and left alone:
 
 ```text
-glass-marble install-service --host "$(tailscale ip -4)" --profile workspace --token-file ~/.marble-token
+glass-marble install-service --profile workspace
 ```
 
 That renders a systemd user unit on Linux or a LaunchAgent on macOS with exactly
@@ -44,6 +44,8 @@ the arguments you used interactively, then prints the two commands that enable
 it. Add `--write` to install it; without it nothing on disk changes, so the
 definition can be reviewed first. On Linux, `loginctl enable-linger "$USER"`
 keeps it running after you log out.
+To bind the service off loopback, provision a certificate and pass the host,
+token, and TLS options shown in [Self-hosting over Tailscale](#self-hosting-over-tailscale).
 
 ### Supervision, one instance, and honest health
 
@@ -1563,18 +1565,24 @@ without a second service.
 
 ## Self-hosting over Tailscale
 
-Marble binds loopback by default. To share it on your own tailnet:
+Marble binds loopback by default. Plain HTTP is available only on loopback.
+To share it directly on your tailnet, provision a certificate and use HTTPS:
 
 ```text
 printf '%s' "$(openssl rand -hex 32)" > ~/.marble-token
 chmod 600 ~/.marble-token
-glass-marble serve --host "$(tailscale ip -4)" --token-file ~/.marble-token
+glass-marble tls-cert --dir ~/.local/share/glass-marble/tls
+glass-marble serve --host "$(tailscale ip -4)" --token-file ~/.marble-token \
+  --tls-cert ~/.local/share/glass-marble/tls/cert.pem \
+  --tls-key ~/.local/share/glass-marble/tls/key.pem
 ```
 
 Rules the server enforces:
 
-- Serving off loopback without a token is refused at startup, and a token-less
-  listener still answers only loopback peers.
+- Non-loopback listeners require both a token and a TLS certificate and key.
+  They close plaintext connections before handling any request, including health
+  checks, SSE, and WebSocket upgrades. Use the HTTPS hostname covered by your
+  certificate. A token-less listener still answers only loopback peers.
 - Every request, including `/healthz`, login, logout, public webhook or shared
   page routes, server-sent events, and the terminal WebSocket upgrade, must carry
   exactly one valid `Host` header before routing. Missing, duplicate, malformed,
@@ -1647,11 +1655,12 @@ When the live document can still be loaded, the document being replaced is
 copied aside as a self-contained `product-state.replaced-<millis>.json`, so a
 restore is also reversible.
 
-If you need TLS, put Tailscale in front of the loopback listener instead of
-terminating TLS in Marble:
+Alternatively, use Tailscale Serve to terminate HTTPS in front of the loopback
+listener. Keep owner authentication enabled on the proxied listener and connect
+to the HTTPS URL Tailscale prints:
 
 ```text
-glass-marble serve --port 4783
+glass-marble serve --port 4783 --token-file ~/.marble-token
 tailscale serve --bg 4783
 ```
 
@@ -1741,8 +1750,8 @@ The iOS app lives in `apps/glass-marble-ios` and is built with Xcode, not Cargo.
   event stream open and the app posts local notifications for replies,
   approvals, and questions; without it, iOS grants only a short window for an
   already-running turn to settle.
-- `NSAllowsArbitraryLoads` is enabled because a self-hosted tailnet address is a
-  user-supplied plain-HTTP origin. Prefer `tailscale serve` if you want TLS.
+- The app requires HTTPS for remote Marble addresses, including tailnet
+  addresses. A local loopback address can still use plain HTTP.
 
 The project ships one shared scheme, `Glass Marble`, so Xcode and CI build the
 same target without a per-machine scheme. Pass

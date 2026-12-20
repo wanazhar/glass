@@ -453,7 +453,7 @@ struct ChangeHostView: View {
     var body: some View {
         Form {
             Section(header: MarbleSectionHeader("Host")) {
-                TextField("http://100.x.y.z:4783", text: $address)
+                TextField("https://marble.example.ts.net", text: $address)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)

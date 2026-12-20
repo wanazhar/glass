@@ -22,18 +22,20 @@ struct MarbleEndpoint: Equatable {
     enum ParseError: Error, Equatable {
         case empty
         case badScheme
+        case httpsRequired
         case missingHost
         case malformed
     }
 
-    /// Normalise what a person typed: trim, add `http://` when no scheme is
-    /// given, require http(s) and a host, drop any trailing slash so paths
+    /// Normalise what a person typed: trim, infer HTTPS except for loopback,
+    /// require a supported scheme and host, drop any trailing slash so paths
     /// join cleanly, and move an embedded token out of the URL exactly once.
     static func parse(_ input: String) -> Result<MarbleEndpoint, ParseError> {
         var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return .failure(.empty) }
-        if !text.contains("://") {
-            text = "http://" + text
+        let inferredScheme = !text.contains("://")
+        if inferredScheme {
+            text = "https://" + text
         }
         guard var components = URLComponents(string: text) else {
             return .failure(.malformed)
@@ -44,6 +46,11 @@ struct MarbleEndpoint: Equatable {
         }
         guard let host = components.host, !host.isEmpty else {
             return .failure(.missingHost)
+        }
+        if inferredScheme && isLoopback(host) {
+            components.scheme = "http"
+        } else if scheme == "http" && !isLoopback(host) {
+            return .failure(.httpsRequired)
         }
         while components.path.hasSuffix("/"), components.path.count > 1 {
             components.path.removeLast()
@@ -60,17 +67,40 @@ struct MarbleEndpoint: Equatable {
         return .success(MarbleEndpoint(baseURL: url, token: embeddedToken))
     }
 
-    /// The same endpoint on another scheme (used to retry an https:// probe
-    /// over http:// when the host turns out to serve plain HTTP).
+    static func isAllowedTransport(_ url: URL) -> Bool {
+        guard let host = url.host, !host.isEmpty else { return false }
+        return url.scheme == "https" || (url.scheme == "http" && isLoopback(host))
+    }
+
+    static func allowsRedirect(from source: URL?, to destination: URL?) -> Bool {
+        guard let source, let destination, isAllowedTransport(destination) else { return false }
+        let defaultPort = source.scheme == "https" ? 443 : 80
+        return source.scheme == destination.scheme
+            && source.host?.lowercased() == destination.host?.lowercased()
+            && (source.port ?? defaultPort) == (destination.port ?? defaultPort)
+    }
+
+    private static func isLoopback(_ host: String) -> Bool {
+        let host = host.lowercased()
+        if ["localhost", "localhost.", "::1", "[::1]"].contains(host) { return true }
+        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
+        return octets.count == 4 && octets.first == "127"
+            && octets.allSatisfy { octet in
+                octet.utf8.allSatisfy { (48...57).contains($0) } && UInt8(octet) != nil
+            }
+    }
+
+    /// The same endpoint on an allowed scheme, without credentials.
     func with(scheme: String) -> MarbleEndpoint? {
         guard var components = URLComponents(
             url: baseURL,
             resolvingAgainstBaseURL: false
         ) else { return nil }
         components.scheme = scheme
-        guard let url = components.url else { return nil }
+        guard let url = components.url, Self.isAllowedTransport(url) else { return nil }
         var copy = self
         copy.baseURL = url
+        copy.token = nil
         return copy
     }
 
@@ -114,7 +144,7 @@ struct MarbleEndpoint: Equatable {
         body: Data? = nil,
         acceptsEventStream: Bool = false
     ) throws -> URLRequest {
-        guard let url = url(path: path, query: query) else {
+        guard let url = url(path: path, query: query), Self.isAllowedTransport(url) else {
             throw MarbleClientError.invalidURL
         }
         var request = URLRequest(url: url)

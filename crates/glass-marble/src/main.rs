@@ -81,7 +81,7 @@ enum Commands {
         /// Core desktop agent socket. Defaults to the host user's Glass Core socket.
         #[arg(long, value_name = "PATH")]
         desktop_socket: Option<PathBuf>,
-        /// PEM certificate chain; with --tls-key the port also serves HTTPS.
+        /// PEM certificate chain for HTTPS; required with --tls-key off loopback.
         #[arg(long, value_name = "PATH", requires = "tls_key")]
         tls_cert: Option<PathBuf>,
         /// PEM private key for --tls-cert.
@@ -445,6 +445,31 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
                 .into(),
         ));
     }
+    if !is_loopback(host) && (tls_cert.is_none() || tls_key.is_none()) {
+        return Err(MarbleError::Protocol(
+            "HTTPS is required off loopback: configure --tls-cert and --tls-key".into(),
+        ));
+    }
+    let tls_identity = match (&tls_cert, &tls_key) {
+        (Some(cert), Some(key)) => {
+            let identity =
+                glass_marble::tls::load_identity(cert, key).map_err(MarbleError::Protocol)?;
+            tracing::info!(
+                cert_sha256 = %identity.leaf_sha256_hex(),
+                cert = %cert.display(),
+                "configured HTTPS"
+            );
+            Some(Arc::new(identity))
+        }
+        _ => None,
+    };
+    let listener = TcpListener::bind((host, port)).map_err(MarbleError::Io)?;
+    let address = listener.local_addr().map_err(MarbleError::Io)?;
+    if !is_loopback(&address.ip().to_string()) && (tls_identity.is_none() || token.is_none()) {
+        return Err(MarbleError::Protocol(
+            "off-loopback listeners require --tls-cert, --tls-key, and an owner token".into(),
+        ));
+    }
     // One instance per data directory: two servers would each write the whole
     // document from their own memory and silently overwrite each other's turns.
     let lock = DataDirLock::acquire(data_dir)?;
@@ -799,10 +824,7 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     // The workspace's own crates, read once at startup: which crate owns a
     // behaviour is a question about the manifest, not about a file path.
     let crate_map = glass_marble::CrateMap::load(cwd);
-    let listener = TcpListener::bind((host, port)).map_err(MarbleError::Io)?;
-    if let Ok(address) = listener.local_addr() {
-        prism.set_oauth_redirect_port(address.port());
-    }
+    prism.set_oauth_redirect_port(address.port());
     // A DNS name used as the bind address is already an operator-configured
     // ingress identity. Trust that exact name as well as the socket address it
     // resolved to; IP literals and loopback are already implicit.
@@ -833,21 +855,16 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
     server.recover_cli_sessions();
     prism.resume_held();
     prism.resume_councils();
-    let server = match (tls_cert, tls_key) {
-        (Some(cert), Some(key)) => {
-            let identity =
-                glass_marble::tls::load_identity(&cert, &key).map_err(MarbleError::Protocol)?;
-            tracing::info!(
-                cert_sha256 = %identity.leaf_sha256_hex(),
-                cert = %cert.display(),
-                "serving HTTPS on the same port"
-            );
-            server.with_tls(Arc::new(identity))
-        }
-        _ => server,
+    let scheme = if tls_identity.is_some() {
+        "https"
+    } else {
+        "http"
     };
-    let address = server.local_addr();
-    println!("glass-marble listening on http://{address}");
+    let server = match tls_identity {
+        Some(identity) => server.with_tls(identity),
+        None => server,
+    };
+    println!("glass-marble listening on {scheme}://{address}");
     println!("pid: {}", std::process::id());
     println!("workspace: {}", cwd.display());
     println!("data: {}", data_dir.display());
@@ -886,12 +903,12 @@ fn serve(cli: &Cli, options: ServeOptions<'_>) -> Result<(), MarbleError> {
         };
         println!("notify:   {channels}");
     }
-    if let Some(tailnet) = tailscale_ipv4() {
-        println!("tailnet:  http://{tailnet}:{}", address.port());
-    } else {
+    if is_loopback(&address.ip().to_string()) {
         println!(
-            "tailnet:  bind --host to this machine's Tailscale address to share it over Tailscale"
+            "tailnet:  use Tailscale Serve for HTTPS, or configure TLS and bind to the Tailscale address"
         );
+    } else if let Some(tailnet) = tailscale_ipv4() {
+        println!("tailnet:  https://{tailnet}:{}", address.port());
     }
     if let Some(desktop) = &desktop {
         desktop.ensure_background();

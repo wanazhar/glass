@@ -1936,6 +1936,29 @@ impl MarbleServer {
         )
     }
 
+    fn secure_session_cookie(&self, head: &RequestHead, peer: &str, tls: bool) -> bool {
+        if tls {
+            return true;
+        }
+        if !self.host_allowlist.listener_ip.is_loopback() || !is_loopback_peer(peer) {
+            return false;
+        }
+        let Ok(Some(origin)) = exactly_one_header(head, "origin") else {
+            return false;
+        };
+        let Some((true, host, port)) = parse_origin(origin) else {
+            return false;
+        };
+        !host.is_loopback()
+            && self.host_allowlist.origin_allowed(origin, false)
+            && self
+                .host_allowlist
+                .request_host(head)
+                .is_some_and(|(request_host, request_port)| {
+                    request_host == host && request_port.unwrap_or(443) == port
+                })
+    }
+
     fn handle_request_from_bytes(
         &self,
         head: &RequestHead,
@@ -2021,22 +2044,32 @@ impl MarbleServer {
                 snapshot.presence.document(&snapshot),
                 snapshot.presence.recovered_tasks,
             );
-            let runtime = presence.get("runtime").cloned().unwrap_or(Value::Null);
+            let mut runtime = presence.get("runtime").cloned().unwrap_or(Value::Null);
             let runtime_ok = runtime.get("health").and_then(Value::as_str) == Some("ok");
+            let authenticated = self.policy.authorize(head);
             let persist_error = crate::store::last_persist_error();
             let healthy = runtime_ok && persist_error.is_none();
+            if !authenticated && let Some(runtime) = runtime.as_object_mut() {
+                runtime.remove("lastError");
+            }
             // Storage health is probed where it is reported: a cached answer
             // can neither show a write failure promptly nor ever witness the
             // recovery that makes the host healthy again. These are plain
             // filesystem metadata reads on the local data directory — they share
             // no lock with turn work, so they cannot stall behind a turn.
             let storage = match self.store.as_deref() {
-                Some(store) => json!({
-                    "path": store.data_dir().map(|dir| dir.display().to_string()),
-                    "document": store.document_exists(),
-                    "backup": store.backup_status(),
-                    "quarantined": store.quarantined_count(),
-                }),
+                Some(store) => {
+                    let mut backup = store.backup_status();
+                    if !authenticated {
+                        backup["newest"] = Value::Null;
+                    }
+                    json!({
+                        "path": authenticated.then(|| store.data_dir()).flatten().map(|dir| dir.display().to_string()),
+                        "document": store.document_exists(),
+                        "backup": backup,
+                        "quarantined": store.quarantined_count(),
+                    })
+                }
                 None => Value::Null,
             };
             return Response::json(
@@ -2061,7 +2094,7 @@ impl MarbleServer {
                     "recoveredTasks": recovered,
                     "runtime": runtime,
                     "storage": storage,
-                    "lastPersistError": persist_error,
+                    "lastPersistError": persist_error.map(|error| if authenticated { error } else { "State persistence failed".into() }),
                 }),
             );
         }
@@ -2069,7 +2102,11 @@ impl MarbleServer {
             if !self.browser_mutation_allowed(head, transport_tls) {
                 return Response::error(403, "cross_origin_request");
             }
-            return self.login(body, peer);
+            return self.login(
+                body,
+                peer,
+                self.secure_session_cookie(head, peer, transport_tls),
+            );
         }
         if head.method == "POST" && path == "/api/logout" {
             if !self.browser_mutation_allowed(head, transport_tls) {
@@ -2077,7 +2114,7 @@ impl MarbleServer {
             }
             return Response::json(200, json!({"ok": true})).with_header(
                 "Set-Cookie",
-                "marble_token=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0",
+                session_cookie("", 0, self.secure_session_cookie(head, peer, transport_tls)),
             );
         }
         if head.method == "GET"
@@ -7089,7 +7126,7 @@ impl MarbleServer {
         }
     }
 
-    fn login(&self, body: &str, peer: &str) -> Response {
+    fn login(&self, body: &str, peer: &str, secure_cookie: bool) -> Response {
         if !self.policy.requires_token() {
             return Response::json(200, json!({"ok": true, "required": false}));
         }
@@ -7116,10 +7153,8 @@ impl MarbleServer {
             return Response::error(401, "unauthorized");
         }
         self.login.record_success(peer);
-        Response::json(200, json!({"ok": true, "required": true})).with_header(
-            "Set-Cookie",
-            format!("{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000"),
-        )
+        Response::json(200, json!({"ok": true, "required": true}))
+            .with_header("Set-Cookie", session_cookie(token, 2592000, secure_cookie))
     }
 
     /// Product document. `lean` keeps the structure but omits the transcript, so
@@ -13145,6 +13180,13 @@ This turn retries stopped work. Use every captured teammate result below instead
     }
 
     pub fn serve(self) -> std::io::Result<()> {
+        let tls_required = !is_loopback_peer(&self.listener.local_addr()?.ip().to_string());
+        if tls_required && (self.tls.is_none() || !self.policy.requires_token()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "off-loopback listeners require --tls-cert, --tls-key, and an owner token",
+            ));
+        }
         let server = Arc::new(self);
         crate::email::spawn_email_channel_poller(AsyncChannelAdmission::new(
             Arc::clone(&server.state),
@@ -13251,6 +13293,9 @@ This turn retries stopped work. Use every captured teammate result below instead
             };
             if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                 active.fetch_sub(1, Ordering::SeqCst);
+                if tls_required {
+                    continue;
+                }
                 // Refusing here is honest: accepting the socket and queueing it
                 // would only move the queue into the kernel and hold a thread.
                 let peer = stream
@@ -13296,13 +13341,13 @@ This turn retries stopped work. Use every captured teammate result below instead
             let server = Arc::clone(&server);
             std::thread::spawn(move || {
                 let _guard = guard;
-                let _ = server.serve_connection(stream);
+                let _ = server.serve_connection(stream, tls_required);
             });
         }
         Ok(())
     }
 
-    fn serve_connection(&self, mut stream: TcpStream) -> std::io::Result<()> {
+    fn serve_connection(&self, mut stream: TcpStream, tls_required: bool) -> std::io::Result<()> {
         let _ = stream.set_nodelay(true);
         let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
@@ -13343,6 +13388,9 @@ This turn retries stopped work. Use every captured teammate result below instead
                 &peer,
                 true,
             );
+        }
+        if tls_required {
+            return Ok(());
         }
         self.serve_stream(IoBuf::new(stream), &peer, false)
     }
@@ -13412,6 +13460,14 @@ This turn retries stopped work. Use every captured teammate result below instead
                     );
                 }
             };
+            if !tls && plaintext_secret_disallowed(&head, &body, peer) {
+                self.log_request(peer, head_bytes.len(), &head, 403, started, tls);
+                return write_response(
+                    &mut conn,
+                    confidential_response(Response::error(403, "secret_needs_https")),
+                    false,
+                );
+            }
             if head.method == "GET" && head.path() == "/api/events" {
                 let authorized = self.policy.authorize(&head);
                 if !authorized {
@@ -13440,8 +13496,6 @@ This turn retries stopped work. Use every captured teammate result below instead
             }
             let response = if head.method == "GET" && head.path() == "/api/tls-proof" {
                 self.tls_proof(&head, tls)
-            } else if !tls && carries_secret(&head, &body) {
-                confidential_response(Response::error(403, "secret_needs_https"))
             } else {
                 self.handle_request_from_bytes(&head, &body, Some(&raw_body), peer, tls)
             };
@@ -13839,20 +13893,23 @@ fn read_body(
     head: &RequestHead,
     max_bytes: usize,
 ) -> std::io::Result<BodyRead> {
-    let chunked = head
-        .header("transfer-encoding")
-        .map(|value| {
-            value
-                .split(',')
-                .any(|token| token.trim().eq_ignore_ascii_case("chunked"))
-        })
-        .unwrap_or(false);
-    if chunked {
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid body framing");
+    let encoding = exactly_one_header(head, "transfer-encoding").map_err(|()| invalid())?;
+    let length = exactly_one_header(head, "content-length").map_err(|()| invalid())?;
+    if let Some(encoding) = encoding {
+        if length.is_some() || !encoding.eq_ignore_ascii_case("chunked") {
+            return Err(invalid());
+        }
         return read_chunked_body(reader, max_bytes);
     }
-    let content_length = head
-        .header("content-length")
-        .and_then(|value| value.trim().parse::<usize>().ok())
+    let content_length = length
+        .map(|value| {
+            if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(invalid());
+            }
+            value.parse::<usize>().map_err(|_| invalid())
+        })
+        .transpose()?
         .unwrap_or(0);
     if content_length > max_bytes {
         return Ok(BodyRead::TooLarge);
@@ -13867,11 +13924,14 @@ fn read_body(
 fn read_chunked_body(reader: &mut impl BufRead, max_bytes: usize) -> std::io::Result<BodyRead> {
     let mut body = Vec::new();
     loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 {
-            return Ok(BodyRead::Bytes(body));
+        let line = read_chunk_line(reader, MAX_HEAD_BYTES)?;
+        let size_text = line.split(';').next().unwrap_or_default();
+        if size_text.is_empty() || !size_text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "a chunk size is hexadecimal",
+            ));
         }
-        let size_text = line.trim().split(';').next().unwrap_or_default().trim();
         let size = usize::from_str_radix(size_text, 16).map_err(|_| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -13881,15 +13941,17 @@ fn read_chunked_body(reader: &mut impl BufRead, max_bytes: usize) -> std::io::Re
         if size == 0 {
             // Trailer fields carry nothing here, but they still end at a blank
             // line and must be consumed before the next request on this socket.
+            let mut remaining = MAX_HEAD_BYTES;
             loop {
-                let mut trailer = String::new();
-                if reader.read_line(&mut trailer)? == 0 || trailer.trim().is_empty() {
+                let trailer = read_chunk_line(reader, remaining)?;
+                if trailer.is_empty() {
                     break;
                 }
+                remaining -= trailer.len() + 2;
             }
             return Ok(BodyRead::Bytes(body));
         }
-        if body.len() + size > max_bytes {
+        if size > max_bytes - body.len() {
             return Ok(BodyRead::TooLarge);
         }
         let start = body.len();
@@ -13904,6 +13966,19 @@ fn read_chunked_body(reader: &mut impl BufRead, max_bytes: usize) -> std::io::Re
             ));
         }
     }
+}
+
+fn read_chunk_line(reader: &mut impl BufRead, limit: usize) -> std::io::Result<String> {
+    let mut line = String::new();
+    reader.take(limit as u64).read_line(&mut line)?;
+    if !line.ends_with("\r\n") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid or oversized chunk metadata",
+        ));
+    }
+    line.truncate(line.len() - 2);
+    Ok(line)
 }
 
 /// One connection's buffered reader plus writer, so plain TCP and
@@ -14560,7 +14635,21 @@ fn models_text(models: &Value) -> String {
     text
 }
 
-/// A secret answer, which must never travel over plain HTTP.
+fn session_cookie(token: &str, max_age: u32, secure: bool) -> String {
+    let secure = if secure { "; Secure" } else { "" };
+    format!(
+        "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}"
+    )
+}
+
+/// A payload restricted to TLS. Owner authentication keeps its existing HTTP compatibility.
+fn plaintext_secret_disallowed(head: &RequestHead, body: &str, peer: &str) -> bool {
+    carries_secret(head, body)
+        || (!is_loopback_peer(peer)
+            && (auth_kind(head) != "none"
+                || (head.method == "POST" && head.path() == "/api/login")))
+}
+
 fn carries_secret(head: &RequestHead, body: &str) -> bool {
     if head.method != "POST" {
         return false;
@@ -15873,6 +15962,36 @@ mod tests {
         .line();
         assert!(truncated.contains(&"x".repeat(60)));
         assert!(!truncated.contains(&"x".repeat(61)));
+    }
+
+    #[test]
+    fn request_body_reader_requires_bounded_unambiguous_framing() {
+        let head = RequestHead::new("POST", "/example").with_header("transfer-encoding", "chunked");
+        let mut body = &b"4\r\ntext\r\n0\r\n\r\n"[..];
+        assert!(
+            matches!(read_body(&mut body, &head, 4), Ok(BodyRead::Bytes(body)) if body == b"text")
+        );
+        let mut body = &b"4\r\ntext\r\n0\r\n\r\n"[..];
+        assert!(matches!(
+            read_body(&mut body, &head, 3),
+            Ok(BodyRead::TooLarge)
+        ));
+        let head = head.with_header("content-length", "4");
+        assert!(read_body(&mut body, &head, 4).is_err());
+        assert!(read_chunk_line(&mut &b"abcd\r\n"[..], 5).is_err());
+    }
+
+    #[test]
+    fn plaintext_owner_authentication_is_loopback_only() {
+        let login = RequestHead::new("POST", "/api/login");
+        let events =
+            RequestHead::new("GET", "/api/events").with_header("cookie", "marble_token=test");
+        let terminal =
+            RequestHead::new("GET", "/api/terminal/ws").with_header("authorization", "Bearer test");
+        for request in [&login, &events, &terminal] {
+            assert!(plaintext_secret_disallowed(request, "", "192.0.2.1"));
+            assert!(!plaintext_secret_disallowed(request, "", "127.0.0.1"));
+        }
     }
 
     #[test]

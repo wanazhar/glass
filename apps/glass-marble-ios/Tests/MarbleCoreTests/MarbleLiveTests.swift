@@ -207,7 +207,7 @@ final class MarbleLiveTests: XCTestCase {
     }
 
     func testUnusedPortIsUnreachable() async throws {
-        let (verdict, _) = await probe(host: "http://100.98.115.95:4799", token: token)
+        let (verdict, _) = await probe(host: "https://100.98.115.95:4799", token: token)
         guard case .unreachable(let message) = verdict else {
             return XCTFail("expected .unreachable, got \(verdict.message)")
         }

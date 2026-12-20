@@ -63,7 +63,7 @@ struct MarbleOnboardingView: View {
             Section {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Host").font(.subheadline.weight(.semibold))
-                    TextField("Host URL", text: $address, prompt: Text(verbatim: "http://100.x.y.z:4783"))
+                    TextField("Host URL", text: $address, prompt: Text(verbatim: "https://marble.example.ts.net"))
                         .focused($focusedField, equals: .host)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -179,9 +179,9 @@ enum MarbleProbe {
         case .failure(let reason):
             let hint = switch reason {
             case .empty: "Enter the host address first."
-            case .badScheme: "Only http or https addresses work — for example http://100.64.0.5:4783."
+            case .badScheme, .httpsRequired: "Use an HTTPS address for a remote host — for example https://marble.example.ts.net."
             case .missingHost, .malformed:
-                "That does not look like a host address — for example http://100.64.0.5:4783."
+                "That does not look like a host address — for example https://marble.example.ts.net."
             }
             return (.unreachable(hint), nil)
         case .success(var endpoint):
@@ -207,8 +207,7 @@ enum MarbleProbe {
                     // through to the ordinary probe.
                 }
             }
-            // Same plumbing the Linux live tests exercise. The closures take
-            // the endpoint because the probe may retry over http://.
+            // The probe may retry a loopback host over HTTP without credentials.
             return await MarbleOnboardingEvaluator.probe(
                 endpoint: endpoint,
                 health: { try await MarbleClient(endpoint: $0).health() },

@@ -154,8 +154,8 @@ enum MarbleOnboardingEvaluator {
     /// tests: fetch health, fetch state, fold both into one verdict. The
     /// caller supplies the network calls so the iOS client and the Linux
     /// test client can each use their own transport. Both closures take the
-    /// endpoint to call, so the probe can retry a failed https:// health
-    /// check over plain http:// before judging.
+    /// endpoint to call, so the probe can retry a loopback health check
+    /// over HTTP without credentials before judging.
     static func probe(
         endpoint: MarbleEndpoint,
         health: (MarbleEndpoint) async throws -> MarbleHealth,

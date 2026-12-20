@@ -18,12 +18,9 @@ final class MarbleClient: @unchecked Sendable {
         configuration.httpCookieAcceptPolicy = .always
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.urlCache = nil
-        let delegate: URLSessionDelegate? =
-            endpoint.baseURL.scheme == "https"
-                ? MarblePinnedSessionDelegate() : nil
         session = URLSession(
             configuration: configuration,
-            delegate: delegate,
+            delegate: MarblePinnedSessionDelegate(),
             delegateQueue: nil
         )
         let ephemeral = URLSessionConfiguration.ephemeral
@@ -33,7 +30,7 @@ final class MarbleClient: @unchecked Sendable {
         ephemeral.httpShouldSetCookies = false
         answerSession = URLSession(
             configuration: ephemeral,
-            delegate: endpoint.baseURL.scheme == "https" ? MarblePinnedSessionDelegate() : nil,
+            delegate: MarblePinnedSessionDelegate(),
             delegateQueue: nil
         )
     }

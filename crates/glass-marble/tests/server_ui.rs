@@ -7,7 +7,7 @@ use glass_marble::{
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -507,7 +507,9 @@ fn token_protected_state_requires_login_and_accepts_the_cookie() {
         response
             .headers
             .iter()
-            .any(|(name, value)| name == "Set-Cookie" && value.contains("marble_token=s3cret"))
+            .any(|(name, value)| name == "Set-Cookie"
+                && value.contains("marble_token=s3cret")
+                && !value.contains("; Secure"))
     );
 
     let authorized = server.handle_request(
@@ -515,6 +517,52 @@ fn token_protected_state_requires_login_and_accepts_the_cookie() {
         "",
     );
     assert_eq!(authorized.status, 200);
+}
+
+#[test]
+fn a_token_host_keeps_private_storage_paths_out_of_public_health() {
+    let directory = std::env::temp_dir();
+    let server = MarbleServer::new(MarbleServerParts {
+        listener: TcpListener::bind("127.0.0.1:0").unwrap(),
+        state: Arc::new(Mutex::new(test_state())),
+        store: Some(Arc::new(StateStore::in_data_dir(&directory))),
+        approvals: ApprovalInbox::default(),
+        events: EventBus::default(),
+        turn_tx: TurnSender::detached(),
+        steer_tx: mpsc::channel().0,
+        policy: AccessPolicy::new(Some("test-token".into())),
+        cancels: CancelRegistry::default(),
+    });
+    let head = RequestHead::new("GET", "/healthz");
+    let public: Value = serde_json::from_str(&server.handle_request(&head, "").body).unwrap();
+    assert!(public["storage"]["path"].is_null());
+    assert!(public["runtime"].get("lastError").is_none());
+    let head = head.with_header("authorization", "Bearer test-token");
+    let owner: Value = serde_json::from_str(&server.handle_request(&head, "").body).unwrap();
+    assert_eq!(owner["storage"]["path"], json!(directory.to_str()));
+    assert!(owner["runtime"].get("lastError").is_some());
+}
+
+#[test]
+fn https_reverse_proxy_origin_sets_secure_session_cookie() {
+    let server = server_with(
+        test_state(),
+        ApprovalInbox::default(),
+        EventBus::default(),
+        AccessPolicy::new(Some("test-token".into())),
+    )
+    .with_allowed_hosts(vec!["marble.example".into()]);
+    let login = RequestHead::new("POST", "/api/login")
+        .with_header("host", "marble.example")
+        .with_header("origin", "https://marble.example");
+    let response = server.handle_request_from(&login, r#"{"token":"test-token"}"#, "127.0.0.1");
+    assert_eq!(response.status, 200);
+    assert!(
+        response
+            .headers
+            .iter()
+            .any(|(name, value)| name == "Set-Cookie" && value.ends_with("; Secure"))
+    );
 }
 
 #[test]
@@ -4557,14 +4605,34 @@ fn openssl_cli() -> bool {
 
 /// One request/response over TLS via the openssl CLI.
 fn tls_get(port: u16, path: &str) -> String {
-    let output = Command::new("sh")
-        .arg("-c")
-        .arg(format!(
-            "printf 'GET {path} HTTP/1.1\\r\\nHost: localhost:{port}\\r\\nConnection: close\\r\\n\\r\\n' | \
-             openssl s_client -connect 127.0.0.1:{port} -quiet -servername localhost 2>/dev/null"
-        ))
-        .output()
+    tls_request(
+        port,
+        &format!("GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"),
+    )
+}
+
+fn tls_request(port: u16, request: &str) -> String {
+    let mut child = Command::new("openssl")
+        .args([
+            "s_client",
+            "-connect",
+            &format!("127.0.0.1:{port}"),
+            "-quiet",
+            "-servername",
+            "localhost",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
     String::from_utf8_lossy(&output.stdout).to_string()
 }
 
@@ -4604,7 +4672,7 @@ fn tls_and_plain_http_share_one_port() {
         .output()
         .unwrap();
     assert!(status.status.success(), "{:?}", status.stderr);
-    let identity = glass_marble::tls::load_identity(&cert, &key).unwrap();
+    let identity = Arc::new(glass_marble::tls::load_identity(&cert, &key).unwrap());
     let leaf = identity.leaf_sha256_hex();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -4619,7 +4687,7 @@ fn tls_and_plain_http_share_one_port() {
         policy: AccessPolicy::new(Some("tokentest".into())),
         cancels: CancelRegistry::default(),
     })
-    .with_tls(Arc::new(identity));
+    .with_tls(Arc::clone(&identity));
     std::thread::spawn(move || {
         let _ = server.serve();
     });
@@ -4670,6 +4738,41 @@ fn tls_and_plain_http_share_one_port() {
     assert_eq!(body["certSha256"], serde_json::json!(leaf));
     let expected = glass_marble::tls::tls_proof("tokentest", &nonce, &leaf);
     assert_eq!(body["proof"], serde_json::json!(expected));
+
+    let listener = TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = MarbleServer::new(MarbleServerParts {
+        listener,
+        state: Arc::new(Mutex::new(ProductState::default())),
+        store: None,
+        approvals: ApprovalInbox::default(),
+        events: EventBus::default(),
+        turn_tx: TurnSender::detached(),
+        steer_tx: mpsc::channel().0,
+        policy: AccessPolicy::new(Some("tokentest".into())),
+        cancels: CancelRegistry::default(),
+    });
+    std::thread::spawn(move || server.with_tls(identity).serve().unwrap());
+    let mut stream = connect(port);
+    stream
+        .write_all(
+            format!("GET /healthz HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .unwrap();
+    let mut plain = String::new();
+    let _ = stream.read_to_string(&mut plain);
+    assert!(plain.is_empty(), "{plain}");
+    let login_body = r#"{"token":"tokentest"}"#;
+    let login = tls_request(
+        port,
+        &format!(
+            "POST /api/login HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: https://localhost:{port}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{login_body}",
+            login_body.len()
+        ),
+    );
+    assert!(login.starts_with("HTTP/1.1 200"), "{login}");
+    assert!(login.lines().any(|line| line.starts_with("Set-Cookie: marble_token=") && line.ends_with("; Secure")), "{login}");
 
     let _ = std::fs::remove_dir_all(&root);
 }

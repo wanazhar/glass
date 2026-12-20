@@ -2140,12 +2140,8 @@ fn version_major(value: &str) -> Option<u64> {
 }
 
 fn parse_age_seconds(last_verified_at: &str, now_epoch_seconds: i64) -> Option<i64> {
-    let timestamp = last_verified_at.parse::<jiff::Timestamp>().ok()?;
-    Some(
-        now_epoch_seconds
-            .saturating_sub(timestamp.as_second())
-            .max(0),
-    )
+    let timestamp = parse_rfc3339_epoch_seconds(last_verified_at)?;
+    Some(now_epoch_seconds.saturating_sub(timestamp).max(0))
 }
 
 fn path_matches(pattern: &str, path: &str) -> bool {
@@ -2493,10 +2489,55 @@ fn validate_public_text(path: &str, value: &str) -> Result<(), KnowledgeValidati
 }
 fn validate_timestamp(path: &str, value: &str) -> Result<(), KnowledgeValidationError> {
     validate_text(path, value, MAX_TIMESTAMP_BYTES, false)?;
-    value.parse::<jiff::Timestamp>().map_err(|error| {
-        KnowledgeValidationError::new(path, format!("must be RFC3339: {error}"))
-    })?;
-    Ok(())
+    parse_rfc3339_epoch_seconds(value)
+        .map(|_| ())
+        .ok_or_else(|| KnowledgeValidationError::new(path, "must be RFC3339"))
+}
+
+fn parse_rfc3339_epoch_seconds(value: &str) -> Option<i64> {
+    let (datetime, mut suffix) = value.split_at_checked(19)?;
+    let bytes = datetime.as_bytes();
+    if !matches!(
+        [bytes[4], bytes[7], bytes[10], bytes[13], bytes[16]],
+        [b'-', b'-', b'T' | b't' | b' ', b':', b':']
+    ) {
+        return None;
+    }
+    let datetime = datetime.parse::<jiff::civil::DateTime>().ok()?;
+    if let Some(fraction) = suffix.strip_prefix('.') {
+        suffix = fraction.trim_start_matches(|c: char| c.is_ascii_digit());
+        if suffix.len() == fraction.len() {
+            return None;
+        }
+    }
+    let offset_seconds = match suffix {
+        "Z" | "z" => 0,
+        _ => {
+            let (sign, offset) = if let Some(offset) = suffix.strip_prefix('+') {
+                (1, offset)
+            } else {
+                (-1, suffix.strip_prefix(['-', '−'])?)
+            };
+            let [
+                h1 @ b'0'..=b'2',
+                h2 @ b'0'..=b'9',
+                b':',
+                m1 @ b'0'..=b'5',
+                m2 @ b'0'..=b'9',
+            ] = *offset.as_bytes()
+            else {
+                return None;
+            };
+            let hours = (h1 - b'0') * 10 + (h2 - b'0');
+            if hours > 23 {
+                return None;
+            }
+            let minutes = (m1 - b'0') * 10 + (m2 - b'0');
+            sign * (i64::from(hours) * 3600 + i64::from(minutes) * 60)
+        }
+    };
+    let epoch = jiff::civil::date(1970, 1, 1).at(0, 0, 0, 0);
+    Some(datetime.duration_since(epoch).as_secs() - offset_seconds)
 }
 
 fn validate_invalidation(
@@ -2647,6 +2688,40 @@ impl std::error::Error for KnowledgeValidationError {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn knowledge_timestamps_require_rfc3339() {
+        for value in [
+            "2026-12-20T12:34Z",
+            "20261220T123456Z",
+            "2026-12-20T12:34:56+0130",
+            "2026-12-20T12:34:56+01:30:15",
+            "2026-12-20T12:34:56,123Z",
+            "2026-02-30T12:34:56Z",
+            "2026-12-20T12:34:56+24:00",
+        ] {
+            let error = validate_timestamp("source.observedAt", value).unwrap_err();
+            assert_eq!(error.path, "source.observedAt", "{value}");
+        }
+        for value in [
+            "2026-12-20T12:34:56Z",
+            "2026-12-20t12:34:56z",
+            "2026-12-20 12:34:56.123456789123+01:30",
+            "2026-12-20T12:34:56−01:30",
+            "2016-12-31T23:59:60Z",
+        ] {
+            assert!(
+                validate_timestamp("source.observedAt", value).is_ok(),
+                "{value}"
+            );
+        }
+        assert_eq!(parse_age_seconds("1970-01-01T01:00:00+01:00", 10), Some(10));
+        assert_eq!(
+            parse_age_seconds("1969-12-31T22:59:59.99−01:00", 10),
+            Some(11)
+        );
+        assert_eq!(parse_age_seconds("1970-01-01T00:00Z", 10), None);
+    }
+
     #[test]
     fn lookup_options_propagate_live_portability_without_defaults() {
         let corpus: Value = serde_json::from_str(include_str!(

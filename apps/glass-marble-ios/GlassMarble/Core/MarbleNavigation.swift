@@ -336,6 +336,10 @@ public struct MarbleScrollFollow: Sendable, Equatable {
 
     public var showJumpButton: Bool { !following && !atBottom }
 
+    static func needsOutgoingReveal(rowY: Double?, visibleTopY: Double) -> Bool {
+        rowY.map { $0 < visibleTopY } ?? true
+    }
+
     mutating func pauseFollowing() { following = false }
 
     /// Tapping the button re-arms following and scrolls.

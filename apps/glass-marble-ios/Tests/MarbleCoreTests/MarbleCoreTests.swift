@@ -963,6 +963,13 @@ final class MarbleNavigationTests: XCTestCase {
 }
 
 final class MarbleScrollFollowTests: XCTestCase {
+    func testOutgoingRevealOnlyForMissingRowsOrRowsAboveViewport() {
+        XCTAssertTrue(MarbleScrollFollow.needsOutgoingReveal(rowY: nil, visibleTopY: 100))
+        XCTAssertTrue(MarbleScrollFollow.needsOutgoingReveal(rowY: 99, visibleTopY: 100))
+        XCTAssertFalse(MarbleScrollFollow.needsOutgoingReveal(rowY: 100, visibleTopY: 100))
+        XCTAssertFalse(MarbleScrollFollow.needsOutgoingReveal(rowY: 105, visibleTopY: 100))
+    }
+
     func testFollowsWhenAtBottom() {
         var follow = MarbleScrollFollow()
         follow.userMoved(distanceFromBottom: 0)

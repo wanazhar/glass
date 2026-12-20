@@ -819,8 +819,8 @@ private struct MarbleJumpTimeline: View {
                     if let footer { footer() }
                     MarbleTranscriptEnd(rowSpacing: MarbleTranscriptSpacing.progress, bottomPadding: 16)
                 }
-                .marbleHistoryScrollTargets()
-                .padding([.horizontal, .top], 16)
+                .padding(.horizontal, 16)
+                .marbleHistoryScrollTargets(topPadding: 16)
                 .frame(maxWidth: 820)
                 .frame(maxWidth: .infinity)
             }

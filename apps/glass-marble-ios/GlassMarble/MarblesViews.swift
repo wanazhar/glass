@@ -155,9 +155,8 @@ struct EveryoneHistoryView: View {
                 MarbleInlineNeedsYou(conversationId: everyoneConversationId, entries: entries)
                 MarbleTranscriptEnd(rowSpacing: MarbleTranscriptSpacing.progress, bottomPadding: 12)
             }
-            .marbleHistoryScrollTargets()
             .padding(.horizontal, 16)
-            .padding(.top, 12)
+            .marbleHistoryScrollTargets(topPadding: 12)
             .frame(maxWidth: 820, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
@@ -858,9 +857,8 @@ struct MarbleChatScreen: View {
                     MarbleInlineNeedsYou(conversationId: marble.conversationId, entries: entries)
                     MarbleTranscriptEnd(rowSpacing: MarbleTranscriptSpacing.progress, bottomPadding: 12)
                 }
-                .marbleHistoryScrollTargets()
                 .padding(.horizontal, 16)
-                .padding(.top, 12)
+                .marbleHistoryScrollTargets(topPadding: 12)
                 .frame(maxWidth: 820, alignment: .leading)
                 .frame(maxWidth: .infinity)
         }

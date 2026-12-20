@@ -167,9 +167,8 @@ struct TranscriptView: View {
                     MarbleInlineNeedsYou(conversationId: conversationId, threadId: threadId, entries: allEntries)
                     MarbleTranscriptEnd(rowSpacing: MarbleTranscriptSpacing.progress, bottomPadding: 14)
                 }
-                .marbleHistoryScrollTargets()
                 .padding(.horizontal, 16)
-                .padding(.top, 14)
+                .marbleHistoryScrollTargets(topPadding: 14)
                 // Cap the measure on iPad and Mac so a reply never becomes a
                 // single 1,000-character line.
                 .frame(maxWidth: 820, alignment: .leading)
@@ -1730,10 +1729,10 @@ private extension EnvironmentValues {
 }
 
 extension View {
-    func marbleHistoryScrollTargets() -> some View {
+    func marbleHistoryScrollTargets(topPadding: CGFloat) -> some View {
         // No scrollTargetLayout: with it, a deep drag across estimated lazy
         // rows can leave SwiftUI re-measuring estimates on the main thread.
-        coordinateSpace(name: MarbleHistoryRowPositions.space)
+        padding(.top, topPadding).coordinateSpace(name: MarbleHistoryRowPositions.space)
     }
 
     func marbleComposerInset(@ViewBuilder content: () -> some View) -> some View {
@@ -2017,7 +2016,10 @@ private struct MarbleFollowLatest: ViewModifier {
                 guard !Task.isCancelled, follow.following, !phase.isUserScrolling,
                       let layout = measurement.layout else { return }
                 let rowID = MarbleOutgoing.rowID(for: send)
-                if measurement.rowPositions[rowID].map({ $0 < layout.contentY }) ?? true {
+                if MarbleScrollFollow.needsOutgoingReveal(
+                    rowY: measurement.rowPositions[rowID].map(Double.init),
+                    visibleTopY: Double(layout.contentY)
+                ) {
                     follow.pauseFollowing()
                     proxy.scrollTo(MarbleChatTimelineRow.entryID(for: rowID), anchor: .center)
                 }

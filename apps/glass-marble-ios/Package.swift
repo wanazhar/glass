@@ -14,7 +14,8 @@ if hostTests {
         targets: [
             .target(
                 name: "MarbleCore",
-                path: "GlassMarble/Core"
+                path: "GlassMarble/Core",
+                exclude: ["MarbleWebRTCDesktopClient.swift"]
             ),
             .testTarget(
                 name: "MarbleCoreTests",

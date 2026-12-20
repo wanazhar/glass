@@ -2266,7 +2266,7 @@ impl Conversation {
                     // same as core launched from the owner's terminal. Only
                     // Core's own config and data roots are scoped per chat,
                     // through variables nothing else reads.
-                    engine
+                    factory()?
                 };
                 {
                     let ScopedCoreConfig(path) = &config;

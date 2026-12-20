@@ -29,14 +29,28 @@ final class VoiceLevelTests: XCTestCase {
 }
 
 final class EndpointTests: XCTestCase {
-    func testBareHostGetsHTTP() throws {
+    func testBareRemoteHostGetsHTTPS() throws {
         let e = try MarbleEndpoint.parse("  100.98.115.95:4783  ").get()
-        XCTAssertEqual(e.baseURL.absoluteString, "http://100.98.115.95:4783")
+        XCTAssertEqual(e.baseURL.absoluteString, "https://100.98.115.95:4783")
+    }
+
+    func testPlainHTTPIsLoopbackOnly() throws {
+        XCTAssertEqual(MarbleEndpoint.parse("http://100.64.0.5:4783"), .failure(.httpsRequired))
+        XCTAssertEqual(MarbleEndpoint.parse("http://marble.example.org"), .failure(.httpsRequired))
+        XCTAssertEqual(try MarbleEndpoint.parse("localhost:4783").get().baseURL.scheme, "http")
+        XCTAssertEqual(try MarbleEndpoint.parse("http://127.0.0.1:4783").get().baseURL.scheme, "http")
+    }
+
+    func testRedirectMustKeepOriginAndSecureTransport() {
+        let source = URL(string: "https://marble.example.org/api")
+        XCTAssertTrue(MarbleEndpoint.allowsRedirect(from: source, to: URL(string: "https://marble.example.org:443/api/state")))
+        XCTAssertFalse(MarbleEndpoint.allowsRedirect(from: source, to: URL(string: "http://marble.example.org/api/state")))
+        XCTAssertFalse(MarbleEndpoint.allowsRedirect(from: source, to: URL(string: "https://other.example.org/api/state")))
     }
 
     func testTrailingSlashStripped() throws {
-        let e = try MarbleEndpoint.parse("http://host:4783/").get()
-        XCTAssertEqual(e.baseURL.absoluteString, "http://host:4783")
+        let e = try MarbleEndpoint.parse("https://host:4783/").get()
+        XCTAssertEqual(e.baseURL.absoluteString, "https://host:4783")
     }
 
     func testHTTPSKept() throws {
@@ -57,32 +71,32 @@ final class EndpointTests: XCTestCase {
     }
 
     func testPathJoinsOntoBase() throws {
-        let e = try MarbleEndpoint.parse("http://host:4783").get()
+        let e = try MarbleEndpoint.parse("https://host:4783").get()
         XCTAssertEqual(
             e.url(path: "/api/state")?.absoluteString,
-            "http://host:4783/api/state"
+            "https://host:4783/api/state"
         )
     }
 
     func testEncodedSegmentIsNotEncodedTwice() throws {
-        let e = try MarbleEndpoint.parse("http://h").get()
+        let e = try MarbleEndpoint.parse("https://h").get()
         let id = "host:session:task:call-1"
             .addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         XCTAssertEqual(
             e.url(path: "/api/approvals/\(id)/allow")?.absoluteString,
-            "http://h/api/approvals/host%3Asession%3Atask%3Acall%2D1/allow"
+            "https://h/api/approvals/host%3Asession%3Atask%3Acall%2D1/allow"
         )
     }
 
     func testQueryEncoding() throws {
-        let e = try MarbleEndpoint.parse("http://h").get()
+        let e = try MarbleEndpoint.parse("https://h").get()
         let url = e.url(path: "/api/transcript/search", query: [
             URLQueryItem(name: "q", value: "a b&c"),
             URLQueryItem(name: "limit", value: "5"),
         ])
         XCTAssertEqual(
             url?.absoluteString,
-            "http://h/api/transcript/search?q=a%20b%26c&limit=5"
+            "https://h/api/transcript/search?q=a%20b%26c&limit=5"
         )
     }
 }
@@ -106,7 +120,7 @@ final class ErrorPresenterTests: XCTestCase {
 
 final class RequestTests: XCTestCase {
     func testBearerHeaderSet() throws {
-        var e = try MarbleEndpoint.parse("http://h").get()
+        var e = try MarbleEndpoint.parse("https://h").get()
         e.token = "secret-token"
         let request = try e.request(path: "/api/state")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer secret-token")
@@ -115,19 +129,19 @@ final class RequestTests: XCTestCase {
     }
 
     func testNoTokenNoAuthHeader() throws {
-        let e = try MarbleEndpoint.parse("http://h").get()
+        let e = try MarbleEndpoint.parse("https://h").get()
         let request = try e.request(path: "/api/state")
         XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
     }
 
     func testEventStreamAccept() throws {
-        let e = try MarbleEndpoint.parse("http://h").get()
+        let e = try MarbleEndpoint.parse("https://h").get()
         let request = try e.request(path: "/api/events", acceptsEventStream: true)
         XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "text/event-stream")
     }
 
     func testPostBodyContentType() throws {
-        let e = try MarbleEndpoint.parse("http://h").get()
+        let e = try MarbleEndpoint.parse("https://h").get()
         let request = try e.request(path: "/api/turns", method: "POST", body: Data("{}".utf8))
         XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
         XCTAssertEqual(request.httpBody, Data("{}".utf8))
@@ -457,7 +471,7 @@ final class OnboardingEvaluatorTests: XCTestCase {
 }
 
 final class EmbeddedQueryTests: XCTestCase {
-    private let endpoint = try! MarbleEndpoint.parse("http://100.64.0.5:4783").get()
+    private let endpoint = try! MarbleEndpoint.parse("https://100.64.0.5:4783").get()
 
     func testShortHostKeepsAddressesAndAbbreviatesDNSWithoutChangingTheURL() throws {
         let named = try MarbleEndpoint.parse("https://wanazhar-oci.example.org:4783/proxy").get()
@@ -489,7 +503,7 @@ final class EmbeddedQueryTests: XCTestCase {
     func testRouteQueryStillBuilds() {
         let route = MarbleRoute.state
         let url = endpoint.url(path: route.path, query: route.query)
-        XCTAssertEqual(url?.absoluteString, "http://100.64.0.5:4783/api/state?lean=1")
+        XCTAssertEqual(url?.absoluteString, "https://100.64.0.5:4783/api/state?lean=1")
         XCTAssertEqual(MarbleRoute.connectors().path, "/api/connectors")
         XCTAssertEqual(MarbleRoute.connectors(marbleId: "ada").query.first?.name, "marbleId")
         XCTAssertEqual(MarbleRoute.connectors(marbleId: "ada").query.first?.value, "ada")
@@ -684,10 +698,9 @@ final class OnboardingTLSVerdictTests: XCTestCase {
         XCTAssertNil(MarbleOnboarding.ready("0.3.14").httpHint)
     }
 
-    func testProbeRetriesHTTPSOverHTTP() async {
-        // https health dies in TLS; the http retry answers like Marble.
+    func testProbeRetriesOnlyLoopbackHTTPSOverHTTPWithoutToken() async {
         let endpoint = MarbleEndpoint(
-            baseURL: URL(string: "https://100.98.115.95:4783")!, token: "t"
+            baseURL: URL(string: "https://localhost:4783")!, token: "t"
         )
         var calls: [String] = []
         let (verdict, _) = await MarbleOnboardingEvaluator.probe(
@@ -697,24 +710,28 @@ final class OnboardingTLSVerdictTests: XCTestCase {
                 if candidate.baseURL.scheme == "https" {
                     throw MarbleClientError.tls("handshake failed")
                 }
+                XCTAssertNil(candidate.token)
                 return self.health
             },
             state: { _ in 0 }
         )
-        XCTAssertEqual(verdict, .speaksHTTP("http://100.98.115.95:4783"))
+        XCTAssertEqual(verdict, .speaksHTTP("http://localhost:4783"))
         XCTAssertEqual(calls, [
-            "https://100.98.115.95:4783",
-            "http://100.98.115.95:4783",
+            "https://localhost:4783",
+            "http://localhost:4783",
         ])
     }
 
-    func testProbeKeepsTLSVerdictWhenHTTPAlsoFails() async {
+    func testProbeDoesNotDowngradeRemoteHTTPS() async {
         let endpoint = MarbleEndpoint(
             baseURL: URL(string: "https://100.98.115.95:4783")!, token: "t"
         )
         let (verdict, _) = await MarbleOnboardingEvaluator.probe(
             endpoint: endpoint,
-            health: { _ in throw MarbleClientError.tls("handshake failed") },
+            health: { candidate in
+                XCTAssertEqual(candidate.baseURL.scheme, "https")
+                throw MarbleClientError.tls("handshake failed")
+            },
             state: { _ in 0 }
         )
         guard case .unreachable(let message) = verdict else {

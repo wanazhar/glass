@@ -37,7 +37,17 @@ enum MarblePinStore {
 /// Server-trust handling for https endpoints: a certificate the system already
 /// trusts wins; otherwise the leaf hash must equal the pin the pairing flow
 /// stored for this host:port.
-final class MarblePinnedSessionDelegate: NSObject, URLSessionDelegate {
+final class MarblePinnedSessionDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(MarbleEndpoint.allowsRedirect(from: response.url, to: request.url) ? request : nil)
+    }
+
     func urlSession(
         _ session: URLSession,
         didReceive challenge: URLAuthenticationChallenge,

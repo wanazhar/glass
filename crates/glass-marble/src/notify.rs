@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -977,13 +977,8 @@ fn post_with_curl(url: &str, token: &str, body: &str) -> Result<u16, String> {
         "--data-binary",
         &format!("@{file}"),
     ]);
-    if !token.is_empty() {
-        command.args(["--header", &format!("authorization: Bearer {token}")]);
-    }
-    command.arg(url);
-    let output = command
-        .stdin(Stdio::null())
-        .output()
+    let authorization = (!token.is_empty()).then(|| format!("authorization: Bearer {token}"));
+    let output = curl_private_options(&mut command, url, authorization.as_deref())
         .map_err(|error| format!("curl is required for https webhooks: {error}"));
     let _ = std::fs::remove_file(&file);
     let output = output?;
@@ -1018,35 +1013,32 @@ fn push_device(
         device.topic.trim()
     };
     let url = format!("{}{}", apns.host(), device.token);
-    let output = Command::new("curl")
-        .args([
-            "--silent",
-            "--show-error",
-            "--max-time",
-            "10",
-            "--http2",
-            "--output",
-            "/dev/null",
-            "--write-out",
-            "%{http_code}",
-            "--request",
-            "POST",
-            "--header",
-            "content-type: application/json",
-            "--header",
-            &format!("authorization: bearer {jwt}"),
-            "--header",
-            &format!("apns-topic: {topic}"),
-            "--header",
-            "apns-push-type: alert",
-            "--header",
-            "apns-priority: 10",
-            "--data-binary",
-            &format!("@{file}"),
-            &url,
-        ])
-        .stdin(Stdio::null())
-        .output();
+    let mut command = Command::new("curl");
+    command.args([
+        "--silent",
+        "--show-error",
+        "--max-time",
+        "10",
+        "--http2",
+        "--output",
+        "/dev/null",
+        "--write-out",
+        "%{http_code}",
+        "--request",
+        "POST",
+        "--header",
+        "content-type: application/json",
+        "--header",
+        &format!("apns-topic: {topic}"),
+        "--header",
+        "apns-push-type: alert",
+        "--header",
+        "apns-priority: 10",
+        "--data-binary",
+        &format!("@{file}"),
+    ]);
+    let authorization = format!("authorization: bearer {jwt}");
+    let output = curl_private_options(&mut command, &url, Some(&authorization));
     let _ = std::fs::remove_file(&file);
     match output {
         Ok(output) => {
@@ -1074,6 +1066,42 @@ fn push_device(
         }
         Err(error) => Delivery::failed("apns", format!("curl is required for APNs: {error}")),
     }
+}
+
+fn curl_private_options(
+    command: &mut Command,
+    url: &str,
+    authorization: Option<&str>,
+) -> std::io::Result<Output> {
+    let mut config = curl_config_option("url", url)?;
+    if let Some(authorization) = authorization {
+        config.push_str(&curl_config_option("header", authorization)?);
+    }
+    let mut child = command
+        .args(["--globoff", "--config", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let write = child
+        .stdin
+        .take()
+        .expect("curl stdin was piped")
+        .write_all(config.as_bytes());
+    let output = child.wait_with_output()?;
+    write?;
+    Ok(output)
+}
+
+fn curl_config_option(name: &str, value: &str) -> std::io::Result<String> {
+    if value.chars().any(char::is_control) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid control character in delivery configuration",
+        ));
+    }
+    let value = value.replace('\\', "\\\\").replace('"', "\\\"");
+    Ok(format!("{name} = \"{value}\"\n"))
 }
 
 fn temp_payload(body: &str) -> Result<String, String> {
@@ -1351,6 +1379,15 @@ mod tests {
         assert_eq!(apns["marble"]["taskId"], json!("t1"));
         assert_eq!(apns["marble"]["cardId"], json!("approval/1"));
         assert_eq!(apns["marble"]["deepLink"], webhook["deepLink"]);
+    }
+
+    #[test]
+    fn curl_private_options_encode_a_single_config_value() {
+        assert_eq!(
+            super::curl_config_option("header", r#"authorization: Bearer a"c\d"#).unwrap(),
+            "header = \"authorization: Bearer a\\\"c\\\\d\"\n"
+        );
+        assert!(super::curl_config_option("url", "https://example.test/\n").is_err());
     }
 
     #[test]

@@ -564,6 +564,16 @@ final class MarbleDesktopStreamReader: NSObject, URLSessionDataDelegate, @unchec
 
     func urlSession(
         _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(MarbleEndpoint.allowsRedirect(from: response.url, to: request.url) ? request : nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
         didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {

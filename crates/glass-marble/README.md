@@ -69,7 +69,7 @@ person touches.
   connection alive, connections are capped, and login failures are throttled.
 - **Turn events**: an ordered, bounded buffer with live subscribers, replayed
   from a cursor after a reconnect.
-- **Access control**: loopback by default, an access token off loopback, origin
+- **Access control**: loopback by default, HTTPS and a token off loopback, origin
   checks for mutations, and bounded request bodies.
 
 ## Use
@@ -82,16 +82,19 @@ cargo run -p glass-marble -- serve --port 4783 --profile workspace
 Keep it running after you log out:
 
 ```text
-cargo run -p glass-marble -- install-service --host "$(tailscale ip -4)" --token-file ~/.marble-token
+cargo run -p glass-marble -- install-service
 ```
 
 That prints the systemd user unit (Linux) or LaunchAgent (macOS) and the commands
 that enable it. Add `--write` to install it.
 
-Serving off loopback requires a token:
+Serving off loopback requires HTTPS and an owner token:
 
 ```text
-glass-marble serve --host "$(tailscale ip -4)" --token-file ~/.marble-token
+glass-marble tls-cert --dir ~/.local/share/glass-marble/tls
+glass-marble serve --host "$(tailscale ip -4)" --token-file ~/.marble-token \
+  --tls-cert ~/.local/share/glass-marble/tls/cert.pem \
+  --tls-key ~/.local/share/glass-marble/tls/key.pem
 ```
 
 `GLASS_CORE_BINARY` selects the Core binary; `GLASS_MARBLE_DATA_DIR` selects the

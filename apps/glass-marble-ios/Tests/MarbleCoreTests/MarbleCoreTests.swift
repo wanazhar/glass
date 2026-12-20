@@ -58,6 +58,17 @@ final class EndpointTests: XCTestCase {
         XCTAssertEqual(e.baseURL.scheme, "https")
     }
 
+    func testTransportSchemesAreCaseInsensitive() throws {
+        let https = try XCTUnwrap(URL(string: "HTTPS://marble.example.org"))
+        XCTAssertTrue(MarbleEndpoint.isAllowedTransport(https))
+        XCTAssertTrue(MarbleEndpoint.isAllowedTransport(try XCTUnwrap(URL(string: "HTTP://localhost"))))
+        XCTAssertFalse(MarbleEndpoint.isAllowedTransport(try XCTUnwrap(URL(string: "HTTP://marble.example.org"))))
+        XCTAssertTrue(MarbleEndpoint.allowsRedirect(from: https, to: URL(string: "https://marble.example.org:443")))
+        let endpoint = try MarbleEndpoint.parse(https.absoluteString).get()
+        XCTAssertEqual(endpoint.baseURL.scheme, "https")
+        XCTAssertEqual(endpoint.with(scheme: "HTTPS")?.baseURL.scheme, "https")
+    }
+
     func testRejectsNonHTTP() {
         XCTAssertEqual(MarbleEndpoint.parse("ftp://host"), .failure(.badScheme))
     }

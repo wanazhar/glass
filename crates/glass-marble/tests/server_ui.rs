@@ -2818,6 +2818,19 @@ fn health_reports_the_runtime_the_document_and_the_backup() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap()["storage"]["document"],
+        true
+    );
+    std::fs::remove_file(dir.join("product-state.sqlite3")).unwrap();
+    for suffix in ["-wal", "-shm"] {
+        let path = dir.join(format!("product-state.sqlite3{suffix}"));
+        if path.exists() {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    let (status, body) = server.handle("GET", "/healthz", "");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["storage"]["document"],
         false
     );
 
@@ -3259,12 +3272,15 @@ fn group_rounds_handoff_pass_interrupt_and_close_without_leaking_sessions() {
         .when_to_speak = glass_marble::prism::WhenToSpeak::Always;
     let state = Arc::new(Mutex::new(product));
     let events = EventBus::default();
-    let pool = fixture_prism_pool(
+    let cancels = CancelRegistry::default();
+    let pool = fixture_prism_pool_with_store(
         &script,
         &root,
         &state,
         &events,
         vec!["--group-rounds".into()],
+        None,
+        cancels.clone(),
     );
     let server = MarbleServer::new(MarbleServerParts {
         listener: TcpListener::bind("127.0.0.1:0").unwrap(),
@@ -3275,7 +3291,7 @@ fn group_rounds_handoff_pass_interrupt_and_close_without_leaking_sessions() {
         turn_tx: TurnSender::detached(),
         steer_tx: mpsc::channel().0,
         policy: AccessPolicy::new(None),
-        cancels: CancelRegistry::default(),
+        cancels,
     })
     .with_prism(pool);
     let (status, body) = server.handle("POST", "/api/threads",
@@ -3287,7 +3303,8 @@ fn group_rounds_handoff_pass_interrupt_and_close_without_leaking_sessions() {
         server.handle(
             "POST",
             "/api/turns",
-            &json!({"threadId": id, "text":text, "clientMessageId":text}).to_string(),
+            &json!({"threadId": id, "text":text, "clientMessageId":text, "independent":true})
+                .to_string(),
         )
     };
     let wait = |check: &dyn Fn(&ProductState) -> bool| {
@@ -3352,12 +3369,34 @@ fn group_rounds_handoff_pass_interrupt_and_close_without_leaking_sessions() {
                 && entry.text == "I verified Engineer’s checklist."
         })
     });
-    assert_eq!(post("Pause this round").0, 202);
+    assert_eq!(post("Pause Lead").0, 202);
+    wait(&|state| {
+        state.tasks.iter().any(|task| {
+            task.prompt == "Pause Lead" && task.marble_id == "lead" && task.status == "running"
+        })
+    });
+    let task_id = state
+        .lock()
+        .unwrap()
+        .tasks
+        .iter()
+        .find(|task| {
+            task.prompt == "Pause Lead" && task.marble_id == "lead" && task.status == "running"
+        })
+        .unwrap()
+        .id
+        .clone();
+    assert_eq!(
+        server
+            .handle("POST", &format!("/api/tasks/{task_id}/cancel"), "")
+            .0,
+        202
+    );
     wait(&|state| {
         state
             .tasks
             .iter()
-            .any(|task| task.prompt == "Pause this round" && task.status == "running")
+            .any(|task| task.id == task_id && task.status == "cancelled")
     });
     assert_eq!(post("Close the task").0, 202);
     wait(&|state| {
@@ -3377,7 +3416,7 @@ fn group_rounds_handoff_pass_interrupt_and_close_without_leaking_sessions() {
         before
             .tasks
             .iter()
-            .filter(|task| task.prompt == "Pause this round")
+            .filter(|task| task.prompt == "Pause Lead" && task.marble_id == "lead")
             .map(|task| task.status.as_str())
             .collect::<Vec<_>>(),
         ["cancelled"]
@@ -3665,7 +3704,21 @@ fn everyone_pass_retracts_the_announced_pending_reply() {
             .iter()
             .any(|entry| entry.kind == "pending" && entry.task_id == task.id)
     );
-    let events = fixture.events.since(0);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let events = loop {
+        let events = fixture.events.since(0);
+        if events
+            .iter()
+            .any(|event| event.kind == "entry_removed" && event.task_id == task.id)
+        {
+            break events;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "working row removal was not announced"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
     let pending = events
         .iter()
         .find(|event| {
@@ -4508,9 +4561,13 @@ fn the_tool_inventory_reports_both_owners() {
     assert_eq!(tools["core"]["observed"][0]["runs"], json!(2));
     assert_eq!(tools["core"]["observed"][0]["errors"], json!(1));
     let governed = tools["governed"].as_array().unwrap();
+    assert_eq!(tools["counts"]["governed"], json!(governed.len()));
+    assert!(governed.iter().all(|tool| tool["owner"] == "marble"));
     assert_eq!(
-        governed.len(),
-        if cfg!(target_os = "linux") { 42 } else { 34 }
+        governed
+            .iter()
+            .any(|tool| tool["name"] == "glass.desktop.status"),
+        cfg!(target_os = "linux")
     );
     for owned in [
         "glass.routine.create",
@@ -8552,7 +8609,7 @@ fn thread_turns_route_and_propagate_to_every_entry_and_retry_after_reload() {
                 fixture
                     .post(
                         path,
-                        json!({"text":failed_prompt,"conversationId":cv,"thread_id":thread})
+                        json!({"text":failed_prompt,"conversationId":cv,"thread_id":thread,"independent":true})
                     )
                     .0,
                 202
@@ -9689,7 +9746,7 @@ fn everyone_routes_code_to_engineer_and_records_the_decision_in_both_timelines()
         assert_eq!(entry.thread_id.as_deref(), thread_id);
         assert_eq!(
             serde_json::to_value(&entry.routing).unwrap(),
-            json!({"mode":"automatic", "names":["Engineer"]})
+            json!({"mode":"automatic", "names":["Engineer"], "ids":["engineer"]})
         );
         assert_eq!(
             state
@@ -10476,12 +10533,48 @@ fn assert_everyone_routed_reply(tool: &str, arguments: Value, label: &str, follo
 }
 
 #[test]
-fn everyone_lead_handoff_mirrors_researchers_answer_and_event() {
-    assert_everyone_routed_reply(
-        "glass.marble.handoff",
-        json!({"to":"Researcher","brief":"Review the request"}),
+fn everyone_round_refuses_lead_handoff() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = NamedTurnFixture::with_args(
         "everyone-lead-handoff",
-        false,
+        vec![
+            "--tool".into(),
+            "glass.marble.handoff".into(),
+            "--tool-arguments".into(),
+            json!({"to":"Researcher","brief":"Review the request"}).to_string(),
+        ],
+    );
+    fixture.state.lock().unwrap().prism.install_template();
+    let (status, body) = fixture.post(
+        "/api/threads",
+        json!({"conversation_id":"everyone","title":"Routed answer"}),
+    );
+    assert_eq!(status, 201, "{body}");
+    let thread = body["thread"]["id"].as_str().unwrap();
+    let prompt = "@Lead Review this request";
+    let (status, body) = fixture.post("/api/everyone", json!({"text":prompt,"thread_id":thread}));
+    assert_eq!(status, 202, "{body}");
+    let task = fixture.completed(prompt);
+    assert_eq!(task.marble_id, "lead");
+    assert!(
+        fixture
+            .state
+            .lock()
+            .unwrap()
+            .tasks
+            .iter()
+            .all(|task| task.marble_id != "researcher")
+    );
+    assert!(
+        fixture
+            .events
+            .since(0)
+            .iter()
+            .any(|event| event.task_id == task.id
+                && event.kind == "tool_end"
+                && event.data["isError"] == true)
     );
 }
 
@@ -10568,7 +10661,7 @@ fn automatic_retry_replays_after_only_web_search() {
 }
 
 #[test]
-fn everyone_thread_message_interrupts_the_active_round() {
+fn everyone_thread_message_steers_the_active_round() {
     if !python3_available() {
         return;
     }
@@ -10593,7 +10686,7 @@ fn everyone_thread_message_interrupts_the_active_round() {
         &root,
         &state,
         &events,
-        vec!["--group-rounds".into()],
+        vec!["--group-rounds".into(), "--wait-for-steer".into()],
     );
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let server = MarbleServer::new(MarbleServerParts {
@@ -10644,19 +10737,19 @@ fn everyone_thread_message_interrupts_the_active_round() {
             .collect();
         if !replies.is_empty() {
             assert_eq!(replies.len(), 1);
-            assert_eq!(replies[0].text, "The handoff is ready for the team.");
+            assert!(replies[0].text.contains("With your correction in mind:"));
+            assert!(replies[0].text.contains("@Ada second"));
             assert!(!entries.iter().any(|entry| entry.kind == "failure"));
             let guard = state.lock().unwrap();
-            assert_eq!(guard.tasks.len(), 2);
-            let interrupted = guard
+            assert_eq!(guard.tasks.len(), 1);
+            let steered = guard
                 .tasks
                 .iter()
                 .find(|task| task.prompt == "@Ada Pause this round")
                 .unwrap();
-            assert_eq!(interrupted.status, "cancelled");
+            assert_eq!(steered.status, "completed");
             assert!(!guard.transcript.iter().any(|entry| {
-                entry.task_id == interrupted.id
-                    && matches!(entry.kind.as_str(), "pending" | "failure")
+                entry.task_id == steered.id && matches!(entry.kind.as_str(), "pending" | "failure")
             }));
             assert!(guard.control.queue.is_empty());
             break;

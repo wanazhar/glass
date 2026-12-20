@@ -8773,7 +8773,7 @@ for line in sys.stdin:
         let calls = std::fs::read_to_string(&calls).unwrap();
         assert_eq!(
             calls,
-            "browser_snapshot\nbrowser_click\nbrowser_verify\nbrowser_click\nbrowser_snapshot\n"
+            "browser_snapshot\nbrowser_verify\nbrowser_click\nbrowser_verify\nbrowser_verify\nbrowser_click\nbrowser_snapshot\n"
         );
         drop(conversation);
         drop(browser);

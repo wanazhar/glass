@@ -1950,6 +1950,14 @@ for line in sys.stdin:
         result = {{"protocolVersion":"2024-11-05","capabilities":{{}},"serverInfo":{{"name":"fake","version":"1"}}}}
     elif method == "glass/browserEndpoint":
         result = {{"port":47123,"attached":False}}
+    elif method == "glass/control/registerLane":
+        params = request["params"]
+        result = {{"registered":True,"released":True,"laneId":params["laneId"],"rootTargetId":params["rootTargetId"]}}
+    elif method == "glass/control/unregisterLane":
+        result = {{"unregistered":True,"laneId":request["params"]["laneId"],"closedTargets":1}}
+    elif method == "glass/control/targetState":
+        params = request["params"]
+        result = {{"laneId":params["laneId"],"targetId":params["targetId"],"state":"released"}}
     elif method == "tools/list":
         result = {{"tools":[
             {{"name":"browser_snapshot","description":"Snapshot.","inputSchema":{{"type":"object","properties":{{}}}}}},

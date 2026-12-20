@@ -1999,6 +1999,11 @@ private struct MarbleFollowLatest: ViewModifier {
             }
             .task(id: pendingOutgoingScroll) {
                 guard let send = pendingOutgoingScroll else { return }
+                defer {
+                    if !Task.isCancelled && pendingOutgoingScroll == send {
+                        pendingOutgoingScroll = nil
+                    }
+                }
                 follow.jumpToLatest()
                 await Task.yield()
                 guard !Task.isCancelled, follow.following, !phase.isUserScrolling else { return }

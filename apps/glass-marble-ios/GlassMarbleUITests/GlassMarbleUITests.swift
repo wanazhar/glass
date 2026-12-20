@@ -561,14 +561,14 @@ final class GlassMarbleUITests: XCTestCase {
         selectTab("Activity")
         let file = app.staticTexts["Sources/App.swift"]
         XCTAssertTrue(file.waitForExistence(timeout: 5))
-        for action in ["Deny", "Always allow", "Allow"] {
+        for action in ["Deny", "Always allow", "Allow once"] {
             XCTAssertTrue(app.buttons[action].isHittable)
         }
         shot("phase3-approval-activity")
         selectTab("Chats")
         app.staticTexts["Fixture conversation 2"].tap()
         XCTAssertTrue(file.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Allow"].isHittable)
+        XCTAssertTrue(app.buttons["Allow once"].isHittable)
         shot("phase3-approval-chat")
     }
 
@@ -576,7 +576,7 @@ final class GlassMarbleUITests: XCTestCase {
         selectTab("Activity")
         XCTAssertTrue(app.navigationBars["Activity"].exists)
         XCTAssertTrue(app.staticTexts["Needs you"].exists)
-        XCTAssertTrue(app.buttons["Allow"].isHittable)
+        XCTAssertTrue(app.buttons["Allow once"].isHittable)
         XCTAssertTrue(app.buttons["Deny"].isHittable)
         shot("activity-busy-approval")
         let toolsRun = app.buttons.containing(.staticText, identifier: "Review the workspace documentation").firstMatch

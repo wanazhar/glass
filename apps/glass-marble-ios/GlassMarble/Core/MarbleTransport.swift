@@ -51,6 +51,8 @@ struct MarbleEndpoint: Equatable {
             components.scheme = "http"
         } else if scheme == "http" && !isLoopback(host) {
             return .failure(.httpsRequired)
+        } else {
+            components.scheme = scheme
         }
         while components.path.hasSuffix("/"), components.path.count > 1 {
             components.path.removeLast()
@@ -68,14 +70,16 @@ struct MarbleEndpoint: Equatable {
     }
 
     static func isAllowedTransport(_ url: URL) -> Bool {
-        guard let host = url.host, !host.isEmpty else { return false }
-        return url.scheme == "https" || (url.scheme == "http" && isLoopback(host))
+        guard let host = url.host, !host.isEmpty,
+              let scheme = url.scheme?.lowercased() else { return false }
+        return scheme == "https" || (scheme == "http" && isLoopback(host))
     }
 
     static func allowsRedirect(from source: URL?, to destination: URL?) -> Bool {
-        guard let source, let destination, isAllowedTransport(destination) else { return false }
-        let defaultPort = source.scheme == "https" ? 443 : 80
-        return source.scheme == destination.scheme
+        guard let source, let destination, isAllowedTransport(destination),
+              let scheme = source.scheme?.lowercased() else { return false }
+        let defaultPort = scheme == "https" ? 443 : 80
+        return scheme == destination.scheme?.lowercased()
             && source.host?.lowercased() == destination.host?.lowercased()
             && (source.port ?? defaultPort) == (destination.port ?? defaultPort)
     }
@@ -96,7 +100,7 @@ struct MarbleEndpoint: Equatable {
             url: baseURL,
             resolvingAgainstBaseURL: false
         ) else { return nil }
-        components.scheme = scheme
+        components.scheme = scheme.lowercased()
         guard let url = components.url, Self.isAllowedTransport(url) else { return nil }
         var copy = self
         copy.baseURL = url

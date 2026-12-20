@@ -266,6 +266,35 @@ final class GlassMarbleUITests: XCTestCase {
         assertHittable("Everyone history row 59")
     }
 
+    func testReturningFromFindDoesNotRepeatTheLastSendScroll() {
+        app.terminate()
+        app.launchArguments.append("-MarbleUITestEveryoneSend")
+        app.launch()
+        openEveryoneHistory()
+        let field = app.textFields["composer.field"]
+        field.tap()
+        let message = "@everyone check the latest status"
+        field.typeText(message)
+        let send = app.buttons["composer.send"]
+        send.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(send.waitForNonExistence(timeout: 5))
+        assertHittable(message, timeout: 15)
+
+        let earlier = app.staticTexts["Everyone history row 50"]
+        let scroll = app.scrollViews.firstMatch
+        for _ in 0..<4 where !earlier.isHittable {
+            scroll.swipeDown(velocity: .slow)
+        }
+        XCTAssertTrue(earlier.isHittable)
+        XCTAssertFalse(app.staticTexts[message].isHittable)
+        app.buttons["Find"].tap()
+        let find = app.navigationBars["Find"]
+        XCTAssertTrue(find.waitForExistence(timeout: 5))
+        find.buttons.firstMatch.tap()
+        assertHittable("Everyone history row 50")
+        XCTAssertFalse(app.staticTexts[message].isHittable)
+    }
+
     func testColdOpenShowsLatestNamedAndDefaultHistoryWithoutScrolling() {
         app.tabBars.buttons["Agents"].tap()
         app.staticTexts["Ada"].press(forDuration: 1)
@@ -374,8 +403,12 @@ final class GlassMarbleUITests: XCTestCase {
         app.buttons["Add schedule"].tap()
         XCTAssertTrue(app.navigationBars["Add schedule"].exists)
         shot("schedule-trailing-values")
-        app.buttons["Repeat"].tap()
-        app.buttons["Cron schedule"].tap()
+        let repeatMenu = app.buttons["Repeat"]
+        repeatMenu.tap()
+        let cron = app.buttons["Cron schedule"]
+        XCTAssertTrue(cron.waitForExistence(timeout: 5))
+        cron.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertEqual(repeatMenu.value as? String, "Cron schedule")
         XCTAssertTrue(app.textFields["Timezone"].waitForExistence(timeout: 5))
         app.buttons["For"].tap()
         app.buttons["Ada"].tap()
@@ -487,10 +520,11 @@ final class GlassMarbleUITests: XCTestCase {
         for _ in 0..<3 where !turnSettings.isHittable { app.swipeUp() }
         XCTAssertTrue(turnSettings.isHittable)
         turnSettings.tap()
-        let voice = app.textFields["Voice"]
-        for _ in 0..<3 where !voice.isHittable { app.swipeUp() }
-        XCTAssertTrue(voice.isHittable)
-        XCTAssertTrue(app.buttons["When to speak"].isHittable)
+        let speak = app.buttons["When to speak"]
+        XCTAssertTrue(speak.waitForExistence(timeout: 5))
+        for _ in 0..<3 where !speak.isHittable { app.swipeUp() }
+        XCTAssertTrue(speak.isHittable)
+        XCTAssertTrue(app.textFields["Voice"].isHittable)
         shot("ada-turn-settings")
     }
 

@@ -270,7 +270,8 @@ final class GlassMarbleUITests: XCTestCase {
         app.terminate()
         app.launchArguments.append("-MarbleUITestEveryoneSend")
         app.launch()
-        openEveryoneHistory()
+        selectTab("Chats")
+        app.buttons["chats.everyone.live"].tap()
         let field = app.textFields["composer.field"]
         field.tap()
         let message = "@everyone check the latest status"
@@ -281,16 +282,22 @@ final class GlassMarbleUITests: XCTestCase {
         assertHittable(message, timeout: 15)
 
         let earlier = app.staticTexts["Everyone history row 50"]
-        let scroll = app.scrollViews.firstMatch
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let top = app.navigationBars["Everyone"].frame.maxY
+        let x = app.frame.midX
+        let start = origin.withOffset(CGVector(dx: x, dy: top + 40))
+        let end = origin.withOffset(CGVector(dx: x, dy: top + 210))
         for _ in 0..<4 where !earlier.isHittable {
-            scroll.swipeDown(velocity: .slow)
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
         }
         XCTAssertTrue(earlier.isHittable)
         XCTAssertFalse(app.staticTexts[message].isHittable)
-        app.buttons["Find"].tap()
         let find = app.navigationBars["Find"]
+        let findButton = app.buttons["Find"]
+        findButton.tap()
+        if !find.waitForExistence(timeout: 2) && findButton.isHittable { findButton.tap() }
         XCTAssertTrue(find.waitForExistence(timeout: 5))
-        find.buttons.firstMatch.tap()
+        find.buttons.element(boundBy: 0).tap()
         assertHittable("Everyone history row 50")
         XCTAssertFalse(app.staticTexts[message].isHittable)
     }
@@ -404,16 +411,24 @@ final class GlassMarbleUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Add schedule"].exists)
         shot("schedule-trailing-values")
         let repeatMenu = app.buttons["Repeat"]
-        repeatMenu.tap()
-        let cron = app.buttons["Cron schedule"]
-        XCTAssertTrue(cron.waitForExistence(timeout: 5))
-        cron.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertEqual(repeatMenu.value as? String, "Cron schedule")
+        selectScheduleOption("Cron schedule", in: repeatMenu)
         XCTAssertTrue(app.textFields["Timezone"].waitForExistence(timeout: 5))
-        app.buttons["For"].tap()
-        app.buttons["Ada"].tap()
-        XCTAssertEqual(app.buttons["For"].value as? String, "Ada")
+        selectScheduleOption("Ada", in: app.buttons["For"])
         shot("schedule-trailing-values-changed")
+    }
+
+    private func selectScheduleOption(
+        _ title: String, in menu: XCUIElement, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let option = app.buttons[title]
+        menu.tap()
+        for _ in 0..<2 {
+            guard option.waitForExistence(timeout: 5) else { break }
+            option.tap()
+            if menu.value as? String == title { return }
+            if !option.exists { menu.tap() }
+        }
+        XCTAssertEqual(menu.value as? String, title, file: file, line: line)
     }
 
     func testActivityIdleAndWorkingWithoutApprovals() {

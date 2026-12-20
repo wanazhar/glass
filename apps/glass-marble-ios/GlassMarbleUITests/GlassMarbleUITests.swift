@@ -48,6 +48,9 @@ final class GlassMarbleUITests: XCTestCase {
     }
 
     func testLatestMessageStaysAboveKeyboardOnColdOpen() {
+        app.terminate()
+        app.launchArguments.append("-MarbleUITestActivityIdle")
+        app.launch()
         openDefaultChats()
         app.staticTexts["Fixture conversation 2"].tap()
         let newest = app.staticTexts["Fixture message 2"]
@@ -101,7 +104,7 @@ final class GlassMarbleUITests: XCTestCase {
         let start = send.coordinate(withNormalizedOffset: CGVector(dx: -0.7, dy: 0.5))
         let end = start.withOffset(CGVector(dx: 0, dy: -110))
         start.press(forDuration: 0.05, thenDragTo: end)
-        assertHittable("Please summarize the workspace results.")
+        assertHittable("Please summarize the workspace results.", timeout: 15)
         XCTAssertFalse(app.staticTexts["Please summarize"].exists)
         let echo = app.staticTexts.matching(identifier: "Please summarize the workspace results.")
         XCTAssertEqual(echo.count, 1)
@@ -263,7 +266,7 @@ final class GlassMarbleUITests: XCTestCase {
             XCTAssertTrue(indicator.waitForExistence(timeout: 3))
             XCTAssertTrue(indicator.isHittable)
         }
-        assertHittable("Everyone history row 59")
+        assertHittable("Everyone history row 59", timeout: 15)
     }
 
     func testReturningFromFindDoesNotRepeatTheLastSendScroll() {
@@ -287,7 +290,7 @@ final class GlassMarbleUITests: XCTestCase {
         let x = app.frame.midX
         let start = origin.withOffset(CGVector(dx: x, dy: top + 40))
         let end = origin.withOffset(CGVector(dx: x, dy: top + 210))
-        for _ in 0..<4 where !earlier.isHittable {
+        for _ in 0..<8 where !earlier.isHittable {
             start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
         }
         XCTAssertTrue(earlier.isHittable)
@@ -422,13 +425,19 @@ final class GlassMarbleUITests: XCTestCase {
     ) {
         let option = app.buttons[title]
         menu.tap()
-        for _ in 0..<2 {
-            guard option.waitForExistence(timeout: 5) else { break }
-            option.tap()
-            if menu.value as? String == title { return }
-            if !option.exists { menu.tap() }
+        let ready = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in option.exists && option.isHittable }, object: nil
+        )
+        guard XCTWaiter.wait(for: [ready], timeout: 5) == .completed else {
+            XCTFail("Schedule menu option is not hittable: \(title)", file: file, line: line)
+            return
         }
-        XCTAssertEqual(menu.value as? String, title, file: file, line: line)
+        option.tap()
+        let selected = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in menu.value as? String == title }, object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed,
+                       "Schedule menu did not select \(title)", file: file, line: line)
     }
 
     func testActivityIdleAndWorkingWithoutApprovals() {

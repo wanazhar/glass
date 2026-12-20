@@ -41,7 +41,9 @@ struct MarbleOutgoing: Identifiable, Equatable {
         case failed
     }
 
-    var rowID: String { "outgoing-\(id.uuidString.lowercased())" }
+    var rowID: String { Self.rowID(for: id) }
+
+    static func rowID(for id: UUID) -> String { "outgoing-\(id.uuidString.lowercased())" }
 
     static func canStart(_ target: MarbleSendTarget, alongside outgoing: [Self]) -> Bool {
         guard target == .conversation(nil) else { return true }

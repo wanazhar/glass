@@ -330,7 +330,7 @@ pub async fn download_chromium(update: bool) -> Result<PathBuf, Box<dyn std::err
     }
     let nonce = format!(
         "{}-{}",
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+        jiff::Timestamp::now().as_nanosecond(),
         std::process::id()
     );
     let staging = install_dir.join(format!(".staging-{nonce}"));

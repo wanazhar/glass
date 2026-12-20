@@ -28,13 +28,12 @@ base64 = "0.22"
 regex-syntax = { version = "0.8", default-features = false, features = ["std", "unicode-script"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 url = "2.5"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
-chrono-tz = "0.10"
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 str0m = { version = "0.24.1", default-features = false, features = ["aws-lc-rs", "pii"] }
 local-ip-address = "0.6.15"
 portable-pty = "0.9"
 sha1 = "0.10"
-rusqlite = { version = "0.38", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [target.'cfg(unix)'.dependencies]

@@ -3242,7 +3242,11 @@ fn experience_with_refs(
         authoritative: false,
         resource_ref: resource_refs.first().cloned(),
         revision: None,
-        observed_at: Some(chrono::Utc::now().to_rfc3339()),
+        observed_at: Some(
+            jiff::Timestamp::now()
+                .display_with_offset(jiff::tz::Offset::UTC)
+                .to_string(),
+        ),
     };
     let mut envelope = ExperienceResult::new(operation, "ok", result).with_provenance(provenance);
     for resource_ref in resource_refs {
@@ -3631,9 +3635,11 @@ fn dispatch_knowledge(
                 reason
                     .clone()
                     .unwrap_or_else(|| "caller invalidated record".into()),
-                observed_at
-                    .clone()
-                    .unwrap_or_else(|| chrono::Utc::now().to_rfc3339()),
+                observed_at.clone().unwrap_or_else(|| {
+                    jiff::Timestamp::now()
+                        .display_with_offset(jiff::tz::Offset::UTC)
+                        .to_string()
+                }),
                 false,
             )?;
             print_json(&change)?;

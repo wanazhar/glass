@@ -507,7 +507,9 @@ async fn serve_chromium_unix(config: PersistentSessionServeConfig) -> BrowserRes
                     headed,
                     socket: socket.to_path_buf(),
                     status_path: status_path.to_path_buf(),
-                    started_at: chrono::Utc::now().to_rfc3339(),
+                    started_at: jiff::Timestamp::now()
+                        .display_with_offset(jiff::tz::Offset::UTC)
+                        .to_string(),
                     error: Some(error.to_string()),
                 };
                 write_record(&status_path, &failed)?;
@@ -526,7 +528,9 @@ async fn serve_chromium_unix(config: PersistentSessionServeConfig) -> BrowserRes
         headed,
         socket: socket.to_path_buf(),
         status_path: status_path.to_path_buf(),
-        started_at: chrono::Utc::now().to_rfc3339(),
+        started_at: jiff::Timestamp::now()
+            .display_with_offset(jiff::tz::Offset::UTC)
+            .to_string(),
         error: None,
     };
     write_record(&status_path, &record)?;
@@ -628,7 +632,9 @@ async fn serve_native_unix(config: PersistentSessionServeConfig) -> BrowserResul
                     headed,
                     socket: socket.to_path_buf(),
                     status_path: status_path.to_path_buf(),
-                    started_at: chrono::Utc::now().to_rfc3339(),
+                    started_at: jiff::Timestamp::now()
+                        .display_with_offset(jiff::tz::Offset::UTC)
+                        .to_string(),
                     error: Some(error.to_string()),
                 };
                 write_record(&status_path, &failed)?;
@@ -647,7 +653,9 @@ async fn serve_native_unix(config: PersistentSessionServeConfig) -> BrowserResul
         headed,
         socket: socket.to_path_buf(),
         status_path: status_path.to_path_buf(),
-        started_at: chrono::Utc::now().to_rfc3339(),
+        started_at: jiff::Timestamp::now()
+            .display_with_offset(jiff::tz::Offset::UTC)
+            .to_string(),
         error: None,
     };
     write_record(&status_path, &record)?;
@@ -1809,7 +1817,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!(
             "oversized-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            jiff::Timestamp::now().as_nanosecond()
         ));
         std::fs::write(&path, vec![b'{'; MAX_STATUS_BYTES + 1]).unwrap();
 
@@ -1882,7 +1890,7 @@ mod tests {
                     let root = std::env::temp_dir().join(format!(
                         "glass-native-session-test-{}-{}",
                         std::process::id(),
-                        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+                        jiff::Timestamp::now().as_nanosecond()
                     ));
                     std::fs::create_dir_all(&root).unwrap();
                     let fixture_listener =

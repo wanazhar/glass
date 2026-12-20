@@ -1278,9 +1278,10 @@ mod tests {
             current_revision: 1,
             current_extension_id: None,
             landmarks: vec!["documentation".into()],
-            now_epoch_seconds: chrono::DateTime::parse_from_rfc3339("2026-07-27T00:00:02Z")
+            now_epoch_seconds: "2026-07-27T00:00:02Z"
+                .parse::<jiff::Timestamp>()
                 .unwrap()
-                .timestamp(),
+                .as_second(),
             surface_kind: None,
             backend_kind: None,
             backend_capabilities: Vec::new(),
@@ -1323,9 +1324,10 @@ mod tests {
             glass_schema_version: 1,
             policy_preset: "balanced".into(),
             landmarks: vec!["documentation".into()],
-            now_epoch_seconds: chrono::DateTime::parse_from_rfc3339("2026-07-27T00:00:02Z")
+            now_epoch_seconds: "2026-07-27T00:00:02Z"
+                .parse::<jiff::Timestamp>()
                 .unwrap()
-                .timestamp(),
+                .as_second(),
             current_revision: 1,
             surface_kind: Some(KnowledgeSurfaceKind::Document),
             backend_kind: Some(KnowledgeBackendKind::Cdp),

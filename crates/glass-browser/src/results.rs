@@ -5,7 +5,6 @@
 
 use crate::protocol::{ErrorPhase, RetryGuidance};
 use crate::workspace::ResourceReference;
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::io::Read;
@@ -114,7 +113,8 @@ impl ExperienceProvenance {
 
     pub fn validate(&self) -> Result<(), ResultStoreError> {
         if let Some(observed_at) = &self.observed_at {
-            chrono::DateTime::parse_from_rfc3339(observed_at)
+            observed_at
+                .parse::<jiff::Timestamp>()
                 .map_err(|_| ResultStoreError::InvalidExperienceResult)?;
         }
         let bytes = serde_json::to_vec(self)?;
@@ -347,7 +347,7 @@ impl ResultStore {
         let id = format!(
             "{}_{}_{}",
             sanitize_id(prefix)?,
-            Utc::now().timestamp_millis(),
+            jiff::Timestamp::now().as_millisecond(),
             RESULT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
         );
         validate_id(&id)?;
@@ -374,7 +374,9 @@ impl ResultStore {
         let artifact = ResultArtifact {
             schema_version: RESULT_SCHEMA_VERSION,
             result_id: result_id.to_string(),
-            created_at: Utc::now().to_rfc3339(),
+            created_at: jiff::Timestamp::now()
+                .display_with_offset(jiff::tz::Offset::UTC)
+                .to_string(),
             details_truncated,
             details,
         };

@@ -227,12 +227,7 @@ pub(crate) fn scoped_marble_usage(
 }
 
 fn same_utc_day(left_ms: u64, right_ms: u64) -> bool {
-    let left = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(left_ms as i64);
-    let right = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(right_ms as i64);
-    match (left, right) {
-        (Some(left), Some(right)) => left.date_naive() == right.date_naive(),
-        _ => left_ms / 86_400_000 == right_ms / 86_400_000,
-    }
+    left_ms / 86_400_000 == right_ms / 86_400_000
 }
 
 pub(crate) fn tokens_today(state: &ProductState, marble_id: &str, now_ms: u64) -> u64 {

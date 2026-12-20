@@ -1,5 +1,4 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
-use chrono::Utc;
 use glass_browser::browser::chrome::detect_chrome;
 use glass_browser::browser::session::{
     BrowserResult, CdpBrowserSession, InteractionMode, SessionOptions, StartupDiagnostics,
@@ -454,7 +453,7 @@ async fn main() -> BrowserResult<()> {
                     "public_sites_contacted": false,
                     "scope": "local_data_url_fixtures_only",
                 },
-                "timestamp": Utc::now().to_rfc3339(),
+                "timestamp": jiff::Timestamp::now().display_with_offset(jiff::tz::Offset::UTC).to_string(),
                 "environment": {
                     "os": std::env::consts::OS,
                     "arch": std::env::consts::ARCH,

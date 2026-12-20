@@ -496,7 +496,9 @@ impl CdpBrowserSession {
         let checkpoint = CheckpointV1 {
             schema_version: 1,
             glass_version: env!("CARGO_PKG_VERSION").to_string(),
-            exported_at: chrono::Utc::now().to_rfc3339(),
+            exported_at: jiff::Timestamp::now()
+                .display_with_offset(jiff::tz::Offset::UTC)
+                .to_string(),
             profile: self.profile.clone(),
             attach_mode: self.chrome.is_none(),
             topology: CheckpointTopology {

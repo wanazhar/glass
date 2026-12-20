@@ -4,7 +4,7 @@
 
 ## Install
 
-glass-core supports Linux and macOS. Building from source requires Rust 1.88 or
+glass-core supports Linux and macOS. Building from source requires Rust 1.89 or
 newer and a C toolchain. Optional extensions require their own Python or Node
 runtime.
 

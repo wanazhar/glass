@@ -780,7 +780,7 @@ fn validate_extracted_value(value: Option<Value>, field: &ExtractionField) -> Br
         ExtractionKind::Date => value.as_str().is_some_and(is_iso_date),
         ExtractionKind::DateTime => value
             .as_str()
-            .is_some_and(|value| chrono::DateTime::parse_from_rfc3339(value).is_ok()),
+            .is_some_and(|value| value.parse::<jiff::Timestamp>().is_ok()),
         ExtractionKind::Boolean => value.is_boolean(),
         ExtractionKind::Url => value
             .as_str()
@@ -847,7 +847,7 @@ fn is_iso_date(value: &str) -> bool {
             .bytes()
             .enumerate()
             .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
-        && chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok()
+        && value.parse::<jiff::civil::Date>().is_ok()
 }
 
 fn is_currency_string(value: &str) -> bool {

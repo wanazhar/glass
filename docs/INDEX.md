@@ -189,8 +189,8 @@ and are not routed as public documentation.
 
 ## Core user guides
 
-- [Getting started](getting-started.md) — select an interface, run diagnostics,
-  observe a page, perform a guarded action, and close cleanly.
+- [Getting started](getting-started.md) — check source-build requirements,
+  select an interface, run diagnostics, observe a page, and perform a guarded action.
 - [Installation and operations](installation.md) — packages, ownership-aware
   updates, complete uninstall, browser discovery, profiles, attach mode,
   logging, policy, and deployment.

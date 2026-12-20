@@ -2140,10 +2140,10 @@ fn version_major(value: &str) -> Option<u64> {
 }
 
 fn parse_age_seconds(last_verified_at: &str, now_epoch_seconds: i64) -> Option<i64> {
-    let timestamp = chrono::DateTime::parse_from_rfc3339(last_verified_at).ok()?;
+    let timestamp = last_verified_at.parse::<jiff::Timestamp>().ok()?;
     Some(
         now_epoch_seconds
-            .saturating_sub(timestamp.timestamp())
+            .saturating_sub(timestamp.as_second())
             .max(0),
     )
 }
@@ -2493,7 +2493,7 @@ fn validate_public_text(path: &str, value: &str) -> Result<(), KnowledgeValidati
 }
 fn validate_timestamp(path: &str, value: &str) -> Result<(), KnowledgeValidationError> {
     validate_text(path, value, MAX_TIMESTAMP_BYTES, false)?;
-    chrono::DateTime::parse_from_rfc3339(value).map_err(|error| {
+    value.parse::<jiff::Timestamp>().map_err(|error| {
         KnowledgeValidationError::new(path, format!("must be RFC3339: {error}"))
     })?;
     Ok(())
@@ -3076,9 +3076,10 @@ mod tests {
             workspace_id: None,
             workspace_generation: None,
             landmarks: vec!["documentation".into(), "main".into(), "search".into()],
-            now_epoch_seconds: chrono::DateTime::parse_from_rfc3339("2026-07-27T00:00:00Z")
+            now_epoch_seconds: "2026-07-27T00:00:00Z"
+                .parse::<jiff::Timestamp>()
                 .unwrap()
-                .timestamp(),
+                .as_second(),
         }
     }
 

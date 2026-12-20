@@ -352,7 +352,9 @@ impl DaemonStatusState {
         status.active_runs.push(DaemonActiveRun {
             request_id: request_id.into(),
             owner_id: owner_id.into(),
-            started_at: chrono::Utc::now().to_rfc3339(),
+            started_at: jiff::Timestamp::now()
+                .display_with_offset(jiff::tz::Offset::UTC)
+                .to_string(),
         });
         if let Err(error) = write_status(&self.path, &status) {
             status.active_runs.pop();
@@ -447,7 +449,9 @@ fn write_recovery_report(
     let report = DaemonRecovery {
         schema_version: DAEMON_RECOVERY_SCHEMA_VERSION,
         state: "reconciliation_required".into(),
-        recovered_at: chrono::Utc::now().to_rfc3339(),
+        recovered_at: jiff::Timestamp::now()
+            .display_with_offset(jiff::tz::Offset::UTC)
+            .to_string(),
         runs: runs.to_vec(),
     };
     validate_recovery_report(&report)
@@ -762,7 +766,9 @@ async fn serve_local(
         status_path: status_path.to_path_buf(),
         log_path: Some(log_path_for(status_path)),
         recovery_path: Some(recovery_path_for(status_path)),
-        started_at: chrono::Utc::now().to_rfc3339(),
+        started_at: jiff::Timestamp::now()
+            .display_with_offset(jiff::tz::Offset::UTC)
+            .to_string(),
         transport: "unix-mcp-isolated-sessions".into(),
         client_sessions: 0,
         mutation_lease_owner: None,
@@ -771,7 +777,11 @@ async fn serve_local(
             authoritative: true,
             resource_ref: None,
             revision: None,
-            observed_at: Some(chrono::Utc::now().to_rfc3339()),
+            observed_at: Some(
+                jiff::Timestamp::now()
+                    .display_with_offset(jiff::tz::Offset::UTC)
+                    .to_string(),
+            ),
         },
         resource_refs: Vec::new(),
         active_runs: Vec::new(),
@@ -1185,7 +1195,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!(
             "glass-daemon-active-run-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            jiff::Timestamp::now().as_nanosecond()
         ));
         std::fs::create_dir_all(&root).unwrap();
         let status_path = root.join("daemon.json");

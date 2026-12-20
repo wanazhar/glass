@@ -4813,13 +4813,14 @@ fn tls_and_plain_http_share_one_port() {
     let mut stream = connect(port);
     stream
         .write_all(
-            format!("GET /healthz HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n")
+            format!("GET /api/oauth/callback/github?state=missing HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
                 .as_bytes(),
         )
         .unwrap();
     let mut plain = String::new();
-    let _ = stream.read_to_string(&mut plain);
-    assert!(plain.is_empty(), "{plain}");
+    stream.read_to_string(&mut plain).unwrap();
+    assert!(plain.starts_with("HTTP/1.1 200"), "{plain}");
+    assert!(plain.contains("Marble sign-in expired"), "{plain}");
     let login_body = r#"{"token":"tokentest"}"#;
     let login = tls_request(
         port,

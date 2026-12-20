@@ -13389,7 +13389,7 @@ This turn retries stopped work. Use every captured teammate result below instead
                 true,
             );
         }
-        if tls_required {
+        if tls_required && !is_loopback_peer(&peer) {
             return Ok(());
         }
         self.serve_stream(IoBuf::new(stream), &peer, false)

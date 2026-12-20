@@ -53,10 +53,7 @@ struct Context {
 }
 
 impl Context {
-    fn into_lookup(
-        self,
-        observation_revision: u64,
-    ) -> Result<KnowledgeLookupContext, chrono::ParseError> {
+    fn into_lookup(self, observation_revision: u64) -> Result<KnowledgeLookupContext, jiff::Error> {
         Ok(KnowledgeLookupContext {
             origin: self.origin,
             path: self.path,
@@ -69,7 +66,7 @@ impl Context {
             glass_schema_version: self.glass_schema_version,
             policy_preset: self.policy_preset,
             landmarks: self.landmarks,
-            now_epoch_seconds: chrono::DateTime::parse_from_rfc3339(&self.now)?.timestamp(),
+            now_epoch_seconds: self.now.parse::<jiff::Timestamp>()?.as_second(),
             current_revision: observation_revision,
             current_extension_id: None,
             surface_kind: Some(self.surface_kind),

@@ -3626,7 +3626,7 @@ async fn call_tool(
             lookup.policy_preset = serde_json::to_string(&policy.preset())?
                 .trim_matches('"')
                 .to_string();
-            lookup.now_epoch_seconds = chrono::Utc::now().timestamp();
+            lookup.now_epoch_seconds = jiff::Timestamp::now().as_second();
             serialized_result(
                 &session
                     .semantic_observe_with_knowledge(level, &store, lookup, false)
@@ -3652,7 +3652,7 @@ async fn call_tool(
             lookup.policy_preset = serde_json::to_string(&policy.preset())?
                 .trim_matches('"')
                 .to_string();
-            lookup.now_epoch_seconds = chrono::Utc::now().timestamp();
+            lookup.now_epoch_seconds = jiff::Timestamp::now().as_second();
             serialized_result(
                 &session
                     .resolve_intent_with_knowledge(&request, &store, lookup)
@@ -4003,9 +4003,11 @@ fn call_knowledge_tool(
                 record_id,
                 next,
                 reason.unwrap_or("caller invalidated record").to_string(),
-                observed_at
-                    .map(str::to_string)
-                    .unwrap_or_else(|| chrono::Utc::now().to_rfc3339()),
+                observed_at.map(str::to_string).unwrap_or_else(|| {
+                    jiff::Timestamp::now()
+                        .display_with_offset(jiff::tz::Offset::UTC)
+                        .to_string()
+                }),
                 false,
             )?;
             serialized_result(&change)
@@ -4143,7 +4145,11 @@ fn call_experience_tool(invocation: ToolInvocation<'_>) -> BrowserResult<Value> 
             authoritative: false,
             resource_ref: None,
             revision: None,
-            observed_at: Some(chrono::Utc::now().to_rfc3339()),
+            observed_at: Some(
+                jiff::Timestamp::now()
+                    .display_with_offset(jiff::tz::Offset::UTC)
+                    .to_string(),
+            ),
         });
     envelope.validate()?;
     serialized_result(&envelope)
@@ -5741,7 +5747,7 @@ async fn native_mcp_intent(
             lookup.policy_preset = serde_json::to_string(&policy.preset())?
                 .trim_matches('"')
                 .to_owned();
-            lookup.now_epoch_seconds = chrono::Utc::now().timestamp();
+            lookup.now_epoch_seconds = jiff::Timestamp::now().as_second();
             serialized_result_mode(
                 &session
                     .native_resolve_intent_with_knowledge(&request, &store, lookup)
@@ -5791,7 +5797,7 @@ async fn native_mcp_knowledge_checkpoint(
             lookup.policy_preset = serde_json::to_string(&policy.preset())?
                 .trim_matches('"')
                 .to_owned();
-            lookup.now_epoch_seconds = chrono::Utc::now().timestamp();
+            lookup.now_epoch_seconds = jiff::Timestamp::now().as_second();
             let context = KnowledgeLookupContext::from_observation(&observation, lookup)?;
             let assessments = store.assess(&context);
             let mut eligible_record_ids = Vec::new();
@@ -6444,7 +6450,7 @@ async fn call_native_tool_on_session_impl(
             lookup.policy_preset = serde_json::to_string(&policy.preset())?
                 .trim_matches('"')
                 .to_owned();
-            lookup.now_epoch_seconds = chrono::Utc::now().timestamp();
+            lookup.now_epoch_seconds = jiff::Timestamp::now().as_second();
             let context = KnowledgeLookupContext::from_observation(&observation, lookup)?;
             let assessments = store.assess(&context);
             let mut eligible_record_ids = Vec::new();
@@ -6494,7 +6500,7 @@ async fn call_native_tool_on_session_impl(
             lookup.policy_preset = serde_json::to_string(&policy.preset())?
                 .trim_matches('"')
                 .to_owned();
-            lookup.now_epoch_seconds = chrono::Utc::now().timestamp();
+            lookup.now_epoch_seconds = jiff::Timestamp::now().as_second();
             serialized_result_mode(
                 &session
                     .native_resolve_intent_with_knowledge(&request, &store, lookup)

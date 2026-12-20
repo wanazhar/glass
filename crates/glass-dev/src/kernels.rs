@@ -884,7 +884,6 @@ impl SqlKernel {
         }
         let names = statement
             .column_names()
-            .into_iter()
             .map(str::to_string)
             .collect::<Vec<_>>();
         let column_count = names.len();

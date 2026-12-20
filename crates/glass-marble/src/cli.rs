@@ -2578,9 +2578,9 @@ fn parse_timestamp_value(value: Option<&Value>) -> Option<i64> {
     if let Ok(number) = text.parse::<i64>() {
         return Some(number);
     }
-    chrono::DateTime::parse_from_rfc3339(text)
+    text.parse::<jiff::Timestamp>()
         .ok()
-        .map(|timestamp| timestamp.timestamp())
+        .map(|timestamp| timestamp.as_second())
 }
 
 fn first_row_text(rows: &[&Value], key: &str) -> String {
@@ -2597,17 +2597,18 @@ fn reset_text(value: Option<&Value>) -> Option<String> {
         .filter(|text| !text.is_empty())
     {
         if let Ok(seconds) = text.parse::<i64>()
-            && let Some(timestamp) = chrono::DateTime::from_timestamp(seconds, 0)
+            && let Ok(timestamp) = jiff::Timestamp::from_second(seconds)
         {
-            return Some(timestamp.format("%Y-%m-%dT%H:%M:%SZ").to_string());
+            return Some(timestamp.to_string());
         }
         return Some(clean_quota_metadata(text));
     }
     let seconds = value
         .as_i64()
         .or_else(|| value.as_f64().map(|number| number as i64))?;
-    chrono::DateTime::from_timestamp(seconds, 0)
-        .map(|timestamp| timestamp.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+    jiff::Timestamp::from_second(seconds)
+        .ok()
+        .map(|timestamp| timestamp.to_string())
 }
 
 fn parse_sw_quota_rows(value: &Value) -> Option<SwQuotaSnapshot> {

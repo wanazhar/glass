@@ -513,7 +513,7 @@ impl DisposableProfileDir {
             let nonce = format!(
                 "{}-{}-{sequence}",
                 std::process::id(),
-                chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+                jiff::Timestamp::now().as_nanosecond()
             );
             let path = root.join(format!("incognito-{nonce}"));
             match std::fs::create_dir(&path) {

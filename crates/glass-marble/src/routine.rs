@@ -6,10 +6,11 @@
 //! an unattended run is never a different permission path.
 
 use crate::notify::QuietHours;
-use chrono::{Datelike, Duration, NaiveDateTime, TimeZone, Timelike};
+use jiff::civil::DateTime;
+use jiff::tz::{AmbiguousOffset, Offset, TimeZone};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -393,12 +394,12 @@ fn parse_cron(expression: &str) -> Option<CronFields> {
     })
 }
 
-fn cron_matches(fields: &CronFields, local: &NaiveDateTime) -> bool {
+fn cron_matches(fields: &CronFields, local: &DateTime) -> bool {
     let minute = local.minute() as usize;
     let hour = local.hour() as usize;
     let day = local.day() as usize;
     let month = local.month() as usize;
-    let weekday = local.weekday().num_days_from_sunday() as usize;
+    let weekday = local.weekday().to_sunday_zero_offset() as usize;
     if !fields.minutes[minute] || !fields.hours[hour] || !fields.months[month] {
         return false;
     }
@@ -414,92 +415,47 @@ fn cron_matches(fields: &CronFields, local: &NaiveDateTime) -> bool {
     }
 }
 
-fn cron_timezone(timezone: &str) -> Option<chrono_tz::Tz> {
+fn cron_timezone(timezone: &str, offset_minutes: i32) -> Option<TimeZone> {
     let timezone = timezone.trim();
     if timezone.is_empty() || timezone.eq_ignore_ascii_case("local") {
-        // `local` is the surface's configured civil offset. It deliberately
-        // stays independent of the host kernel timezone because phones travel.
-        return Some(chrono_tz::UTC);
+        // The surface's configured offset is independent of the host timezone.
+        let offset = Offset::from_seconds(offset_minutes.clamp(-840, 840) * 60).ok()?;
+        return Some(TimeZone::fixed(offset));
     }
-    chrono_tz::Tz::from_str(timezone).ok()
+    TimeZone::get(timezone).ok()
 }
 
-fn next_cron_in<Tz: TimeZone>(
-    fields: &CronFields,
-    timezone: &Tz,
-    now: u64,
-    local_offset: i32,
-) -> Option<u64> {
-    let _ = local_offset;
-    let now = (now / 1000) as i64;
-    let current = timezone.timestamp_opt(now, 0).single()?;
-    let mut candidate =
-        current.naive_local().with_second(0)?.with_nanosecond(0)? + Duration::minutes(1);
+fn next_cron_in(fields: &CronFields, timezone: &TimeZone, now: u64) -> Option<u64> {
+    let current = Timestamp::from_second((now / 1000) as i64)
+        .ok()?
+        .to_zoned_datetime(timezone.clone())
+        .datetime();
+    let minute = SignedDuration::from_mins(1);
+    let mut candidate = current
+        .with()
+        .second(0)
+        .build()
+        .ok()?
+        .checked_add(minute)
+        .ok()?;
     for _ in 0..CRON_SCAN_MINUTES {
         if cron_matches(fields, &candidate) {
-            match timezone.from_local_datetime(&candidate) {
-                chrono::LocalResult::Single(instant) => {
-                    return Some((instant.timestamp().max(0) as u64) * 1000);
-                }
-                chrono::LocalResult::Ambiguous(first, _) => {
-                    return Some((first.timestamp().max(0) as u64) * 1000);
-                }
-                chrono::LocalResult::None => {
-                    // The matching minute does not exist because the clock
-                    // sprang forward over it. Returning `None` here used to
-                    // kill the whole schedule: the routine's next run became
-                    // 0 and it never fired again. Instead the firing rolls
-                    // forward to the first minute that exists, the same
-                    // recovery a system cron applies to a gap. Gaps are an
-                    // hour in practice; the scan is capped so a pathological
-                    // timezone table cannot spin the scheduler.
-                    let mut rolled = candidate;
-                    for _ in 0..180 {
-                        rolled += Duration::minutes(1);
-                        if let chrono::LocalResult::Single(instant) =
-                            timezone.from_local_datetime(&rolled)
-                        {
-                            return Some((instant.timestamp().max(0) as u64) * 1000);
-                        }
-                        if let chrono::LocalResult::Ambiguous(first, _) =
-                            timezone.from_local_datetime(&rolled)
-                        {
-                            return Some((first.timestamp().max(0) as u64) * 1000);
-                        }
-                    }
-                    // No valid minute within three hours: skip this
-                    // occurrence and keep scanning rather than dying.
+            let instant = timezone.to_ambiguous_timestamp(candidate);
+            if !matches!(instant.offset(), AmbiguousOffset::Gap { .. }) {
+                return Some(instant.earlier().ok()?.as_millisecond().max(0) as u64);
+            }
+            // Roll a missing civil minute to the first valid one, not to the
+            // same offset after the gap. Bound the scan for unusual transitions.
+            let mut rolled = candidate;
+            for _ in 0..180 {
+                rolled = rolled.checked_add(minute).ok()?;
+                let instant = timezone.to_ambiguous_timestamp(rolled);
+                if !matches!(instant.offset(), AmbiguousOffset::Gap { .. }) {
+                    return Some(instant.earlier().ok()?.as_millisecond().max(0) as u64);
                 }
             }
         }
-        candidate += Duration::minutes(1);
-    }
-    None
-}
-
-fn fixed_datetime(now: u64, offset_minutes: i32) -> NaiveDateTime {
-    let seconds = (now / 1000) as i64 + i64::from(offset_minutes.clamp(-840, 840)) * 60;
-    chrono::DateTime::from_timestamp(seconds, 0)
-        .unwrap_or_default()
-        .naive_utc()
-}
-
-fn fixed_instant(local: NaiveDateTime, offset_minutes: i32) -> u64 {
-    let utc = local
-        .and_utc()
-        .timestamp()
-        .saturating_sub(i64::from(offset_minutes.clamp(-840, 840)) * 60);
-    (utc.max(0) as u64) * 1000
-}
-
-fn next_cron_fixed(fields: &CronFields, now: u64, offset_minutes: i32) -> Option<u64> {
-    let local = fixed_datetime(now, offset_minutes);
-    let mut candidate = local.with_second(0)?.with_nanosecond(0)? + Duration::minutes(1);
-    for _ in 0..CRON_SCAN_MINUTES {
-        if cron_matches(fields, &candidate) {
-            return Some(fixed_instant(candidate, offset_minutes));
-        }
-        candidate += Duration::minutes(1);
+        candidate = candidate.checked_add(minute).ok()?;
     }
     None
 }
@@ -531,10 +487,7 @@ impl Schedule {
                 }
                 parse_cron(expression)
                     .ok_or_else(|| "invalid five-field cron expression".to_string())?;
-                if !timezone.trim().is_empty()
-                    && !timezone.eq_ignore_ascii_case("local")
-                    && chrono_tz::Tz::from_str(timezone.trim()).is_err()
-                {
+                if cron_timezone(timezone, 0).is_none() {
                     return Err("timezone must be local or an IANA timezone name".into());
                 }
                 Ok(())
@@ -606,13 +559,9 @@ impl Schedule {
                 let Some(fields) = parse_cron(expression) else {
                     return 0;
                 };
-                if timezone.trim().is_empty() || timezone.eq_ignore_ascii_case("local") {
-                    next_cron_fixed(&fields, now, offset_minutes).unwrap_or(0)
-                } else if let Some(zone) = cron_timezone(timezone) {
-                    next_cron_in(&fields, &zone, now, offset_minutes).unwrap_or(0)
-                } else {
-                    0
-                }
+                cron_timezone(timezone, offset_minutes)
+                    .and_then(|zone| next_cron_in(&fields, &zone, now))
+                    .unwrap_or(0)
             }
             Self::Once { .. } => 0,
         }
@@ -1846,6 +1795,19 @@ mod tests {
         // And the schedule keeps working after the gap.
         let following = cron.next_after(next);
         assert!(following > next, "the routine survives the gap");
+    }
+
+    #[test]
+    fn cron_in_a_fall_back_fold_uses_the_first_occurrence() {
+        let cron = Schedule::Cron {
+            expression: "30 1 1 11 *".into(),
+            timezone: "America/New_York".into(),
+        };
+        let millis = |s: &str| s.parse::<Timestamp>().unwrap().as_millisecond() as u64;
+        assert_eq!(
+            cron.next_after(millis("2026-11-01T04:00:00Z")),
+            millis("2026-11-01T05:30:00Z")
+        );
     }
 
     #[test]

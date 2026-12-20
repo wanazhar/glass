@@ -1,6 +1,6 @@
 //! Reader for Glass Core's local, redacted actionable-error journal.
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use jiff::Timestamp;
 use serde_json::{Map, Value};
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -192,8 +192,8 @@ pub fn print_local(root: &Path, limit: usize, json: bool, show_catalog: bool) ->
         let timestamp = entry
             .get("timestampUnixMs")
             .and_then(Value::as_i64)
-            .and_then(DateTime::<Utc>::from_timestamp_millis)
-            .map(|time| time.to_rfc3339_opts(SecondsFormat::Millis, true))
+            .and_then(|ms| Timestamp::from_millisecond(ms).ok())
+            .map(|time| time.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
             .unwrap_or_else(|| "unknown time".into());
         println!(
             "{timestamp}  {component}  {backend}  {tool}  {class}",

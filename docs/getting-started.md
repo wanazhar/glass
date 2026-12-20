@@ -11,7 +11,7 @@ as an immutable published-release guarantee.
 
 ## Before you begin
 
-You need stable Rust 1.88 or newer for a source installation. Browser-backed
+You need stable Rust 1.89 or newer for a source installation. Browser-backed
 paths also need Chrome or Chromium. Project inspection, Task Protocol, Web IR,
 policy, capability, and most development-runtime operations are browser-free.
 

@@ -1,5 +1,4 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
-use chrono::Utc;
 use glass_browser::browser::chrome::detect_chrome;
 use glass_browser::browser::session::{
     BrowserResult, CdpBrowserSession, InteractionMode, SessionOptions,
@@ -115,7 +114,7 @@ async fn main() -> BrowserResult<()> {
     let report = json!({
         "schema_version": 1,
         "benchmark": "glass-popup-completion-v1",
-        "generated_at_utc": Utc::now().to_rfc3339(),
+        "generated_at_utc": jiff::Timestamp::now().display_with_offset(jiff::tz::Offset::UTC).to_string(),
         "git_revision": command_output("git", &["rev-parse", "HEAD"]),
         "git_worktree_clean": command_output("git", &["status", "--porcelain"])
             .as_deref() == Some(""),

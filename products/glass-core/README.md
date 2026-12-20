@@ -32,7 +32,7 @@ teammate's transcript while work continues.
 
 ## Get started
 
-From the product directory in a monorepo checkout, with Rust 1.88 or newer:
+From the product directory in a monorepo checkout, with Rust 1.89 or newer:
 
 ```sh
 ./scripts/install.sh

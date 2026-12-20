@@ -64,10 +64,10 @@ final class MarbleDesktopTests: XCTestCase {
 
     func testDesktopGestureMapperProducesDragScrollAndTapInputs() {
         var mapper = MarbleDesktopGestureMapper()
-        XCTAssertEqual(mapper.inputs(touchCount: 1, phase: .began, x: 0.2, y: 0.3), [
-            .button(x: 0.2, y: 0.3, button: .left, pressed: true)
-        ])
+        XCTAssertEqual(mapper.inputs(touchCount: 1, phase: .began, x: 0.2, y: 0.3), [])
+        XCTAssertEqual(mapper.inputs(touchCount: 1, phase: .changed, x: 0.201, y: 0.301), [])
         XCTAssertEqual(mapper.inputs(touchCount: 1, phase: .changed, x: 0.4, y: 0.5), [
+            .button(x: 0.2, y: 0.3, button: .left, pressed: true),
             .move(x: 0.4, y: 0.5)
         ])
         XCTAssertEqual(mapper.inputs(touchCount: 1, phase: .ended, x: 0.4, y: 0.5), [

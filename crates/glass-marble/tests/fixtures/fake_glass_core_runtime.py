@@ -136,7 +136,7 @@ def run_turn(identifier, task, text, conversation, request):
     save_history()
     if "--transient-error-always" in sys.argv or "--permanent-error" in sys.argv:
         message = "HTTP 400 provider_rejected secret-token" if "--permanent-error" in sys.argv else "connection reset secret-token"
-        send({"jsonrpc": "2.0", "id": identifier, "error": {"code": -32000, "message": message}})
+        send({"jsonrpc": "2.0", "id": identifier, "error": {"code": -32000, "message": message, "data": {"kind": "provider"}}})
         return
     if "--empty-reply" in sys.argv:
         reply(identifier, {"settled": True})
@@ -146,12 +146,13 @@ def run_turn(identifier, task, text, conversation, request):
         with open(failed, "w", encoding="utf-8") as handle:
             handle.write("failed")
         if "--error-once" in sys.argv and "--generation-failure-once" not in sys.argv:
-            send({"jsonrpc": "2.0", "id": identifier, "error": {"code": -32000, "message": "connection reset secret-token"}})
+            send({"jsonrpc": "2.0", "id": identifier, "error": {"code": -32000, "message": "connection reset secret-token", "data": {"kind": "provider"}}})
             return
         event("turn-1", "text", {"text": "[Generation failed] Reason: provider's requirements secret-token"})
         reply(identifier, {"settled": True})
         return
     context, _, text = str(text).rpartition("[/Marble host context]\n\n[User message]\n")
+    round_context = context.split("\n\n[Marble host context]\n", 1)[0]
     turn = "turn-1"
     event(turn, "turn_start", {})
     if "--knowledge" in sys.argv or os.environ.get("MARBLE_FIXTURE_KNOWLEDGE") == "1":
@@ -179,8 +180,8 @@ def run_turn(identifier, task, text, conversation, request):
         event(turn, "settled", {"reason": "completed"})
         reply(identifier, {"settled": True})
         return
-    if context.startswith("You're ") and ("--group-rounds" in sys.argv or os.environ.get("MARBLE_FIXTURE_GROUP_ROUNDS") == "1"):
-        agent = context.split(" in the group chat ", 1)[0].removeprefix("You're ")
+    if round_context.startswith("You're ") and ("--group-rounds" in sys.argv or os.environ.get("MARBLE_FIXTURE_GROUP_ROUNDS") == "1"):
+        agent = round_context.split(" in the group chat ", 1)[0].removeprefix("You're ")
         if "pause this round" in text.lower() or (agent == "Lead" and "pause lead" in text.lower()):
             PARKED_RUN["id"] = identifier
             return
@@ -393,7 +394,7 @@ def run_turn(identifier, task, text, conversation, request):
         if not os.path.exists(marker):
             with open(marker, "w", encoding="utf-8") as handle:
                 handle.write("failed")
-            send({"jsonrpc": "2.0", "id": identifier, "error": {"code": -32000, "message": "connection reset"}})
+            send({"jsonrpc": "2.0", "id": identifier, "error": {"code": -32000, "message": "connection reset", "data": {"kind": "provider"}}})
             return
     # A routine prompt ending in the quiet trigger settles with exactly the
     # no-result sentinel, so delivery-mode tests exercise the real worker path;
@@ -547,7 +548,8 @@ def main():
                 with open(marker, "w", encoding="utf-8") as handle:
                     handle.write("rejected")
                 message = "connection reset during admission" if "--transient-create-error" in sys.argv else "fixture refuses first admission"
-                send({"jsonrpc": "2.0", "id": identifier, "error": {"code": -32000, "message": message}})
+                data = {"kind": "provider"} if "--transient-create-error" in sys.argv else {"kind": "operation"}
+                send({"jsonrpc": "2.0", "id": identifier, "error": {"code": -32000, "message": message, "data": data}})
                 continue
             if STORAGE_DIR:
                 with open(os.path.join(STORAGE_DIR, "fixture-session-options.json"), "w", encoding="utf-8") as handle:

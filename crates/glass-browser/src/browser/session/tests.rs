@@ -255,7 +255,7 @@ fn disposable_cleanup_removes_only_provably_abandoned_profiles() {
     let root = std::env::temp_dir().join(format!(
         "glass-disposable-cleanup-test-{}-{}",
         std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        jiff::Timestamp::now().as_nanosecond()
     ));
     std::fs::create_dir_all(&root).unwrap();
     let active = root.join("incognito-active");
@@ -297,7 +297,7 @@ fn disposable_cleanup_scans_beyond_one_memory_batch() {
     let root = std::env::temp_dir().join(format!(
         "glass-disposable-batch-test-{}-{}",
         std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        jiff::Timestamp::now().as_nanosecond()
     ));
     std::fs::create_dir_all(&root).unwrap();
     let owner = serde_json::to_vec(&DisposableProfileOwner {
@@ -322,7 +322,7 @@ fn disposable_profile_is_recovered_after_forced_process_exit() {
     let path_record = std::env::temp_dir().join(format!(
         "glass-crash-profile-path-{}-{}",
         std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        jiff::Timestamp::now().as_nanosecond()
     ));
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -380,7 +380,8 @@ async fn observation_server(include_dom: bool) -> (String, tokio::task::JoinHand
                     saw_runtime = true;
                     let expression = request["params"]["expression"].as_str().unwrap();
                     assert!(expression.contains("document.body.innerText"));
-                    assert!(!expression.contains(".slice(0,"));
+                    assert!(expression.contains("encodeInto(source, bytes)"));
+                    assert!(!expression.contains("source.slice("));
                     let text = format!(
                         "{}😀{}",
                         "a".repeat(4_095),

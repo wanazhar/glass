@@ -2,7 +2,8 @@ name: Documentation wiki
 
 on:
   push:
-    branches: ["**"]
+    branches:
+      - main
     paths:
       - "**/*.md"
       - "**/Cargo.toml"

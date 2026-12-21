@@ -1,0 +1,57 @@
+name: Marble iOS
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "apps/glass-marble-ios/**"
+      - ".github/workflows/marble-ios.yml"
+  pull_request:
+    paths:
+      - "apps/glass-marble-ios/**"
+      - ".github/workflows/marble-ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: marble-ios-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ios:
+    name: Marble iOS simulator build
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Select the newest installed Xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)/Contents/Developer"
+          xcodebuild -version
+
+      - name: Require an iOS 26 simulator SDK
+        run: |
+          sdk_version="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          echo "iphonesimulator SDK: $sdk_version"
+          major="${sdk_version%%.*}"
+          if [ "$major" -lt 26 ]; then
+            echo "::error::This Mac needs an Xcode with the iOS 26 SDK; found $sdk_version."
+            exit 1
+          fi
+
+      - name: Build for the simulator without signing
+        run: |
+          MARBLE_GIT_COMMIT="$(git rev-parse HEAD)"
+          xcodebuild \
+            -project apps/glass-marble-ios/GlassMarble.xcodeproj \
+            -scheme "Glass Marble" \
+            -configuration Debug \
+            -destination "generic/platform=iOS Simulator" \
+            -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            MARBLE_GIT_COMMIT="$MARBLE_GIT_COMMIT" \
+            build

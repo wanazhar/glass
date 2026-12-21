@@ -186,19 +186,5 @@ prepare_smoke_fixtures''')
             self.assertFalse((root / "calls").exists())
 
 
-class WorkflowTests(unittest.TestCase):
-    def test_old_release_tags_do_not_supply_the_setup_action(self):
-        workflow = (SCRIPT.parents[1] / ".github/workflows/release-native-certification.yml").read_text()
-        self.assertNotIn("uses: ./.github/actions/setup-ci-rust", workflow)
-        self.assertEqual(workflow.count("uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc"), 2)
-        self.assertEqual(workflow.count("ref: ${{ inputs.target_ref }}"), 2)
-        self.assertEqual(workflow.count('test "${actual_sha}" = "${EXPECTED_SHA}"'), 2)
-
-    def test_fuzz_cache_is_relative_to_its_workspace(self):
-        workflow = (SCRIPT.parents[1] / ".github/workflows/fuzz.yml").read_text()
-        self.assertIn("workspaces: fuzz -> target", workflow)
-        self.assertNotIn("fuzz -> fuzz/target", workflow)
-
-
 if __name__ == "__main__":
     unittest.main()

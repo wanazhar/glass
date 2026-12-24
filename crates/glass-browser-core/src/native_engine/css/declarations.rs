@@ -181,8 +181,8 @@ pub(super) fn parse_font_size_custom_property(
     let arguments = value.get(4..value.len().saturating_sub(1))?;
     let (name, fallback) = parse_font_size_var_arguments(arguments)?;
     let name_hash = parse_custom_property_name(name)?;
-    fallback.map_or_else(
-        || Some(NativeFontSizeDeclarationValue::CustomProperty(name_hash)),
+    fallback.map_or(
+        Some(NativeFontSizeDeclarationValue::CustomProperty(name_hash)),
         |fallback| {
             Some(NativeFontSizeDeclarationValue::CustomPropertyFallback(
                 name_hash,

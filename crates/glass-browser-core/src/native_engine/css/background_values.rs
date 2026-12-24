@@ -559,38 +559,6 @@ fn collect_background_shorthand_sources(
     }
 }
 
-#[cfg(test)]
-mod collect_source_tests {
-    use super::*;
-
-    #[test]
-    fn custom_property_urls_and_background_fallback_urls_are_registered() {
-        let image = "https://example.test/variable.png";
-        let fallback = "https://example.test/fallback.png";
-        let mut sources = BTreeMap::new();
-        collect_background_image_sources(
-            &format!(
-                "--hero: url('{image}'); background-image: var(--hero); \
-                 background: var(--page-background, red url('{fallback}') no-repeat)"
-            ),
-            &mut sources,
-        );
-
-        assert_eq!(
-            sources
-                .get(&background_image_source_id(image))
-                .map(String::as_str),
-            Some(image)
-        );
-        assert_eq!(
-            sources
-                .get(&background_image_source_id(fallback))
-                .map(String::as_str),
-            Some(fallback)
-        );
-    }
-}
-
 /// Resolve relative CSS `url(...)` tokens against the loaded stylesheet URL.
 /// The CSS parser stores background-image identities as source strings, so
 /// canonicalizing before parsing gives each stylesheet its own URL base
@@ -743,4 +711,36 @@ pub(in crate::native_engine) fn static_css_imports(
         cursor += 1;
     }
     Ok(imports)
+}
+
+#[cfg(test)]
+mod collect_source_tests {
+    use super::*;
+
+    #[test]
+    fn custom_property_urls_and_background_fallback_urls_are_registered() {
+        let image = "https://example.test/variable.png";
+        let fallback = "https://example.test/fallback.png";
+        let mut sources = BTreeMap::new();
+        collect_background_image_sources(
+            &format!(
+                "--hero: url('{image}'); background-image: var(--hero); \
+                 background: var(--page-background, red url('{fallback}') no-repeat)"
+            ),
+            &mut sources,
+        );
+
+        assert_eq!(
+            sources
+                .get(&background_image_source_id(image))
+                .map(String::as_str),
+            Some(image)
+        );
+        assert_eq!(
+            sources
+                .get(&background_image_source_id(fallback))
+                .map(String::as_str),
+            Some(fallback)
+        );
+    }
 }

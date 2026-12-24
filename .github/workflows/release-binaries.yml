@@ -2,8 +2,6 @@
 # crates-release.yml still publishes crates.io packages and creates the
 # source GitHub Release record. This workflow builds the archives, waits
 # for that record, and attaches the assets (plus SHA-256 checksums).
-# Manual native-binaries.yml remains a workflow_dispatch validation path
-# and does not publish a Release.
 name: Release binaries
 
 on:

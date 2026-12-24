@@ -28,19 +28,6 @@ To run unit tests without building the complete target inventory:
 scripts/check-rust-workspace.sh fast-test
 ```
 
-Native release binaries are an opt-in workflow because they are not current
-release deliverables and consume one runner on each supported OS. Dispatch the
-workflow manually when platform binary artifacts or release-mode smoke tests
-are needed:
-
-```console
-gh workflow run native-binaries.yml --ref <branch>
-```
-
-The workflow builds both `glass-dev` entry points (`glass` and
-`glass-browser`) for Linux, macOS, and Windows, then uploads short-lived
-validation artifacts. It is not part of the normal CI or crates release gate.
-
 While GitHub Actions is unavailable, or before opening a PR, run the local
 Linux gates. The script uses `cargo-nextest`, `cargo-deny`, and `cargo-audit`
 (installing prebuilt copies when needed) and will use mold and sccache if they

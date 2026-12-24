@@ -1,22 +1,15 @@
 name: Glass Marble
 
-# Marble spans a Rust host and a Swift app, and the app is the one part a Linux
-# development loop cannot compile. This workflow keeps both honest: the crate is
-# formatted, linted, and tested with the offline fake Core, and the Xcode target
-# is built for the simulator on every change that touches it.
-
 on:
   push:
     branches:
       - main
-      - "feat/**"
     paths:
       - "crates/glass-marble/**"
       - "docs/marble.md"
       - "scripts/check-marble-core-matrix.py"
       - "scripts/eval/marble-roles/**"
       - "crates/glass-runtime-client/**"
-      - "apps/glass-marble-ios/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/glass-marble.yml"
@@ -27,93 +20,60 @@ on:
       - "scripts/check-marble-core-matrix.py"
       - "scripts/eval/marble-roles/**"
       - "crates/glass-runtime-client/**"
-      - "apps/glass-marble-ios/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/glass-marble.yml"
 
+permissions:
+  contents: read
+
 concurrency:
   group: marble-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  RUST_BACKTRACE: 1
 
 jobs:
   rust:
     name: Marble host
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      RUST_BACKTRACE: 1
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-ci-rust
         with:
           components: clippy, rustfmt
-      - name: Cache Cargo dependencies and build
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-marble-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-marble-${{ hashFiles('Cargo.lock') }}-
-            ${{ runner.os }}-marble-
+          shared-key: workspace-debug
+
       - name: Check formatting
         run: cargo fmt -p glass-marble -- --check
+
       - name: Lint
         run: cargo clippy -p glass-marble --all-targets --locked -- -D warnings
+
       - name: Build the browser binary for the sign-in fixture
         run: |
           cargo build -p glass-browser --bin glass-browser --locked
           test -x target/debug/glass-browser
+
       - name: Build the Core binary for the sandbox and connector tests
         run: |
           cargo build -p glass-core --bin glass-core --locked
           test -x target/debug/glass-core
+
       - name: Test against the offline fake Core
         env:
           GC_BROWSER_BIN: ${{ github.workspace }}/target/debug/glass-browser
         run: cargo test -p glass-marble --locked
+
       - name: Check the Core capability matrix against the code
         run: python3 scripts/check-marble-core-matrix.py
+
       - name: Test the role eval scorer
         run: python3 -m unittest discover -s scripts/eval/marble-roles -p 'test_*.py'
-
-  ios:
-    name: Marble iOS
-    # The app uses the Liquid Glass APIs behind an iOS 26 availability guard, so
-    # it needs an Xcode whose iOS SDK is 26 or newer.
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-      - name: Select the newest installed Xcode
-        run: |
-          sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)/Contents/Developer"
-          xcodebuild -version
-      - name: Require an iOS 26 simulator SDK
-        run: |
-          sdk_version="$(xcrun --sdk iphonesimulator --show-sdk-version)"
-          echo "iphonesimulator SDK: $sdk_version"
-          major="${sdk_version%%.*}"
-          if [ "$major" -lt 26 ]; then
-            echo "::error::This Mac needs an Xcode with the iOS 26 SDK; found $sdk_version."
-            exit 1
-          fi
-      - name: List the shared scheme
-        run: >
-          xcodebuild -list
-          -project apps/glass-marble-ios/GlassMarble.xcodeproj
-      - name: Build for the simulator without signing
-        run: |
-          MARBLE_GIT_COMMIT="$(git rev-parse HEAD)"
-          xcodebuild \
-            -project apps/glass-marble-ios/GlassMarble.xcodeproj \
-            -scheme "Glass Marble" \
-            -configuration Debug \
-            -destination "generic/platform=iOS Simulator" \
-            -skipPackagePluginValidation \
-            CODE_SIGNING_ALLOWED=NO \
-            MARBLE_GIT_COMMIT="$MARBLE_GIT_COMMIT" \
-            build

@@ -12852,7 +12852,8 @@ mod tests {
             inner: std::sync::Arc::clone(&backend.inner),
             pump_handle: true,
         };
-        let mut sync_task = Box::pin(sync_backend.synchronize_native_service_worker_clients());
+        let mut sync_task =
+            std::pin::pin!(sync_backend.synchronize_native_service_worker_clients());
 
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(25), sync_task.as_mut(),)

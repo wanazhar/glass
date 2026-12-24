@@ -3,9 +3,13 @@
 The release path publishes the crates.io package and creates the GitHub
 Release record. The tagged release-binary workflow then builds size-optimized
 archives, verifies their SHA-256 checksums, and attaches them to that Release.
-The manual native-binaries workflow is validation-only and does not publish a
-Release. A packaged archive or cross-compilation proves that code can build and
-start far enough to report its version; it does not prove browser launch,
+Routine pushes and pull requests do not run release certification. The Release
+workflow runs source certification, dependency audits, and bounded parser fuzzing
+on version tags or manual dispatch. To validate without publishing, dispatch it
+from a branch and leave `publish` off.
+
+A packaged archive or cross-compilation proves that code can build and start far
+enough to report its version; it does not prove browser launch,
 terminal startup, Unix-socket behavior, filesystem permissions, or native
 sandbox behavior on another OS.
 

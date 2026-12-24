@@ -30,7 +30,48 @@ concurrency:
   group: crates-release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
 jobs:
+  dependency-policy:
+    name: Release dependency policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: ./.github/actions/setup-ci-rust
+        with:
+          shared-key: workspace-debug
+          tools: cargo-deny@0.21.0,cargo-audit@0.23.0
+      - run: cargo deny check
+      - run: cargo audit
+
+  parser-fuzz:
+    name: Release parser fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [mcp_frame, cdp_message, ax_dom, locator, url_policy, semantic_contracts]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: ./.github/actions/setup-ci-rust
+        with:
+          toolchain: nightly
+          shared-key: fuzz-${{ matrix.target }}
+          workspaces: fuzz -> target
+          tools: cargo-fuzz@0.13.2
+      - name: Run bounded fuzz target
+        env:
+          FUZZ_TARGET: ${{ matrix.target }}
+        run: |
+          fuzz_host="$(rustc -vV | sed -n 's/^host: //p')"
+          cargo fuzz run "${FUZZ_TARGET}" "fuzz/corpus/${FUZZ_TARGET}" --target "$fuzz_host" -- -runs=512
+
   validate:
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -153,7 +194,7 @@ jobs:
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish == true)
-    needs: validate
+    needs: [validate, dependency-policy, parser-fuzz]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:

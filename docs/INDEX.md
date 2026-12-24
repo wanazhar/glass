@@ -291,8 +291,8 @@ and are not routed as public documentation.
 - [Cross-platform feature parity](feature-parity.md) and
   [machine-readable parity matrix](feature-parity.json) — source inventory
   versus target certification.
-- [Platform certification](ci-platform-certification.md) — evidence boundaries
-  and reproduction.
+- [Platform certification](ci-platform-certification.md) — release validation,
+  evidence boundaries, and local reproduction.
 - [Positioning](positioning.md) — Glass versus planners, hosted browsers,
   WebDriver frameworks, and raw CDP.
 - [Semantic resource budgets](architecture/semantic-resource-budgets.md) —

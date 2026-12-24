@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Common source gates shared by local preflight and the CI test job. Platform
-# fixtures, client smoke tests, dependency audits, and fuzz execution remain in
-# their owning CI jobs; the release workflow consumes the resulting exact-SHA
-# certification instead of repeating these source gates.
+# Source gates shared by local preflight and the tag/manual release workflow.
+# The release workflow runs dependency policy checks and bounded fuzzing in
+# separate jobs against the same checkout. Routine CI does not run this script.
 
 report_path="${GLASS_RELEASE_DOC_REPORT:-${TMPDIR:-/tmp}/glass-release-documentation.json}"
 mkdir -p "$(dirname "$report_path")"

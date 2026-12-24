@@ -1,16 +1,6 @@
 name: Marble iOS
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - "apps/glass-marble-ios/**"
-      - ".github/workflows/marble-ios.yml"
-  pull_request:
-    paths:
-      - "apps/glass-marble-ios/**"
-      - ".github/workflows/marble-ios.yml"
   workflow_dispatch:
 
 permissions:

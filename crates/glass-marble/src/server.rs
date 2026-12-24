@@ -8800,7 +8800,15 @@ impl MarbleServer {
             },
             _ => None,
         };
-        let guard = self.cached_state();
+        let around = head.query_param("around");
+        // An `around` lookup follows a specific entry id the caller just
+        // observed (for example from a `reply` SSE event), so a contended
+        // turn-time write must not downgrade it to a stale cache snapshot.
+        let guard = if around.is_some() {
+            Arc::new(self.lock_state().clone())
+        } else {
+            self.cached_state()
+        };
         if !conversation_id.is_empty()
             && !guard
                 .conversations
@@ -8813,7 +8821,6 @@ impl MarbleServer {
             );
         }
         let main = head.query_param("main").as_deref() == Some("1");
-        let around = head.query_param("around");
         let entries: Vec<&crate::state::TranscriptEntry> = guard
             .transcript
             .iter()

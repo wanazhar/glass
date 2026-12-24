@@ -2202,7 +2202,12 @@ fn apply_steering_route(
     visited: &mut Vec<String>,
 ) {
     for message in steering {
-        if message.route_ids.is_empty() {
+        if message.route_ids.is_empty()
+            || message
+                .delivery
+                .as_ref()
+                .is_some_and(SteerDelivery::delivered)
+        {
             continue;
         }
         let redirected: HashSet<&str> = message.route_ids.iter().map(String::as_str).collect();
@@ -6627,6 +6632,30 @@ mod tests {
             pending.iter().collect::<Vec<_>>(),
             ["designer", "researcher", "engineer"]
         );
+    }
+
+    #[test]
+    fn delivered_steering_does_not_reopen_visited_members_or_reorder_pending_work() {
+        let delivered = SteerDelivery::new("entry-steer".into());
+        delivered.mark_delivered();
+        let mut pending: VecDeque<String> = vec!["bob".into()].into_iter().collect();
+        let mut visited = vec!["ada".to_owned()];
+        let steering = [PendingRoundMessage {
+            kind: PendingRoundKind::Steer,
+            entry_id: "entry-steer".into(),
+            text: "@ada second".into(),
+            client: None,
+            zone: None,
+            attachments: Vec::new(),
+            route_ids: vec!["ada".into()],
+            replaces_route: true,
+            delivery: Some(delivered),
+        }];
+
+        apply_steering_route(&steering, &mut pending, &mut visited);
+
+        assert_eq!(pending.iter().collect::<Vec<_>>(), ["bob"]);
+        assert_eq!(visited, ["ada"]);
     }
 
     #[test]

@@ -7867,10 +7867,9 @@ impl DevTuiState {
         let next = matches
             .iter()
             .position(|index| index == selection)
-            .map_or_else(
-                || if delta == i32::MAX { matches.len() } else { 0 },
-                |row| row.saturating_add_signed(delta as isize),
-            )
+            .map_or(if delta == i32::MAX { matches.len() } else { 0 }, |row| {
+                row.saturating_add_signed(delta as isize)
+            })
             .min(matches.len().saturating_sub(1));
         *selection = matches
             .get(next)

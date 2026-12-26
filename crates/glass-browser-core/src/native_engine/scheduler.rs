@@ -1,4 +1,6 @@
 use super::error::NativeEngineError;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 /// Deterministic logical clock used by the native engine and its tests.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -24,7 +26,7 @@ impl DeterministicClock {
 
 /// Typed commit tasks used by the local navigation kernel. Arbitrary callbacks
 /// never cross this scheduler boundary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NativeTask {
     CommitNavigation,
     CommitSameDocumentNavigation,
@@ -32,7 +34,7 @@ pub enum NativeTask {
 }
 
 /// A bounded task with deterministic insertion order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ScheduledTask {
     pub id: u64,
     pub due_at_ms: u64,
@@ -41,14 +43,40 @@ pub struct ScheduledTask {
 }
 
 /// Ordered, bounded scheduler with a logical test clock.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct ScheduledTaskEntry {
+    due_at_ms: u64,
+    sequence: u64,
+    task: ScheduledTask,
+}
+
+#[derive(Debug, Clone)]
 pub struct DeterministicScheduler {
     clock: DeterministicClock,
-    tasks: Vec<ScheduledTask>,
+    tasks: BinaryHeap<Reverse<ScheduledTaskEntry>>,
     next_id: u64,
     next_sequence: u64,
     max_tasks: usize,
 }
+
+impl PartialEq for DeterministicScheduler {
+    fn eq(&self, other: &Self) -> bool {
+        self.clock == other.clock
+            && self.next_id == other.next_id
+            && self.next_sequence == other.next_sequence
+            && self.max_tasks == other.max_tasks
+            && self.tasks.len() == other.tasks.len()
+            && {
+                let mut left = self.tasks.iter().copied().collect::<Vec<_>>();
+                let mut right = other.tasks.iter().copied().collect::<Vec<_>>();
+                left.sort();
+                right.sort();
+                left == right
+            }
+    }
+}
+
+impl Eq for DeterministicScheduler {}
 
 impl DeterministicScheduler {
     pub(crate) fn new(max_tasks: usize) -> Result<Self, NativeEngineError> {
@@ -60,7 +88,7 @@ impl DeterministicScheduler {
         }
         Ok(Self {
             clock: DeterministicClock::default(),
-            tasks: Vec::new(),
+            tasks: BinaryHeap::new(),
             next_id: 1,
             next_sequence: 0,
             max_tasks,
@@ -71,7 +99,7 @@ impl DeterministicScheduler {
         self.clock
     }
 
-    pub const fn pending_len(&self) -> usize {
+    pub fn pending_len(&self) -> usize {
         self.tasks.len()
     }
 
@@ -110,25 +138,29 @@ impl DeterministicScheduler {
                 .ok_or_else(|| NativeEngineError::Scheduler {
                     reason: "task sequence space exhausted".into(),
                 })?;
-        self.tasks.push(ScheduledTask {
-            id,
+        self.tasks.push(Reverse(ScheduledTaskEntry {
             due_at_ms,
             sequence,
-            task,
-        });
+            task: ScheduledTask {
+                id,
+                due_at_ms,
+                sequence,
+                task,
+            },
+        }));
         Ok(id)
     }
 
     pub fn pop_ready(&mut self) -> Option<ScheduledTask> {
         let now_ms = self.clock.now_ms();
-        let index = self
+        let ready = self
             .tasks
-            .iter()
-            .enumerate()
-            .filter(|(_, task)| task.due_at_ms <= now_ms)
-            .min_by_key(|(_, task)| (task.due_at_ms, task.sequence))
-            .map(|(index, _)| index)?;
-        Some(self.tasks.remove(index))
+            .peek()
+            .is_some_and(|task| task.0.due_at_ms <= now_ms);
+        if !ready {
+            return None;
+        }
+        self.tasks.pop().map(|entry| entry.0.task)
     }
 }
 
@@ -166,5 +198,37 @@ mod tests {
             clock.advance_by(1),
             Err(NativeEngineError::Scheduler { .. })
         ));
+    }
+    #[test]
+    fn deep_ready_queue_preserves_deadline_sequence_order_and_clear() {
+        let mut scheduler = DeterministicScheduler::new(10_000).unwrap();
+        for index in 0..5_000u64 {
+            let deadline = (index % 7) * 3;
+            scheduler
+                .schedule(NativeTask::CommitNavigation, deadline)
+                .unwrap();
+        }
+        scheduler.advance_by(100).unwrap();
+        let mut previous = None;
+        let mut drained = 0usize;
+        while let Some(task) = scheduler.pop_ready() {
+            if let Some((previous_deadline, previous_sequence)) = previous {
+                assert!(
+                    (task.due_at_ms, task.sequence) >= (previous_deadline, previous_sequence),
+                    "scheduler must pop by deadline then insertion sequence"
+                );
+            }
+            previous = Some((task.due_at_ms, task.sequence));
+            drained += 1;
+        }
+        assert_eq!(drained, 5_000);
+        assert_eq!(scheduler.pending_len(), 0);
+
+        let id = scheduler.schedule(NativeTask::TraverseHistory, 0).unwrap();
+        assert_eq!(scheduler.pending_len(), 1);
+        scheduler.clear();
+        assert_eq!(scheduler.pending_len(), 0);
+        assert_eq!(scheduler.clock().now_ms(), 100);
+        assert!(id >= 1);
     }
 }

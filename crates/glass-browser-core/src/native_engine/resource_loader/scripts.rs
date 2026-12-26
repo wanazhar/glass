@@ -581,11 +581,7 @@ impl NativeResourceLoader {
             };
         }
 
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(NATIVE_NETWORK_TIMEOUT)
-            .build()
-            .map_err(|error| network_error("script client construction", error))?;
+        let client = self.http_client("script client construction")?;
         let mut current_url = target_url;
         let mut effective_referrer_policy = referrer_policy;
         let initial_referrer_source_url = match referrer_source_url {

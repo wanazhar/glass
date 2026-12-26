@@ -1,6 +1,24 @@
 use super::*;
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 
+#[cfg(test)]
+thread_local! {
+    static DOCUMENT_SNAPSHOT_COMPRESSION_ATTEMPTS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_document_snapshot_compression_attempts() {
+    DOCUMENT_SNAPSHOT_COMPRESSION_ATTEMPTS.with(|attempts| attempts.set(0));
+}
+
+#[cfg(test)]
+fn document_snapshot_compression_attempts() -> usize {
+    DOCUMENT_SNAPSHOT_COMPRESSION_ATTEMPTS.with(std::cell::Cell::get)
+}
+
+const MIN_DOCUMENT_SNAPSHOT_COMPRESSION_BYTES: usize = 1024;
+
 pub(in crate::native_engine::content_process) fn encode_document_snapshot_base64(
     bytes: &[u8],
 ) -> String {
@@ -9,17 +27,21 @@ pub(in crate::native_engine::content_process) fn encode_document_snapshot_base64
         0,
         bytes.len(),
     );
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
-    if encoder.write_all(bytes).is_ok()
-        && let Ok(compressed) = encoder.finish()
-        && compressed.len() < bytes.len()
-    {
-        crate::native_engine::content_process::record_content_load_measurement(
-            "document_snapshot_compressed_bytes",
-            0,
-            compressed.len(),
-        );
-        return base64::engine::general_purpose::STANDARD.encode(compressed);
+    if bytes.len() >= MIN_DOCUMENT_SNAPSHOT_COMPRESSION_BYTES {
+        #[cfg(test)]
+        DOCUMENT_SNAPSHOT_COMPRESSION_ATTEMPTS.with(|attempts| attempts.set(attempts.get() + 1));
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        if encoder.write_all(bytes).is_ok()
+            && let Ok(compressed) = encoder.finish()
+            && compressed.len() < bytes.len()
+        {
+            crate::native_engine::content_process::record_content_load_measurement(
+                "document_snapshot_compressed_bytes",
+                0,
+                compressed.len(),
+            );
+            return base64::engine::general_purpose::STANDARD.encode(compressed);
+        }
     }
     crate::native_engine::content_process::record_content_load_measurement(
         "document_snapshot_uncompressed_bytes",
@@ -550,6 +572,79 @@ mod document_snapshot_tests {
                 actual,
             }) if resource == "content-process document snapshot"
                 && actual == MAX_CONTENT_DOCUMENT_WIRE_BYTES + 1
+        ));
+    }
+}
+
+#[cfg(test)]
+mod document_snapshot_transport_tests {
+    use super::*;
+
+    fn deterministic_bytes(length: usize, seed: u64) -> Vec<u8> {
+        let mut state = seed;
+        let mut bytes = Vec::with_capacity(length);
+        for _ in 0..length {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            bytes.push(state as u8);
+        }
+        bytes
+    }
+
+    #[test]
+    fn document_snapshot_roundtrip_skips_small_compression_and_preserves_bounds() {
+        let small = b"{\"revision\":1,\"nodes\":[]}";
+        reset_document_snapshot_compression_attempts();
+        let encoded_small = encode_document_snapshot_base64(small);
+        assert_eq!(
+            encoded_small,
+            base64::engine::general_purpose::STANDARD.encode(small)
+        );
+        assert_eq!(document_snapshot_compression_attempts(), 0);
+        assert_eq!(
+            decode_document_snapshot_base64(&encoded_small, "test").unwrap(),
+            small
+        );
+
+        let repetitive = b"{\"node\":\"repeated value repeated value repeated value\"}".repeat(32);
+        reset_document_snapshot_compression_attempts();
+        let encoded_repetitive = encode_document_snapshot_base64(&repetitive);
+        assert_eq!(document_snapshot_compression_attempts(), 1);
+        assert_ne!(
+            encoded_repetitive,
+            base64::engine::general_purpose::STANDARD.encode(&repetitive)
+        );
+        assert_eq!(
+            decode_document_snapshot_base64(&encoded_repetitive, "test").unwrap(),
+            repetitive
+        );
+
+        let random = deterministic_bytes(2_048, 0x9e37_79b9_7f4a_7c15);
+        let encoded_random = encode_document_snapshot_base64(&random);
+        assert_eq!(
+            decode_document_snapshot_base64(&encoded_random, "test").unwrap(),
+            random
+        );
+
+        let malformed = base64::engine::general_purpose::STANDARD.encode([0x78_u8, 0x9c, 0xff]);
+        assert!(matches!(
+            decode_document_snapshot_base64(&malformed, "test"),
+            Err(NativeEngineError::Worker { .. })
+        ));
+        assert!(decode_document_snapshot_base64("not base64!", "test").is_err());
+
+        let oversized = vec![0_u8; MAX_CONTENT_DOCUMENT_WIRE_BYTES.saturating_add(1)];
+        let compressed = {
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+            encoder.write_all(&oversized).unwrap();
+            encoder.finish().unwrap()
+        };
+        let encoded_oversized = base64::engine::general_purpose::STANDARD.encode(compressed);
+        assert!(matches!(
+            decode_document_snapshot_base64(&encoded_oversized, "test"),
+            Err(NativeEngineError::LimitExceeded { resource, .. })
+                if resource == "content-process document snapshot"
         ));
     }
 }

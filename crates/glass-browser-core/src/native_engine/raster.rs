@@ -64,6 +64,38 @@ pub struct NativeSurface {
     rgba: Vec<u8>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static NATIVE_SURFACE_PIXEL_BUFFER_ALLOCATIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn reset_surface_pixel_buffer_allocations() {
+    NATIVE_SURFACE_PIXEL_BUFFER_ALLOCATIONS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn surface_pixel_buffer_allocations() -> usize {
+    NATIVE_SURFACE_PIXEL_BUFFER_ALLOCATIONS.with(std::cell::Cell::get)
+}
+
+fn allocate_surface_rgba(byte_len: usize, scratch: &mut Vec<Vec<u8>>) -> Vec<u8> {
+    if let Some(buffer) = scratch.pop() {
+        if buffer.len() == byte_len {
+            buffer
+        } else {
+            let mut buffer = buffer;
+            buffer.resize(byte_len, 0);
+            buffer
+        }
+    } else {
+        #[cfg(test)]
+        NATIVE_SURFACE_PIXEL_BUFFER_ALLOCATIONS.with(|count| count.set(count.get() + 1));
+        vec![0; byte_len]
+    }
+}
+
 impl NativeSurface {
     /// Replay one bounded display list into a logical-pixel surface.
     pub fn from_display_list(display_list: &NativeDisplayList) -> Result<Self, NativeEngineError> {
@@ -97,10 +129,11 @@ impl NativeSurface {
         let byte_len = pixels.checked_mul(4).ok_or_else(|| {
             NativeEngineError::invalid("surface bytes", "RGBA byte count exceeds host bounds")
         })?;
+        let mut scratch = Vec::new();
         let mut surfaces = vec![Self {
             width,
             height,
-            rgba: vec![0; byte_len],
+            rgba: allocate_surface_rgba(byte_len, &mut scratch),
         }];
         let mut opacity_groups = Vec::new();
         let scroll_offset = display_list.scroll_offset;
@@ -142,7 +175,7 @@ impl NativeSurface {
                     surfaces.push(Self {
                         width,
                         height,
-                        rgba: vec![0; byte_len],
+                        rgba: allocate_surface_rgba(byte_len, &mut scratch),
                     });
                     opacity_groups.push((*node_id, *opacity));
                 }
@@ -499,10 +532,14 @@ impl NativeSurface {
                             "end marker does not match the open group",
                         ));
                     }
-                    let layer = surfaces.pop().ok_or_else(|| {
+                    let mut layer = surfaces.pop().ok_or_else(|| {
                         NativeEngineError::invalid("native opacity group", "group layer is missing")
                     })?;
                     Self::current_surface_mut(&mut surfaces)?.composite_layer(&layer, opacity);
+                    layer.rgba.fill(0);
+                    if scratch.len() < MAX_NATIVE_OPACITY_GROUP_DEPTH {
+                        scratch.push(layer.rgba);
+                    }
                 }
             }
         }

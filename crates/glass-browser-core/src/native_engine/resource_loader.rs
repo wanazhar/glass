@@ -1043,9 +1043,47 @@ impl fmt::Debug for NativeResourceLoader {
     }
 }
 
+#[derive(Clone, Default)]
+struct NativeNetworkClient {
+    client: Arc<OnceLock<Result<reqwest::Client, String>>>,
+}
+
+impl fmt::Debug for NativeNetworkClient {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("NativeNetworkClient")
+    }
+}
+
+impl PartialEq for NativeNetworkClient {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for NativeNetworkClient {}
+
+impl NativeNetworkClient {
+    fn client(&self, operation: &str) -> Result<reqwest::Client, NativeEngineError> {
+        match self.client.get_or_init(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(NATIVE_NETWORK_TIMEOUT)
+                .build()
+                .map_err(|error| error.to_string())
+        }) {
+            Ok(client) => Ok(client.clone()),
+            Err(_) => Err(NativeEngineError::Network {
+                operation: operation.into(),
+                reason: "request failed without exposing response data".into(),
+            }),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NativeNetworkState {
     cookie_authority_enabled: bool,
+    http_client: NativeNetworkClient,
     cache: BTreeMap<String, NativeDocumentCacheEntry>,
     image_cache: BTreeMap<String, NativeImageCacheEntry>,
     stylesheet_cache: BTreeMap<String, NativeTextCacheEntry>,
@@ -1063,6 +1101,7 @@ impl Default for NativeNetworkState {
     fn default() -> Self {
         Self {
             cookie_authority_enabled: true,
+            http_client: NativeNetworkClient::default(),
             cache: BTreeMap::new(),
             image_cache: BTreeMap::new(),
             stylesheet_cache: BTreeMap::new(),
@@ -1941,6 +1980,30 @@ impl NativeResourceLoader {
         })
     }
 
+    pub(crate) fn release_cached_resources(&mut self) {
+        self.network.cache.clear();
+        self.network.image_cache.clear();
+        self.network.stylesheet_cache.clear();
+        self.network.script_cache.clear();
+        self.network.fetch_cache.clear();
+        self.network.font_cache.clear();
+        self.network.preflight_cache.clear();
+        self.network.document_response_policy_headers.clear();
+        self.cookie_changes.clear();
+        self.csp_violations.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_entry_count(&self) -> usize {
+        self.network.cache.len()
+            + self.network.image_cache.len()
+            + self.network.stylesheet_cache.len()
+            + self.network.script_cache.len()
+            + self.network.fetch_cache.len()
+            + self.network.font_cache.len()
+            + self.network.preflight_cache.len()
+    }
+
     pub(crate) fn allowed_file_roots(&self) -> &[PathBuf] {
         &self.allowed_file_roots
     }
@@ -2198,11 +2261,7 @@ impl NativeResourceLoader {
             return Ok(None);
         }
 
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(NATIVE_NETWORK_TIMEOUT)
-            .build()
-            .map_err(|error| network_error("media client construction", error))?;
+        let client = self.http_client("media client construction")?;
         let mut current_url = target_url;
         let mut request_referrer = normalize_referrer(Some(document_url.as_str()), &current_url)?;
         let mut redirects = 0;
@@ -4148,6 +4207,12 @@ fn append_original_fragment(final_url: &Url, original_url: &str) -> String {
     let mut final_url = final_url.clone();
     final_url.set_fragment(Some(fragment));
     final_url.to_string()
+}
+
+impl NativeResourceLoader {
+    fn http_client(&self, operation: &str) -> Result<reqwest::Client, NativeEngineError> {
+        self.network.http_client.client(operation)
+    }
 }
 
 fn network_error(operation: &str, error: reqwest::Error) -> NativeEngineError {

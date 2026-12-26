@@ -326,11 +326,7 @@ impl NativeResourceLoader {
             );
         }
 
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(NATIVE_NETWORK_TIMEOUT)
-            .build()
-            .map_err(|error| network_error("CSS client construction", error))?;
+        let client = self.http_client("CSS client construction")?;
         let mut current_url = target_url;
         let mut effective_referrer_policy = referrer_policy;
         let mut request_referrer = match effective_referrer_policy {
@@ -726,11 +722,7 @@ impl NativeResourceLoader {
             return Ok(Some(cached.image.clone()));
         }
 
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(NATIVE_NETWORK_TIMEOUT)
-            .build()
-            .map_err(|error| network_error("image client construction", error))?;
+        let client = self.http_client("image client construction")?;
         let mut current_url = target_url;
         let mut effective_referrer_policy = referrer_policy;
         let mut request_referrer =

@@ -1374,3 +1374,17 @@ fn script_remove_node_invalidates_structural_selector_cache() {
     assert_eq!(updated, fresh.computed_style_for_layout(fresh_second));
     assert!(updated.hidden());
 }
+
+#[test]
+fn same_content_ignoring_revision_ignores_revision_but_detects_mutations() {
+    let limits = NativeEngineLimits::default();
+    let left = NativeDocument::parse("<main><p id=a>text</p></main>", &limits).unwrap();
+    let mut right = NativeDocument::parse("<main><p id=a>text</p></main>", &limits).unwrap();
+    right.set_revision(42);
+    assert!(left.same_content_ignoring_revision(&right));
+    let target = right.find_element_by_id("a").unwrap();
+    right
+        .apply_script_attribute(target.index(), "class", "changed", None, &BTreeMap::new())
+        .unwrap();
+    assert!(!left.same_content_ignoring_revision(&right));
+}

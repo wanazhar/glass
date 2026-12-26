@@ -2078,3 +2078,55 @@ fn origin_accessors_match_snapshot_and_preserve_lifecycle_errors() {
     assert!(engine.serialized_origin().is_err());
     assert!(engine.snapshot().is_err());
 }
+
+#[tokio::test]
+async fn navigation_and_empty_script_batches_do_not_clone_current_document() {
+    use crate::native_engine::dom::{
+        native_document_clone_count, reset_native_document_clone_count,
+    };
+    let mut engine = scroll_batch_engine(100);
+    reset_native_document_clone_count();
+    engine
+        .navigate("fixture://scroll-batch.test/b")
+        .expect("navigation must commit");
+    assert_eq!(
+        native_document_clone_count(),
+        0,
+        "navigation without script commands must borrow the current document"
+    );
+
+    reset_native_document_clone_count();
+    engine
+        .evaluate_async("1 + 1")
+        .await
+        .expect("arithmetic evaluation must commit");
+    assert_eq!(native_document_clone_count(), 0);
+
+    reset_native_document_clone_count();
+    engine
+        .evaluate_async("document.getElementById('field').setAttribute('data-tick', '1')")
+        .await
+        .expect("attribute mutation must commit");
+    assert_eq!(
+        native_document_clone_count(),
+        1,
+        "only the staged mutation document needs a copy"
+    );
+}
+
+#[tokio::test]
+async fn close_releases_document_runtime_and_loader_caches() {
+    let mut engine = scroll_batch_engine(100);
+    engine
+        .evaluate_async("document.body.getBoundingClientRect().height")
+        .await
+        .unwrap();
+    assert!(engine.document.node_count() > 100);
+    assert!(engine.javascript.is_some());
+    engine.close().expect("engine must close");
+    assert_eq!(engine.document.node_count(), 1);
+    assert!(engine.javascript.is_none());
+    assert_eq!(engine.loader.cached_entry_count(), 0);
+    assert!(engine.origin().is_err());
+    assert!(engine.snapshot().is_err());
+}

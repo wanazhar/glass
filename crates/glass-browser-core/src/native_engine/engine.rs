@@ -667,6 +667,32 @@ impl NativeEngine {
         })
     }
 
+    pub(super) fn release_retained_runtime_state(&mut self) {
+        self.javascript = None;
+        self.document = NativeDocument::empty();
+        self.loader.release_cached_resources();
+        self.workers = NativeWorkerRegistry::new_with_fetch_streams();
+        self.nested_scroll_offsets.clear();
+        self.document_frame_sources = None;
+        self.document_navigate_to_sources = None;
+        self.frame_script_bindings.clear();
+        self.frame_script_context = None;
+        self.pending_dialogs.clear();
+        self.pending_popups.clear();
+        self.pending_post_messages.clear();
+        self.pending_message_port_messages.clear();
+        self.pending_page_message_port_commands.clear();
+        self.pending_shared_worker_creates.clear();
+        self.pending_window_closes.clear();
+        self.pending_window_navigations.clear();
+        self.pending_service_worker_client_messages.clear();
+        self.pending_service_worker_open_windows.clear();
+        self.pending_service_worker_navigation = None;
+        self.pending_frame_scripts.clear();
+        self.effects.clear();
+        self.pending_lifecycle_effects.clear();
+    }
+
     pub fn new_with_browser_shared_workers(
         config: NativeEngineConfig,
         dialog_control: NativeDialogControlPlane,

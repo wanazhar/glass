@@ -411,6 +411,7 @@ impl NativeEngine {
                 self.runtime.close()?;
                 self.runtime_worker.take();
                 self.content_process.take();
+                self.release_retained_runtime_state();
                 self.lifecycle = NativeLifecycleState::Closed;
                 Ok(())
             }
@@ -451,6 +452,7 @@ impl NativeEngine {
                 self.runtime.close()?;
                 self.runtime_worker.take();
                 self.content_process.take();
+                self.release_retained_runtime_state();
                 self.lifecycle = NativeLifecycleState::Closed;
                 if let Some(result) = process_close_result {
                     result?;

@@ -41,6 +41,10 @@ impl NativeDocument {
             self.invalidate_layout_styles();
             return;
         }
+        // Script-visible state (form validity, checked state, focus, hover)
+        // still changes the revision-bound script snapshot even when no CSS
+        // selector can observe it.
+        self.layout_style_cache.invalidate_script_snapshot();
         if crate::native_engine::content_process::runtime_diagnostic_trace_enabled() {
             let caller = std::panic::Location::caller();
             crate::native_engine::content_process::ContentLoadStage::begin_with_resource(

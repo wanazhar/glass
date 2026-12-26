@@ -1158,8 +1158,22 @@ impl NativePageScriptSource {
     }
 }
 
+#[cfg(test)]
+static NATIVE_DOCUMENT_CLONE_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn reset_native_document_clone_count() {
+    NATIVE_DOCUMENT_CLONE_COUNT.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub(crate) fn native_document_clone_count() -> usize {
+    NATIVE_DOCUMENT_CLONE_COUNT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A parsed document owned by one engine generation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct NativeDocument {
     generation: u32,
     revision: u64,
@@ -1200,6 +1214,57 @@ pub struct NativeDocument {
     canvas_resources: BTreeMap<u32, NativeCanvasResource>,
     inline_style_element_reports: BTreeMap<u32, (String, Option<String>)>,
     inline_style_attribute_reports: BTreeMap<u32, String>,
+}
+
+impl Clone for NativeDocument {
+    fn clone(&self) -> Self {
+        #[cfg(test)]
+        NATIVE_DOCUMENT_CLONE_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self {
+            generation: self.generation,
+            revision: self.revision,
+            root: self.root,
+            max_nodes: self.max_nodes,
+            max_dom_depth: self.max_dom_depth,
+            quirks_mode: self.quirks_mode,
+            document_referrer_policy: self.document_referrer_policy,
+            inherited_base_url: self.inherited_base_url.clone(),
+            nodes: self.nodes.clone(),
+            stylesheet: self.stylesheet.clone(),
+            font_resources: self.font_resources.clone(),
+            font_book: self.font_book.clone(),
+            external_stylesheet_states: self.external_stylesheet_states.clone(),
+            external_image_preload_states: self.external_image_preload_states.clone(),
+            preloaded_image_resources: self.preloaded_image_resources.clone(),
+            computed_styles: self.computed_styles.clone(),
+            layout_style_cache: self.layout_style_cache.clone(),
+            css_target_fragment: self.css_target_fragment.clone(),
+            viewport: self.viewport,
+            diagnostics: self.diagnostics.clone(),
+            diagnostics_truncated: self.diagnostics_truncated,
+            script_node_ids: self.script_node_ids.clone(),
+            started_script_nodes: self.started_script_nodes.clone(),
+            processed_csp_meta_nodes: self.processed_csp_meta_nodes.clone(),
+            pending_csp_meta_policies: self.pending_csp_meta_policies.clone(),
+            embedded_frame_owner_removal_sequences: self
+                .embedded_frame_owner_removal_sequences
+                .clone(),
+            next_embedded_frame_owner_removal_sequence: self
+                .next_embedded_frame_owner_removal_sequence,
+            image_resources: self.image_resources.clone(),
+            image_loads: self.image_loads.clone(),
+            video_poster_resources: self.video_poster_resources.clone(),
+            video_poster_loads: self.video_poster_loads.clone(),
+            media_resources: self.media_resources.clone(),
+            media_loads: self.media_loads.clone(),
+            media_errors: self.media_errors.clone(),
+            background_image_sources: self.background_image_sources.clone(),
+            background_image_resources: self.background_image_resources.clone(),
+            canvas_resources: self.canvas_resources.clone(),
+            inline_style_element_reports: self.inline_style_element_reports.clone(),
+            inline_style_attribute_reports: self.inline_style_attribute_reports.clone(),
+        }
+    }
 }
 
 /// Per-document memo of cascade results for layout queries. It is derived

@@ -180,11 +180,7 @@ impl NativeResourceLoader {
         {
             return with_original_fragment(cached.resource.clone(), url);
         }
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(NATIVE_NETWORK_TIMEOUT)
-            .build()
-            .map_err(|error| network_error("HTTP client construction", error))?;
+        let client = self.http_client("HTTP client construction")?;
         let mut current_url = parsed.clone();
         let mut current_method = request_method;
         let mut current_body = request_body;

@@ -2963,3 +2963,126 @@ fn cors_preflight_requires_allowed_method_and_requested_header() {
         false,
     ));
 }
+
+async fn spawn_keepalive_cookie_server() -> (
+    std::net::SocketAddr,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let server_accepted = std::sync::Arc::clone(&accepted);
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            server_accepted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut pending = Vec::new();
+                loop {
+                    let mut buffer = [0_u8; 2048];
+                    let read = match stream.read(&mut buffer).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(read) => read,
+                    };
+                    pending.extend_from_slice(&buffer[..read]);
+                    while let Some(end) =
+                        pending.windows(4).position(|window| window == b"\r\n\r\n")
+                    {
+                        let request = String::from_utf8_lossy(&pending[..end]).into_owned();
+                        pending.drain(..end + 4);
+                        let mut lines = request.lines();
+                        let path = lines
+                            .next()
+                            .and_then(|line| line.split_whitespace().nth(1))
+                            .unwrap_or("/")
+                            .to_owned();
+                        let cookie = lines
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("cookie")
+                                    .then(|| value.trim().to_owned())
+                            })
+                            .unwrap_or_default();
+                        let body = format!("<!doctype html><p>{path}|{cookie}</p>");
+                        let mut response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: keep-alive\r\n",
+                            body.len()
+                        );
+                        if let Some(name) = path.strip_prefix("/set-") {
+                            response.push_str(&format!("Set-Cookie: session={name}; Path=/\r\n"));
+                        }
+                        response.push_str("\r\n");
+                        response.push_str(&body);
+                        if stream.write_all(response.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (address, accepted, server)
+}
+
+#[tokio::test]
+async fn pooled_http_client_reuses_keepalive_loopback_sockets() {
+    for url_count in [1usize, 8, 32] {
+        let (address, accepted, server) = spawn_keepalive_cookie_server().await;
+        let mut loader = NativeResourceLoader::new(&NativeEngineConfig::default()).unwrap();
+        for index in 0..url_count {
+            let url = format!("http://{address}/page-{index}");
+            let resource = loader
+                .load_async(&url)
+                .await
+                .expect("loopback page must load");
+            assert_eq!(
+                resource.body,
+                format!("<!doctype html><p>/page-{index}|</p>")
+            );
+        }
+        assert_eq!(
+            accepted.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "{url_count} unique keep-alive URLs must share one accepted socket"
+        );
+        drop(loader);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn pooled_http_client_keeps_cookie_contexts_isolated() {
+    let (address, accepted, server) = spawn_keepalive_cookie_server().await;
+    let mut first = NativeResourceLoader::new(&NativeEngineConfig::default()).unwrap();
+    let set_response = first
+        .load_async(&format!("http://{address}/set-alpha"))
+        .await
+        .expect("cookie-setting response must load");
+    assert_eq!(set_response.body, "<!doctype html><p>/set-alpha|</p>");
+    let same_loader = first
+        .load_async(&format!("http://{address}/echo"))
+        .await
+        .expect("same-loader echo must load");
+    assert_eq!(
+        same_loader.body,
+        "<!doctype html><p>/echo|session=alpha</p>"
+    );
+
+    let mut second = NativeResourceLoader::new(&NativeEngineConfig::default()).unwrap();
+    let other_loader = second
+        .load_async(&format!("http://{address}/echo"))
+        .await
+        .expect("other-loader echo must load");
+    assert_eq!(other_loader.body, "<!doctype html><p>/echo|</p>");
+    assert_eq!(
+        accepted.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "separate loaders must not share a connection pool or cookie context"
+    );
+    drop(first);
+    drop(second);
+    server.abort();
+}

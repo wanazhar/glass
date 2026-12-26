@@ -222,11 +222,7 @@ impl NativeResourceLoader {
                         && policy.allows(NativeSubresourceKind::Font, document_url, &cached_url)
                 })
         });
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(NATIVE_NETWORK_TIMEOUT)
-            .build()
-            .map_err(|error| network_error("font client construction", error))?;
+        let client = self.http_client("font client construction")?;
         let mut current_url = requested_url;
         current_url.set_fragment(None);
         let mut request_referrer = normalize_referrer(Some(document_url.as_str()), &current_url)?;

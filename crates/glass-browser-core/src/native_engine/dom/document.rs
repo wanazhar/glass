@@ -1372,22 +1372,24 @@ impl NativeDocument {
 
     pub(in crate::native_engine) fn layout_text_width_cache(
         &self,
-    ) -> std::collections::HashMap<
-        super::super::layout::NativeTextWidthCacheKey,
-        std::collections::HashMap<String, u32>,
+    ) -> std::sync::Arc<
+        std::collections::HashMap<
+            super::super::layout::NativeTextWidthCacheKey,
+            std::collections::HashMap<String, u32>,
+        >,
     > {
         self.layout_style_cache.text_widths()
     }
 
-    pub(in crate::native_engine) fn cache_layout_text_widths(
+    pub(in crate::native_engine) fn extend_layout_text_widths(
         &self,
-        widths: std::collections::HashMap<
+        added: std::collections::HashMap<
             super::super::layout::NativeTextWidthCacheKey,
             std::collections::HashMap<String, u32>,
         >,
         hits: usize,
     ) {
-        self.layout_style_cache.cache_text_widths(widths, hits);
+        self.layout_style_cache.extend_text_widths(added, hits);
     }
 
     #[cfg(test)]

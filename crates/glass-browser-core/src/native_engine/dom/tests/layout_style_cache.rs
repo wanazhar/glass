@@ -1374,3 +1374,51 @@ fn script_remove_node_invalidates_structural_selector_cache() {
     assert_eq!(updated, fresh.computed_style_for_layout(fresh_second));
     assert!(updated.hidden());
 }
+
+#[test]
+fn layout_text_width_cache_keeps_shared_storage_and_matches_fresh_documents() {
+    let limits = NativeEngineLimits::default();
+    let repeated = format!(
+        "<!doctype html><style>div{{margin:1px}}span{{display:inline-block}}</style><main>{}</main>",
+        (0..256)
+            .map(|_| "<div><span>Common repeated navigation label</span></div>")
+            .collect::<String>()
+    );
+    let unique = format!(
+        "<!doctype html><style>div{{margin:1px}}span{{display:inline-block}}</style><main>{}</main>",
+        (0..1_024)
+            .map(|index| format!("<div><span>Unique field label number {index}</span></div>"))
+            .collect::<String>()
+    );
+    let viewport_a = Viewport {
+        width: 800,
+        height: 600,
+        device_scale_factor_milli: 1000,
+    };
+    let viewport_b = Viewport {
+        width: 720,
+        height: 540,
+        device_scale_factor_milli: 1000,
+    };
+    let cache_pointer = |document: &NativeDocument| {
+        let arc = std::sync::Arc::clone(&document.layout_style_cache.6.lock().unwrap());
+        std::sync::Arc::as_ptr(&arc) as usize
+    };
+    for source in [repeated, unique] {
+        let document = NativeDocument::parse(&source, &limits).unwrap();
+        let initial_pointer = cache_pointer(&document);
+        let first = document.layout(viewport_a).unwrap();
+        assert_eq!(cache_pointer(&document), initial_pointer);
+        let second = document.layout(viewport_b).unwrap();
+        assert_eq!(cache_pointer(&document), initial_pointer);
+        assert!(document.layout_text_width_cache_hits() > 0);
+        assert_eq!(document.layout(viewport_a).unwrap(), first);
+        assert_eq!(document.layout(viewport_b).unwrap(), second);
+
+        let fresh = NativeDocument::parse(&source, &limits).unwrap();
+        assert_eq!(fresh.layout(viewport_a).unwrap(), first);
+        assert_eq!(fresh.layout(viewport_b).unwrap(), second);
+        let fresh_second = NativeDocument::parse(&source, &limits).unwrap();
+        assert_eq!(fresh_second.layout(viewport_b).unwrap(), second);
+    }
+}

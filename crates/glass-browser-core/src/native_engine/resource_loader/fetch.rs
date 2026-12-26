@@ -458,15 +458,18 @@ impl NativeResourceLoader {
                 && (cache_mode.requires_revalidation() || !cached.is_fresh(Instant::now()))
         });
 
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(
-                timeout
-                    .unwrap_or(NATIVE_NETWORK_TIMEOUT)
-                    .min(NATIVE_NETWORK_TIMEOUT),
-            )
-            .build()
-            .map_err(|error| network_error("fetch client construction", error))?;
+        let effective_timeout = timeout
+            .unwrap_or(NATIVE_NETWORK_TIMEOUT)
+            .min(NATIVE_NETWORK_TIMEOUT);
+        let client = if effective_timeout == NATIVE_NETWORK_TIMEOUT {
+            self.http_client("fetch client construction")?
+        } else {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(effective_timeout)
+                .build()
+                .map_err(|error| network_error("fetch client construction", error))?
+        };
         let mut current_url = target_url;
         let mut current_method = method;
         let mut streaming_request_body_sent = request_body.is_some()

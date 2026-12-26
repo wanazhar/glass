@@ -1,6 +1,14 @@
 use super::*;
 
 impl NativeStylesheet {
+    /// Whether any rule selector depends on form, focus, hover, or other
+    /// dynamic element state that can change without an attribute edit.
+    pub(crate) fn has_dynamic_state_selectors(&self) -> bool {
+        self.rules
+            .iter()
+            .any(|rule| rule.selector.depends_on_dynamic_state())
+    }
+
     /// Whether a node can receive a background-image declaration from a
     /// matching stylesheet rule. This is a conservative candidate check: the
     /// normal computed-style cascade still chooses the final value.

@@ -482,35 +482,50 @@ impl NativeJavaScriptRuntime {
                 "javascript_document_bootstrap",
             )
         });
-        let bootstrap = document_bootstrap(
-            document,
-            document_url,
-            &document_creation_url,
-            &frame_id,
-            &window_name,
-            self.opener_context_id(),
-            opener_window_name,
-            &self.opener_url,
-            origin,
-            viewport,
-            scroll_offset,
-            &nested_scroll_offsets,
-            &history_state,
-            history_length,
-            &self.ready_state,
-            self.now_ms(),
-            &self.storage_view(document_url, origin),
-            &self.indexed_db_state(),
-            &storage_events,
-            &self.cookie_state(),
-            &self.frame_script_bindings(),
-            self.frame_script_context().as_ref(),
-            &self.service_worker_registrations(),
-            self.timer_pump_enabled(),
-            include_layout,
-            &self.environment(),
-            runtime_has_matching_host_state,
-        )?;
+        let persistent_installer_available = self
+            .host_view_installer
+            .lock()
+            .map(|cached| cached.is_some())
+            .unwrap_or(false);
+        let bootstrap = self.with_storage_view(document_url, origin, |storage| {
+            let indexed_db = self
+                .indexed_db
+                .lock()
+                .map_err(|_| NativeEngineError::Worker {
+                    operation: "access native IndexedDB state".into(),
+                    reason: "native IndexedDB state is unavailable".into(),
+                })?;
+            document_bootstrap(
+                document,
+                document_url,
+                &document_creation_url,
+                &frame_id,
+                &window_name,
+                self.opener_context_id(),
+                opener_window_name,
+                &self.opener_url,
+                origin,
+                viewport,
+                scroll_offset,
+                &nested_scroll_offsets,
+                &history_state,
+                history_length,
+                &self.ready_state,
+                self.now_ms(),
+                storage,
+                &indexed_db,
+                &storage_events,
+                &self.cookie_state(),
+                &self.frame_script_bindings(),
+                self.frame_script_context().as_ref(),
+                &self.service_worker_registrations(),
+                self.timer_pump_enabled(),
+                include_layout,
+                &self.environment(),
+                runtime_has_matching_host_state,
+                !persistent_installer_available,
+            )
+        })?;
         if let Some(stage) = bootstrap_stage {
             stage.finish(Some(
                 bootstrap
@@ -519,9 +534,13 @@ impl NativeJavaScriptRuntime {
                     .saturating_add(bootstrap.host_state_json.len()),
             ));
         }
+        let NativeDocumentBootstrap {
+            source: bootstrap_source,
+            host_state_json: bootstrap_host_state_json,
+        } = bootstrap;
         let (host_state_json, next_host_snapshot, uses_host_state_delta) =
             if runtime_has_matching_host_state {
-                (bootstrap.host_state_json.clone(), None, false)
+                (bootstrap_host_state_json, None, false)
             } else {
                 let previous_host_snapshot = self
                     .host_view_snapshot
@@ -532,7 +551,7 @@ impl NativeJavaScriptRuntime {
                     })?
                     .clone();
                 prepare_native_host_view_payload(
-                    &bootstrap.host_state_json,
+                    &bootstrap_host_state_json,
                     previous_host_snapshot.as_ref(),
                 )?
             };
@@ -612,12 +631,12 @@ impl NativeJavaScriptRuntime {
                                     "javascript_host_view_bootstrap_compile",
                                 )
                             });
-                        let compile_result = ctx.eval::<Function, _>(bootstrap.source.as_str());
+                        let compile_result = ctx.eval::<Function, _>(bootstrap_source.as_str());
                         if let Some(stage) = compile_stage {
                             if compile_result.is_ok() {
-                                stage.finish(Some(bootstrap.source.len()));
+                                stage.finish(Some(bootstrap_source.len()));
                             } else {
-                                stage.fail(Some(bootstrap.source.len()));
+                                stage.fail(Some(bootstrap_source.len()));
                             }
                         }
                         let installer = compile_result.map_err(|error| NativeEngineError::Worker {
@@ -2788,35 +2807,50 @@ impl NativeJavaScriptRuntime {
         let history_state = self.history_state();
         let history_length = self.history_length();
         let document_creation_url = self.document_creation_url_for(document, document_url)?;
-        let bootstrap = document_bootstrap(
-            document,
-            document_url,
-            &document_creation_url,
-            &frame_id,
-            &window_name,
-            self.opener_context_id(),
-            opener_window_name,
-            &self.opener_url,
-            origin,
-            viewport,
-            scroll_offset,
-            &nested_scroll_offsets,
-            &history_state,
-            history_length,
-            &self.ready_state,
-            self.now_ms(),
-            &self.storage_view(document_url, origin),
-            &self.indexed_db_state(),
-            &storage_events,
-            &self.cookie_state(),
-            &self.frame_script_bindings(),
-            self.frame_script_context().as_ref(),
-            &self.service_worker_registrations(),
-            self.timer_pump_enabled(),
-            true,
-            &self.environment(),
-            false,
-        )?;
+        let persistent_installer_available = self
+            .host_view_installer
+            .lock()
+            .map(|cached| cached.is_some())
+            .unwrap_or(false);
+        let bootstrap = self.with_storage_view(document_url, origin, |storage| {
+            let indexed_db = self
+                .indexed_db
+                .lock()
+                .map_err(|_| NativeEngineError::Worker {
+                    operation: "access native IndexedDB state".into(),
+                    reason: "native IndexedDB state is unavailable".into(),
+                })?;
+            document_bootstrap(
+                document,
+                document_url,
+                &document_creation_url,
+                &frame_id,
+                &window_name,
+                self.opener_context_id(),
+                opener_window_name,
+                &self.opener_url,
+                origin,
+                viewport,
+                scroll_offset,
+                &nested_scroll_offsets,
+                &history_state,
+                history_length,
+                &self.ready_state,
+                self.now_ms(),
+                storage,
+                &indexed_db,
+                &storage_events,
+                &self.cookie_state(),
+                &self.frame_script_bindings(),
+                self.frame_script_context().as_ref(),
+                &self.service_worker_registrations(),
+                self.timer_pump_enabled(),
+                true,
+                &self.environment(),
+                false,
+                !persistent_installer_available,
+            )
+        })?;
         if runtime_has_previous_host_state {
             self.release_previous_host_view_snapshot()?;
         }
@@ -3006,6 +3040,11 @@ mod host_snapshot_delta_tests {
     use crate::native_engine::NativeEngineLimits;
 
     fn large_host_snapshot(document: &NativeDocument) -> String {
+        let empty_storage = BTreeMap::new();
+        let storage_view = NativeWebStorageView {
+            local: &empty_storage,
+            session: &empty_storage,
+        };
         document_bootstrap(
             document,
             "fixture://large-host-view.test/",
@@ -3023,7 +3062,7 @@ mod host_snapshot_delta_tests {
             1,
             "complete",
             0,
-            &NativeWebStorageView::default(),
+            &storage_view,
             &NativeIndexedDbOrigin::default(),
             &[],
             "",
@@ -3034,6 +3073,7 @@ mod host_snapshot_delta_tests {
             true,
             &NativeEnvironmentOverrides::default(),
             false,
+            true,
         )
         .expect("fixture host snapshot must build")
         .host_state_json
@@ -3358,5 +3398,107 @@ mod host_snapshot_delta_tests {
             )
             .expect("runtime must remain usable after delta rejection");
         assert_eq!(after_rejection.value, "original");
+    }
+}
+
+#[cfg(test)]
+mod host_state_reuse_tests {
+    use super::*;
+    use crate::native_engine::{NativeDocument, NativeEngineLimits, NativeOrigin, Viewport};
+
+    #[test]
+    fn repeated_host_state_evaluations_skip_template_assembly() {
+        use crate::native_engine::javascript::document_bootstrap::{
+            bootstrap_template_assemblies, reset_bootstrap_template_assemblies,
+        };
+        let limits = NativeEngineLimits::default();
+        let document =
+            NativeDocument::parse("<!doctype html><body><input id=field></body>", &limits)
+                .expect("fixture parses");
+        let runtime = NativeJavaScriptRuntime::new_with_context_id("bootstrap-reuse-fixture")
+            .expect("runtime constructs");
+        let url = "fixture://bootstrap-reuse.test/";
+        reset_bootstrap_template_assemblies();
+        let first = runtime
+            .evaluate(
+                "document.readyState",
+                &document,
+                url,
+                &NativeOrigin::Opaque,
+                Viewport::default(),
+            )
+            .expect("first evaluation succeeds");
+        assert_eq!(first.value, serde_json::json!("complete"));
+        assert_eq!(bootstrap_template_assemblies(), 1);
+        let second = runtime
+            .evaluate(
+                "1 + 1",
+                &document,
+                url,
+                &NativeOrigin::Opaque,
+                Viewport::default(),
+            )
+            .expect("second evaluation succeeds");
+        assert_eq!(second.value, serde_json::json!(2));
+        assert_eq!(bootstrap_template_assemblies(), 1);
+        let third = runtime
+            .evaluate(
+                "document.getElementById('field').getBoundingClientRect().height",
+                &document,
+                url,
+                &NativeOrigin::Opaque,
+                Viewport::default(),
+            )
+            .expect("geometry read succeeds");
+        assert!(third.value.as_f64().is_some_and(|height| height > 0.0));
+        assert_eq!(bootstrap_template_assemblies(), 1);
+    }
+
+    #[test]
+    fn external_storage_updates_are_visible_before_the_next_script_read() {
+        use crate::native_engine::javascript::{NativeStorageEvent, storage_key};
+        let limits = NativeEngineLimits::default();
+        let document =
+            NativeDocument::parse("<!doctype html><body></body>", &limits).expect("fixture parses");
+        let runtime = NativeJavaScriptRuntime::new_with_context_id("storage-reuse-fixture")
+            .expect("runtime constructs");
+        let url = "fixture://storage-reuse.test/";
+        let origin = NativeOrigin::Opaque;
+        runtime
+            .evaluate(
+                "localStorage.setItem('inner', 'one')",
+                &document,
+                url,
+                &origin,
+                Viewport::default(),
+            )
+            .expect("storage write succeeds");
+        let mut state = runtime.storage_state();
+        let event = NativeStorageEvent {
+            source_context_id: "other-context".into(),
+            scope: "local".into(),
+            storage_key: storage_key(url, &origin),
+            key: Some("external".into()),
+            old_value: None,
+            new_value: Some("two".into()),
+            url: url.into(),
+        };
+        state
+            .apply_storage_event(&event)
+            .expect("external storage event applies");
+        runtime.set_storage_state(state);
+        runtime
+            .set_storage_events(vec![event])
+            .expect("external storage event queues");
+        let value = runtime
+            .evaluate(
+                "localStorage.getItem('external') + ':' + localStorage.getItem('inner')",
+                &document,
+                url,
+                &origin,
+                Viewport::default(),
+            )
+            .expect("storage read succeeds");
+        assert_eq!(value.value, serde_json::json!("two:one"));
     }
 }

@@ -946,3 +946,67 @@ impl NativeCompoundSelector {
                 .all(|pseudo| pseudo.matches_in_document(document, node_id))
     }
 }
+
+impl NativePseudoClass {
+    pub(super) fn depends_on_dynamic_state(&self) -> bool {
+        match self {
+            Self::Checked
+            | Self::Disabled
+            | Self::Enabled
+            | Self::Required
+            | Self::Optional
+            | Self::Focus
+            | Self::FocusWithin
+            | Self::FocusVisible
+            | Self::Hover
+            | Self::Valid
+            | Self::Invalid
+            | Self::UserValid
+            | Self::UserInvalid
+            | Self::ReadOnly
+            | Self::ReadWrite
+            | Self::PlaceholderShown
+            | Self::Default
+            | Self::InRange
+            | Self::OutOfRange
+            | Self::Target
+            | Self::Indeterminate => true,
+            Self::Not(selectors) | Self::Is(selectors) | Self::Where(selectors) => selectors
+                .iter()
+                .any(NativeSelector::depends_on_dynamic_state),
+            Self::Has(selectors) => selectors
+                .iter()
+                .any(|relative| relative.selector.depends_on_dynamic_state()),
+            Self::NthChild {
+                of: Some(selectors),
+                ..
+            }
+            | Self::NthLastChild {
+                of: Some(selectors),
+                ..
+            }
+            | Self::NthOfType {
+                of: Some(selectors),
+                ..
+            }
+            | Self::NthLastOfType {
+                of: Some(selectors),
+                ..
+            } => selectors
+                .iter()
+                .any(NativeSelector::depends_on_dynamic_state),
+            _ => false,
+        }
+    }
+}
+
+impl NativeSelector {
+    pub(super) fn depends_on_dynamic_state(&self) -> bool {
+        self.compounds.iter().any(|compound| {
+            compound
+                .pseudo_classes
+                .iter()
+                .any(NativePseudoClass::depends_on_dynamic_state)
+        })
+    }
+}

@@ -31,6 +31,35 @@ impl NativeDocument {
         self.layout_style_cache.clear();
     }
 
+    /// Invalidate computed layout state for mutations that only change
+    /// dynamic element state (value, checked, validity, focus, hover). When
+    /// no stylesheet selector can observe that state, computed styles and
+    /// geometry remain valid and stay cached.
+    #[track_caller]
+    pub(super) fn invalidate_layout_styles_for_state_change(&mut self) {
+        if self.stylesheet.has_dynamic_state_selectors() {
+            self.invalidate_layout_styles();
+            return;
+        }
+        // Script-visible state (form validity, checked state, focus, hover)
+        // still changes the revision-bound script snapshot even when no CSS
+        // selector can observe it. Drop any precomputed content-wire style
+        // projection so document comparisons keep seeing the state change,
+        // while retaining the per-node layout style cache.
+        self.computed_styles = None;
+        self.layout_style_cache.invalidate_script_snapshot();
+        if crate::native_engine::content_process::runtime_diagnostic_trace_enabled() {
+            let caller = std::panic::Location::caller();
+            crate::native_engine::content_process::ContentLoadStage::begin_with_resource(
+                0,
+                "layout_styles_invalidation_skipped",
+                Some(caller.line() as usize),
+                Some(caller.file()),
+            )
+            .finish(None);
+        }
+    }
+
     /// Invalidate geometry and host projections when a decoded resource
     /// changes intrinsic dimensions or script-visible resource state. The
     /// CSS cascade itself is unchanged, so retain computed styles and custom

@@ -10,6 +10,22 @@ pub(super) struct NativeDocumentBootstrap {
     pub(super) host_state_json: String,
 }
 
+#[cfg(test)]
+thread_local! {
+    static NATIVE_BOOTSTRAP_TEMPLATE_ASSEMBLIES: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn reset_bootstrap_template_assemblies() {
+    NATIVE_BOOTSTRAP_TEMPLATE_ASSEMBLIES.with(|assemblies| assemblies.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn bootstrap_template_assemblies() -> usize {
+    NATIVE_BOOTSTRAP_TEMPLATE_ASSEMBLIES.with(std::cell::Cell::get)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn document_bootstrap(
     document: &NativeDocument,
@@ -28,7 +44,7 @@ pub(super) fn document_bootstrap(
     history_length: usize,
     ready_state: &str,
     now_ms: u64,
-    storage: &NativeWebStorageView,
+    storage: &NativeWebStorageView<'_>,
     indexed_db: &NativeIndexedDbOrigin,
     storage_events: &[NativeStorageEvent],
     cookie: &str,
@@ -39,6 +55,7 @@ pub(super) fn document_bootstrap(
     include_layout: bool,
     environment: &NativeEnvironmentOverrides,
     runtime_has_matching_host_state: bool,
+    include_source: bool,
 ) -> Result<NativeDocumentBootstrap, NativeEngineError> {
     let random_seed_stage = crate::native_engine::content_process::ContentLoadStage::begin(
         0,
@@ -276,6 +293,14 @@ pub(super) fn document_bootstrap(
         reason: "native JavaScript host view could not be serialized".into(),
     })?;
     serialization_stage.finish(Some(serialized.len()));
+    if !include_source {
+        return Ok(NativeDocumentBootstrap {
+            source: String::new(),
+            host_state_json: serialized,
+        });
+    }
+    #[cfg(test)]
+    NATIVE_BOOTSTRAP_TEMPLATE_ASSEMBLIES.with(|assemblies| assemblies.set(assemblies.get() + 1));
     // Pass the large snapshot into QuickJS as a runtime string. Embedding it
     // in the generated JavaScript makes the parser retain a large string
     // literal and its syntax tree at the same time as JSON.parse allocates the

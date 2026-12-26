@@ -1372,22 +1372,24 @@ impl NativeDocument {
 
     pub(in crate::native_engine) fn layout_text_width_cache(
         &self,
-    ) -> std::collections::HashMap<
-        super::super::layout::NativeTextWidthCacheKey,
-        std::collections::HashMap<String, u32>,
+    ) -> std::sync::Arc<
+        std::collections::HashMap<
+            super::super::layout::NativeTextWidthCacheKey,
+            std::collections::HashMap<String, u32>,
+        >,
     > {
         self.layout_style_cache.text_widths()
     }
 
-    pub(in crate::native_engine) fn cache_layout_text_widths(
+    pub(in crate::native_engine) fn extend_layout_text_widths(
         &self,
-        widths: std::collections::HashMap<
+        added: std::collections::HashMap<
             super::super::layout::NativeTextWidthCacheKey,
             std::collections::HashMap<String, u32>,
         >,
         hits: usize,
     ) {
-        self.layout_style_cache.cache_text_widths(widths, hits);
+        self.layout_style_cache.extend_text_widths(added, hits);
     }
 
     #[cfg(test)]
@@ -2232,7 +2234,7 @@ impl NativeDocument {
             .ok_or(NativeEngineError::DetachedTarget)?
             .state
             .user_interacted = true;
-        self.invalidate_layout_styles();
+        self.invalidate_layout_styles_for_state_change();
         Ok(())
     }
     pub(super) fn focus_element(
@@ -2280,7 +2282,7 @@ impl NativeDocument {
         }
         self.initialize_selection_if_needed(id);
         if focus_changes {
-            self.invalidate_layout_styles();
+            self.invalidate_layout_styles_for_state_change();
         }
         events
     }

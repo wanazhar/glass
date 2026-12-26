@@ -1336,7 +1336,7 @@ struct NativeLayoutStyleCache(
     Mutex<u64>,
     Mutex<Option<CachedNativeScriptSnapshot>>,
     Mutex<Option<CachedNativeScrollProjection>>,
-    Mutex<CachedNativeTextWidths>,
+    Mutex<Arc<CachedNativeTextWidths>>,
     Mutex<usize>,
     Mutex<VecDeque<(NativeCascadeMemoKey, NativeComputedStyle)>>,
 );
@@ -1441,18 +1441,26 @@ impl NativeLayoutStyleCache {
         self.invalidate_script_snapshot();
     }
 
-    fn text_widths(&self) -> CachedNativeTextWidths {
-        self.6
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+    fn text_widths(&self) -> Arc<CachedNativeTextWidths> {
+        Arc::clone(
+            &self
+                .6
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
     }
 
-    fn cache_text_widths(&self, widths: CachedNativeTextWidths, hits: usize) {
-        *self
-            .6
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = widths;
+    fn extend_text_widths(&self, added: CachedNativeTextWidths, hits: usize) {
+        if !added.is_empty() {
+            let mut widths = self
+                .6
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let widths = Arc::make_mut(&mut widths);
+            for (key, values) in added {
+                widths.entry(key).or_default().extend(values);
+            }
+        }
         let mut total_hits = self
             .7
             .lock()
@@ -1461,10 +1469,11 @@ impl NativeLayoutStyleCache {
     }
 
     fn clear_text_widths(&self) {
-        self.6
+        *self
+            .6
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Arc::new(CachedNativeTextWidths::new());
         *self
             .7
             .lock()

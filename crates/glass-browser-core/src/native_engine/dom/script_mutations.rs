@@ -107,7 +107,7 @@ impl NativeDocument {
             });
         }
         node.state.custom_validity = message.to_owned();
-        self.invalidate_layout_styles();
+        self.invalidate_layout_styles_for_state_change();
         Ok(())
     }
 
@@ -131,7 +131,7 @@ impl NativeDocument {
             });
         }
         node.state.form_associated_disabled = Some(disabled);
-        self.invalidate_layout_styles();
+        self.invalidate_layout_styles_for_state_change();
         Ok(())
     }
 
@@ -238,7 +238,7 @@ impl NativeDocument {
             .state;
         state.focused = false;
         state.focus_anchor_node_index = None;
-        self.invalidate_layout_styles();
+        self.invalidate_layout_styles_for_state_change();
         Ok(vec![
             (id, NativeEventKind::Blur),
             (id, NativeEventKind::FocusOut),
@@ -274,7 +274,7 @@ impl NativeDocument {
                     .state
                     .selected = matching == Some(option_id);
             }
-            self.invalidate_layout_styles();
+            self.invalidate_layout_styles_for_state_change();
             return Ok(());
         }
         if element_name == "input"
@@ -293,7 +293,7 @@ impl NativeDocument {
                 .ok_or(NativeEngineError::DetachedTarget)?;
             node.state.files.clear();
             node.state.value = Some(String::new());
-            self.invalidate_layout_styles();
+            self.invalidate_layout_styles_for_state_change();
             return Ok(());
         }
         if !matches!(element_name, "input" | "textarea") {
@@ -314,7 +314,7 @@ impl NativeDocument {
             let end = value.chars().count();
             self.set_selection_state(id, end, end, "none")?;
         }
-        self.invalidate_layout_styles();
+        self.invalidate_layout_styles_for_state_change();
         Ok(())
     }
 
@@ -367,7 +367,7 @@ impl NativeDocument {
                 .state
                 .checked = checked;
         }
-        self.invalidate_layout_styles();
+        self.invalidate_layout_styles_for_state_change();
         Ok(())
     }
 
@@ -394,7 +394,7 @@ impl NativeDocument {
             .ok_or(NativeEngineError::DetachedTarget)?
             .state
             .indeterminate = indeterminate;
-        self.invalidate_layout_styles();
+        self.invalidate_layout_styles_for_state_change();
         Ok(())
     }
 
@@ -430,7 +430,7 @@ impl NativeDocument {
                 .state
                 .selected = false;
         }
-        self.invalidate_layout_styles();
+        self.invalidate_layout_styles_for_state_change();
         Ok(())
     }
 

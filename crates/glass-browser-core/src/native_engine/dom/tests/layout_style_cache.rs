@@ -1376,6 +1376,110 @@ fn script_remove_node_invalidates_structural_selector_cache() {
 }
 
 #[test]
+fn layout_text_width_cache_keeps_shared_storage_and_matches_fresh_documents() {
+    let limits = NativeEngineLimits::default();
+    let repeated = format!(
+        "<!doctype html><style>div{{margin:1px}}span{{display:inline-block}}</style><main>{}</main>",
+        (0..256)
+            .map(|_| "<div><span>Common repeated navigation label</span></div>")
+            .collect::<String>()
+    );
+    let unique = format!(
+        "<!doctype html><style>div{{margin:1px}}span{{display:inline-block}}</style><main>{}</main>",
+        (0..1_024)
+            .map(|index| format!("<div><span>Unique field label number {index}</span></div>"))
+            .collect::<String>()
+    );
+    let viewport_a = Viewport {
+        width: 800,
+        height: 600,
+        device_scale_factor_milli: 1000,
+    };
+    let viewport_b = Viewport {
+        width: 720,
+        height: 540,
+        device_scale_factor_milli: 1000,
+    };
+    let cache_pointer = |document: &NativeDocument| {
+        let arc = std::sync::Arc::clone(&document.layout_style_cache.6.lock().unwrap());
+        std::sync::Arc::as_ptr(&arc) as usize
+    };
+    for source in [repeated, unique] {
+        let document = NativeDocument::parse(&source, &limits).unwrap();
+        let initial_pointer = cache_pointer(&document);
+        let first = document.layout(viewport_a).unwrap();
+        assert_eq!(cache_pointer(&document), initial_pointer);
+        let second = document.layout(viewport_b).unwrap();
+        assert_eq!(cache_pointer(&document), initial_pointer);
+        assert!(document.layout_text_width_cache_hits() > 0);
+        assert_eq!(document.layout(viewport_a).unwrap(), first);
+        assert_eq!(document.layout(viewport_b).unwrap(), second);
+
+        let fresh = NativeDocument::parse(&source, &limits).unwrap();
+        assert_eq!(fresh.layout(viewport_a).unwrap(), first);
+        assert_eq!(fresh.layout(viewport_b).unwrap(), second);
+        let fresh_second = NativeDocument::parse(&source, &limits).unwrap();
+        assert_eq!(fresh_second.layout(viewport_b).unwrap(), second);
+    }
+}
+
+#[test]
+fn form_state_invalidation_stays_cache_local_without_state_selectors() {
+    let limits = NativeEngineLimits::default();
+    let viewport = Viewport::default();
+    let cards = (0..64)
+        .map(|index| format!("<article class=card><span>item {index}</span></article>"))
+        .collect::<String>();
+    let plain = format!(
+        "<!doctype html><style>input{{width:120px}} .card{{padding:1px}}</style><main>{cards}<input id=field required></main>"
+    );
+    let state_selectors = format!(
+        "<!doctype html><style>input{{width:120px}} input:invalid{{width:80px}} input:valid{{width:240px}} .card{{padding:1px}}</style><main>{cards}<input id=field required></main>"
+    );
+    for (source, expects_invalidation) in [(plain, false), (state_selectors, true)] {
+        let mut document = NativeDocument::parse(&source, &limits).unwrap();
+        let field = document.find_element_by_id("field").unwrap();
+        let before = document.layout(viewport).unwrap();
+        assert!(!document.layout_style_cache.0.lock().unwrap().is_empty());
+        document
+            .apply_script_value(field.index(), "hello", &BTreeMap::new())
+            .unwrap();
+        let cached_styles = document.layout_style_cache.0.lock().unwrap().len();
+        if expects_invalidation {
+            assert_eq!(cached_styles, 0);
+        } else {
+            assert!(cached_styles > 0);
+        }
+        let after = document.layout(viewport).unwrap();
+
+        let mut forced = NativeDocument::parse(&source, &limits).unwrap();
+        let forced_field = forced.find_element_by_id("field").unwrap();
+        forced
+            .apply_script_value(forced_field.index(), "hello", &BTreeMap::new())
+            .unwrap();
+        forced.invalidate_layout_styles();
+        let expected = forced.layout(viewport).unwrap();
+        assert_eq!(after, expected);
+        if expects_invalidation {
+            assert_ne!(before, after);
+            let field_width = after
+                .boxes
+                .iter()
+                .find(|layout_box| layout_box.node_id == field)
+                .map(|layout_box| layout_box.rect.width);
+            let forced_width = expected
+                .boxes
+                .iter()
+                .find(|layout_box| layout_box.node_id == forced_field)
+                .map(|layout_box| layout_box.rect.width);
+            assert_eq!(field_width, forced_width);
+        } else {
+            assert_eq!(before, after);
+        }
+    }
+}
+
+#[test]
 fn same_content_ignoring_revision_ignores_revision_but_detects_mutations() {
     let limits = NativeEngineLimits::default();
     let left = NativeDocument::parse("<main><p id=a>text</p></main>", &limits).unwrap();

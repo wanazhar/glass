@@ -33,16 +33,27 @@ const DEFAULT_SVG_HEIGHT: u32 = 150;
 const CHARACTER_WIDTH: u32 = 8;
 
 pub(super) struct NativeLayoutTextWidthCache {
-    values: RefCell<HashMap<NativeTextWidthCacheKey, HashMap<String, u32>>>,
+    base: Arc<NativeTextWidthCacheMap>,
+    added: RefCell<NativeTextWidthCacheMap>,
     entries: Cell<usize>,
     hits: Cell<usize>,
 }
 
+use std::sync::Arc;
+
+type NativeTextWidthCacheMap = HashMap<NativeTextWidthCacheKey, HashMap<String, u32>>;
+
 impl NativeLayoutTextWidthCache {
-    fn new(values: HashMap<NativeTextWidthCacheKey, HashMap<String, u32>>) -> Self {
-        let entries = values.values().map(HashMap::len).sum();
+    #[cfg(test)]
+    fn new(values: NativeTextWidthCacheMap) -> Self {
+        Self::from_base(Arc::new(values))
+    }
+
+    fn from_base(base: Arc<NativeTextWidthCacheMap>) -> Self {
+        let entries = base.values().map(HashMap::len).sum();
         Self {
-            values: RefCell::new(values),
+            base,
+            added: RefCell::new(HashMap::new()),
             entries: Cell::new(entries),
             hits: Cell::new(0),
         }
@@ -63,19 +74,25 @@ impl NativeLayoutTextWidthCache {
                 false,
             );
         };
-        if let Some(width) = self
-            .values
+        let added = self
+            .added
             .borrow()
             .get(key)
             .and_then(|widths| widths.get(text))
-            .copied()
-        {
+            .copied();
+        let base = || {
+            self.base
+                .get(key)
+                .and_then(|widths| widths.get(text))
+                .copied()
+        };
+        if let Some(width) = added.or_else(base) {
             self.hits.set(self.hits.get().saturating_add(1));
             return (width, true, false);
         }
         let width = metrics.measure_text(text, letter_spacing, word_spacing);
         if self.entries.get() < MAX_LAYOUT_TEXT_WIDTH_CACHE_ENTRIES {
-            self.values
+            self.added
                 .borrow_mut()
                 .entry(key.clone())
                 .or_default()
@@ -86,8 +103,8 @@ impl NativeLayoutTextWidthCache {
         (width, false, false)
     }
 
-    fn snapshot(&self) -> HashMap<NativeTextWidthCacheKey, HashMap<String, u32>> {
-        self.values.borrow().clone()
+    fn take_added(&self) -> NativeTextWidthCacheMap {
+        self.added.replace(HashMap::new())
     }
 
     fn hits(&self) -> usize {
@@ -410,7 +427,7 @@ impl NativeLayoutSnapshot {
         viewport.validate()?;
         let cached_text_widths = document.layout_text_width_cache();
         let text_width_cache_entries = cached_text_widths.values().map(HashMap::len).sum();
-        let text_width_cache = Rc::new(NativeLayoutTextWidthCache::new(cached_text_widths));
+        let text_width_cache = Rc::new(NativeLayoutTextWidthCache::from_base(cached_text_widths));
         let mut builder = LayoutBuilder {
             document,
             boxes: Vec::new(),
@@ -604,10 +621,11 @@ impl NativeLayoutSnapshot {
                     .flatten()
             })
             .collect();
-        document.cache_layout_text_widths(
-            builder.text_width_cache.snapshot(),
-            builder.text_width_cache.hits(),
-        );
+        let text_width_cache = builder.text_width_cache;
+        let text_width_cache_hits = text_width_cache.hits();
+        let added_text_widths = text_width_cache.take_added();
+        drop(text_width_cache);
+        document.extend_layout_text_widths(added_text_widths, text_width_cache_hits);
         Ok(Self {
             revision: document.revision(),
             viewport,

@@ -1742,10 +1742,10 @@ pub(crate) enum NativeIndexedDbChange {
     },
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
-struct NativeWebStorageView {
-    local: BTreeMap<String, String>,
-    session: BTreeMap<String, String>,
+#[derive(Debug, Serialize)]
+struct NativeWebStorageView<'a> {
+    local: &'a BTreeMap<String, String>,
+    session: &'a BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone)]

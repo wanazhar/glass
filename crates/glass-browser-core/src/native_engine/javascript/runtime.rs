@@ -1461,15 +1461,23 @@ impl NativeJavaScriptRuntime {
         self.ready_state.push_str(ready_state);
     }
 
-    fn storage_view(&self, document_url: &str, origin: &NativeOrigin) -> NativeWebStorageView {
+    fn with_storage_view<T>(
+        &self,
+        document_url: &str,
+        origin: &NativeOrigin,
+        action: impl FnOnce(&NativeWebStorageView<'_>) -> Result<T, NativeEngineError>,
+    ) -> Result<T, NativeEngineError> {
+        let state = self.storage.lock().map_err(|_| NativeEngineError::Worker {
+            operation: "access native Web Storage state".into(),
+            reason: "native Web Storage state lock is unavailable".into(),
+        })?;
         let key = storage_key(document_url, origin);
-        let Ok(state) = self.storage.lock() else {
-            return NativeWebStorageView::default();
+        let empty = BTreeMap::new();
+        let view = NativeWebStorageView {
+            local: state.local.get(&key).unwrap_or(&empty),
+            session: state.session.get(&key).unwrap_or(&empty),
         };
-        NativeWebStorageView {
-            local: state.local.get(&key).cloned().unwrap_or_default(),
-            session: state.session.get(&key).cloned().unwrap_or_default(),
-        }
+        action(&view)
     }
 
     fn apply_storage_command(

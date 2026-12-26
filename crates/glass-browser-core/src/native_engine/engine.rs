@@ -1785,6 +1785,18 @@ impl NativeEngine {
         })
     }
 
+    /// Borrow the current document origin after checking engine lifecycle.
+    pub fn origin(&self) -> Result<&NativeOrigin, NativeEngineError> {
+        self.require_running("origin")?;
+        Ok(&self.origin)
+    }
+
+    /// Return the serialized current origin after checking engine lifecycle.
+    pub fn serialized_origin(&self) -> Result<String, NativeEngineError> {
+        self.require_running("origin")?;
+        Ok(self.origin.serialized())
+    }
+
     pub fn history(&self) -> &NativeHistory {
         &self.history
     }

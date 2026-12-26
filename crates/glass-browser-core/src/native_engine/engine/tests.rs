@@ -2046,3 +2046,35 @@ async fn scroll_command_batches_avoid_redundant_document_clones() {
         );
     }
 }
+
+#[test]
+fn origin_accessors_match_snapshot_and_preserve_lifecycle_errors() {
+    let config = NativeEngineConfig::default()
+        .with_initial_url("fixture://origin-accessor.test/index")
+        .with_fixture(
+            "fixture://origin-accessor.test/index",
+            "<main>origin</main>",
+        )
+        .expect("fixture must validate");
+    let mut engine = NativeEngine::new(config).expect("engine must construct");
+    assert!(engine.origin().is_err());
+    assert!(engine.serialized_origin().is_err());
+    engine.initialize().expect("engine must initialize");
+
+    let snapshot = engine.snapshot().expect("snapshot must succeed");
+    assert_eq!(
+        engine.origin().expect("origin must succeed"),
+        &snapshot.origin
+    );
+    assert_eq!(
+        engine
+            .serialized_origin()
+            .expect("serialized origin must succeed"),
+        snapshot.origin.serialized()
+    );
+
+    engine.close().expect("engine must close");
+    assert!(engine.origin().is_err());
+    assert!(engine.serialized_origin().is_err());
+    assert!(engine.snapshot().is_err());
+}

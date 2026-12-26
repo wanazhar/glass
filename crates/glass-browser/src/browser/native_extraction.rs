@@ -449,33 +449,135 @@ fn append_bounded_text(output: &mut String, value: &str) {
     output.push_str(&value);
 }
 
+#[cfg(test)]
+static TRIM_EVIDENCE_SERIALIZATIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static TRIM_FACT_INSTANCES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+fn reset_trim_serialization_diagnostics() {
+    TRIM_EVIDENCE_SERIALIZATIONS.store(0, std::sync::atomic::Ordering::Relaxed);
+    TRIM_FACT_INSTANCES.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(test)]
+fn trim_serialization_diagnostics() -> (usize, usize) {
+    (
+        TRIM_EVIDENCE_SERIALIZATIONS.load(std::sync::atomic::Ordering::Relaxed),
+        TRIM_FACT_INSTANCES.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
 fn trim_to_output_budget(
     evidence: &mut ExtractionEvidence,
     max_output_bytes: u32,
 ) -> Result<(), ExtractionContractError> {
-    let mut removed = false;
-    while serde_json::to_vec(evidence)
+    let max_bytes = max_output_bytes as usize;
+    let fact_count = evidence.facts.len();
+    let mut facts = std::mem::take(&mut evidence.facts);
+    let mut fact_lens = Vec::with_capacity(fact_count);
+    for fact in &facts {
+        #[cfg(test)]
+        TRIM_FACT_INSTANCES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let bytes = serde_json::to_vec(fact)
+            .map_err(|error| ExtractionContractError::new("$", error.to_string()))?;
+        fact_lens.push(bytes.len());
+    }
+    let mut prefix_fact_bytes = Vec::with_capacity(fact_count.saturating_add(1));
+    let mut prefix_text_bytes = Vec::with_capacity(fact_count.saturating_add(1));
+    prefix_fact_bytes.push(0usize);
+    prefix_text_bytes.push(0u32);
+    for (index, fact) in facts.iter().enumerate() {
+        prefix_fact_bytes.push(prefix_fact_bytes[index].saturating_add(fact_lens[index]));
+        prefix_text_bytes.push(prefix_text_bytes[index].saturating_add(fact_text_bytes(fact)));
+    }
+    let base_omitted_facts = evidence.limits.omitted_facts;
+    let base_truncated = evidence.limits.truncated;
+    let base_structural = evidence.coverage.structural;
+    let base_semantic = evidence.coverage.semantic;
+    let base_reasons = evidence.coverage.reasons.clone();
+    let trimmed_reasons = {
+        let mut reasons = base_reasons.clone();
+        reasons.push("budgetTruncated".into());
+        reasons.truncate(16);
+        reasons
+    };
+    let apply_state = |evidence: &mut ExtractionEvidence, kept: usize| {
+        if kept < fact_count {
+            evidence.limits.omitted_facts = base_omitted_facts
+                .saturating_add(u32::try_from(fact_count - kept).unwrap_or(u32::MAX));
+            evidence.limits.truncated = true;
+            evidence.coverage.structural = EvidenceQuality::Partial;
+            evidence.coverage.semantic = EvidenceQuality::Partial;
+            evidence.coverage.reasons = trimmed_reasons.clone();
+        } else {
+            evidence.limits.omitted_facts = base_omitted_facts;
+            evidence.limits.truncated = base_truncated;
+            evidence.coverage.structural = base_structural;
+            evidence.coverage.semantic = base_semantic;
+            evidence.coverage.reasons = base_reasons.clone();
+        }
+        evidence.limits.text_bytes = prefix_text_bytes[kept];
+    };
+    let measure = |evidence: &mut ExtractionEvidence,
+                   kept: usize|
+     -> Result<usize, ExtractionContractError> {
+        apply_state(evidence, kept);
+        #[cfg(test)]
+        TRIM_EVIDENCE_SERIALIZATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let skeleton_len = serde_json::to_vec(evidence)
+            .map_err(|error| ExtractionContractError::new("$", error.to_string()))?
+            .len();
+        let facts_delta = if kept == 0 {
+            0
+        } else {
+            prefix_fact_bytes[kept].saturating_add(kept.saturating_sub(1))
+        };
+        Ok(skeleton_len.saturating_add(facts_delta))
+    };
+    let mut kept = fact_count;
+    if measure(evidence, fact_count)? > max_bytes {
+        if measure(evidence, 0)? > max_bytes {
+            return Err(ExtractionContractError::new(
+                "budgets.maxOutputBytes",
+                "output budget is too small for native extraction metadata",
+            ));
+        }
+        let mut low = 0usize;
+        let mut high = fact_count;
+        while low + 1 < high {
+            let middle = low + (high - low) / 2;
+            if measure(evidence, middle)? <= max_bytes {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        while low + 1 < fact_count && measure(evidence, low + 1)? <= max_bytes {
+            low += 1;
+        }
+        kept = low;
+    }
+    facts.truncate(kept);
+    evidence.facts = facts;
+    apply_state(evidence, kept);
+    let mut final_len = serde_json::to_vec(evidence)
         .map_err(|error| ExtractionContractError::new("$", error.to_string()))?
-        .len()
-        > max_output_bytes as usize
-    {
+        .len();
+    while final_len > max_bytes {
         if evidence.facts.pop().is_none() {
             return Err(ExtractionContractError::new(
                 "budgets.maxOutputBytes",
                 "output budget is too small for native extraction metadata",
             ));
         }
-        removed = true;
-        evidence.limits.omitted_facts = evidence.limits.omitted_facts.saturating_add(1);
-        evidence.limits.truncated = true;
+        kept = evidence.facts.len();
+        apply_state(evidence, kept);
+        final_len = serde_json::to_vec(evidence)
+            .map_err(|error| ExtractionContractError::new("$", error.to_string()))?
+            .len();
     }
-    if removed {
-        evidence.coverage.structural = EvidenceQuality::Partial;
-        evidence.coverage.semantic = EvidenceQuality::Partial;
-        evidence.coverage.reasons.push("budgetTruncated".into());
-        evidence.coverage.reasons.truncate(16);
-    }
-    evidence.limits.text_bytes = evidence.facts.iter().map(fact_text_bytes).sum();
     Ok(())
 }
 
@@ -505,4 +607,138 @@ fn truncate_utf8(value: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     value[..end].to_owned()
+}
+
+#[cfg(test)]
+mod trim_budget_tests {
+    use super::*;
+    use crate::extraction::{
+        EXTRACTION_CONTRACT_SCHEMA_VERSION, EvidenceCoverage, EvidenceFact, EvidenceQuality,
+        EvidenceSource, ExtractionEvidence, ExtractionEvidenceLimits, ExtractionScope,
+    };
+
+    fn fact(index: usize) -> EvidenceFact {
+        EvidenceFact {
+            source: EvidenceSource::Accessibility,
+            kind: "control".into(),
+            quality: EvidenceQuality::Confirmed,
+            role: Some("textbox".into()),
+            name: Some(format!("Field {index:04} \"quoted\"")),
+            parent_role: Some("form".into()),
+            relationship_hint: None,
+            input_type: Some("text".into()),
+            autocomplete: None,
+            required: Some(false),
+            read_only: Some(false),
+            empty: Some(true),
+            checked: None,
+            disabled: Some(false),
+            geometry_present: None,
+        }
+    }
+
+    fn evidence_with_facts(count: usize) -> ExtractionEvidence {
+        let facts = (0..count).map(fact).collect::<Vec<_>>();
+        let text_bytes = facts.iter().map(fact_text_bytes).sum::<u32>();
+        ExtractionEvidence {
+            schema_version: EXTRACTION_CONTRACT_SCHEMA_VERSION,
+            revision: 7,
+            scope: ExtractionScope::Document,
+            sources: vec![EvidenceSource::Accessibility],
+            facts,
+            limits: ExtractionEvidenceLimits {
+                truncated: false,
+                omitted_facts: 0,
+                text_bytes,
+                missing_sources: Vec::new(),
+            },
+            coverage: EvidenceCoverage {
+                structural: EvidenceQuality::Strong,
+                semantic: EvidenceQuality::Strong,
+                interactive_entities_observed: count as u32,
+                opaque_regions: 0,
+                reasons: Vec::new(),
+            },
+            surface_set: None,
+        }
+    }
+
+    #[test]
+    fn native_evidence_trim_is_linear_and_fits_the_exact_budget() {
+        let original = evidence_with_facts(1_000);
+        let mut expected = original.clone();
+        expected.facts.truncate(100);
+        expected.limits.truncated = true;
+        expected.limits.omitted_facts = 900;
+        expected.limits.text_bytes = expected.facts.iter().map(fact_text_bytes).sum();
+        expected.coverage.structural = EvidenceQuality::Partial;
+        expected.coverage.semantic = EvidenceQuality::Partial;
+        expected.coverage.reasons = vec!["budgetTruncated".into()];
+        let exact_budget = serde_json::to_vec(&expected)
+            .expect("expected evidence serializes")
+            .len();
+        let max_output_bytes = u32::try_from(exact_budget).expect("budget fits u32");
+
+        reset_trim_serialization_diagnostics();
+        let mut bounded = original.clone();
+        trim_to_output_budget(&mut bounded, max_output_bytes).expect("trim succeeds");
+
+        let (evidence_serializations, fact_instances) = trim_serialization_diagnostics();
+        eprintln!(
+            "native trim metrics: evidence_serializations={evidence_serializations} fact_instances={fact_instances}"
+        );
+        assert_eq!(bounded.facts.len(), 100);
+        assert_eq!(bounded.facts, expected.facts);
+        assert_eq!(bounded.limits.omitted_facts, 900);
+        assert_eq!(bounded.limits.text_bytes, expected.limits.text_bytes);
+        assert_eq!(bounded.coverage, expected.coverage);
+        let final_len = serde_json::to_vec(&bounded)
+            .expect("bounded evidence serializes")
+            .len();
+        assert_eq!(final_len, exact_budget);
+        assert_eq!(
+            serde_json::to_vec(&bounded).unwrap(),
+            serde_json::to_vec(&expected).unwrap()
+        );
+        assert!(
+            evidence_serializations <= 64,
+            "evidence serialization count must stay sublinear: {evidence_serializations}"
+        );
+        assert!(
+            fact_instances <= 2_100,
+            "fact instances serialized must stay linear: {fact_instances}"
+        );
+    }
+
+    #[test]
+    fn native_evidence_trim_handles_exact_fit_and_metadata_only_failure() {
+        let complete = evidence_with_facts(4);
+        let complete_len = serde_json::to_vec(&complete).unwrap().len();
+        let mut unchanged = complete.clone();
+        trim_to_output_budget(&mut unchanged, u32::try_from(complete_len).unwrap()).unwrap();
+        assert_eq!(unchanged, complete);
+
+        let too_small = u32::try_from(complete_len - 1).unwrap();
+        let mut trimmed = complete.clone();
+        trim_to_output_budget(&mut trimmed, too_small).unwrap();
+        assert!(serde_json::to_vec(&trimmed).unwrap().len() <= complete_len - 1);
+        assert!(!trimmed.facts.is_empty());
+        assert!(trimmed.facts.len() < complete.facts.len());
+        assert!(trimmed.limits.truncated);
+        assert!(trimmed.limits.omitted_facts > 0);
+        assert!(
+            trimmed
+                .coverage
+                .reasons
+                .iter()
+                .any(|reason| reason == "budgetTruncated")
+        );
+
+        let empty = evidence_with_facts(0);
+        let metadata_only_len = serde_json::to_vec(&empty).unwrap().len();
+        let mut impossible = empty;
+        let error = trim_to_output_budget(&mut impossible, (metadata_only_len - 1) as u32)
+            .expect_err("budget below metadata size must fail");
+        assert_eq!(error.path, "budgets.maxOutputBytes");
+    }
 }

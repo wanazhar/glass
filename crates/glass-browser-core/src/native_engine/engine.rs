@@ -1785,6 +1785,18 @@ impl NativeEngine {
         })
     }
 
+    /// Borrow the current document origin after checking engine lifecycle.
+    pub fn origin(&self) -> Result<&NativeOrigin, NativeEngineError> {
+        self.require_running("origin")?;
+        Ok(&self.origin)
+    }
+
+    /// Return the serialized current origin after checking engine lifecycle.
+    pub fn serialized_origin(&self) -> Result<String, NativeEngineError> {
+        self.require_running("origin")?;
+        Ok(self.origin.serialized())
+    }
+
     pub fn history(&self) -> &NativeHistory {
         &self.history
     }
@@ -1979,13 +1991,13 @@ impl NativeEngine {
 
     fn apply_scroll_commands(
         &mut self,
-        document: &NativeDocument,
         commands: &[NativeScriptCommand],
     ) -> Result<Vec<(NativeNodeId, NativeEventKind)>, NativeEngineError> {
         if commands.is_empty() {
             return Ok(Vec::new());
         }
-        let layout = document.layout(self.config.viewport)?;
+        let generation = self.document.generation();
+        let layout = self.document.layout(self.config.viewport)?;
         let mut root_offset = self.scroll_offset;
         let mut nested_offsets = self.nested_scroll_offsets.clone();
         let mut events = Vec::new();
@@ -2007,13 +2019,13 @@ impl NativeEngine {
                 if next != root_offset {
                     root_offset = next;
                     events.push((
-                        NativeNodeId::from_parts(document.generation(), u32::MAX),
+                        NativeNodeId::from_parts(generation, u32::MAX),
                         NativeEventKind::Scroll,
                     ));
                 }
                 continue;
             }
-            let node_id = NativeNodeId::from_parts(document.generation(), *node_index);
+            let node_id = NativeNodeId::from_parts(generation, *node_index);
             let Some(container) = layout.scroll_container_for(node_id) else {
                 continue;
             };

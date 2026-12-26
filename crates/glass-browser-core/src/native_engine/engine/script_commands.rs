@@ -661,7 +661,7 @@ impl NativeEngine {
         document.set_revision(next_revision);
         self.document = document;
         self.revision = next_revision;
-        let scroll_events = self.apply_scroll_commands(&self.document.clone(), &scroll_commands)?;
+        let scroll_events = self.apply_scroll_commands(&scroll_commands)?;
         events.extend(scroll_events.iter().copied());
         self.history
             .update_current_scroll(self.scroll_offset, &self.nested_scroll_offsets);

@@ -2747,14 +2747,10 @@ impl NativeEngineBackend {
         // the async effect pump also needs that registry to route events.
         let engine = engine_owner.clone().lock_owned().await;
         let active_frame_id = frames.active_frame_id.clone();
-        let parent_snapshot = engine.snapshot().map_err(native_error)?;
-        let bindings = native_frame_script_children(
-            &frames,
-            &engine,
-            &active_frame_id,
-            &parent_snapshot.origin,
-        )
-        .await?;
+        let bindings = {
+            let parent_origin = engine.origin().map_err(native_error)?;
+            native_frame_script_children(&frames, &engine, &active_frame_id, parent_origin).await?
+        };
         drop(engine);
         self.validate_active_frame_snapshot(BackendOperation::Script, &target_id, &engine_owner)?;
         Ok(bindings)
@@ -2770,16 +2766,16 @@ impl NativeEngineBackend {
         };
         let engine = engine_owner.clone().lock_owned().await;
         let context = if let Some(parent_id) = frames.active_parent_id.clone() {
-            let current_snapshot = engine.snapshot().map_err(native_error)?;
+            let current_origin = engine.origin().map_err(native_error)?.clone();
             let parent_engine = native_frame_engine(&frames, &engine, &parent_id)
                 .await
                 .ok_or_else(|| BrowserBackendError::SelectionFailed {
                     reason: "native frame parent disappeared during script context projection"
                         .into(),
                 })?;
-            let parent_snapshot = parent_engine.snapshot().map_err(native_error)?;
-            let parent_same_origin = current_snapshot.origin != NativeOrigin::Opaque
-                && current_snapshot.origin == parent_snapshot.origin;
+            let parent_origin = parent_engine.origin().map_err(native_error)?.clone();
+            let parent_same_origin =
+                current_origin != NativeOrigin::Opaque && current_origin == parent_origin;
             let parent_window = native_frame_script_window(
                 &frames,
                 &engine,
@@ -2810,9 +2806,9 @@ impl NativeEngineBackend {
                         reason: "native top frame disappeared during script context projection"
                             .into(),
                     })?;
-                let top_snapshot = top_engine.snapshot().map_err(native_error)?;
-                let top_same_origin = current_snapshot.origin != NativeOrigin::Opaque
-                    && current_snapshot.origin == top_snapshot.origin;
+                let top_origin = top_engine.origin().map_err(native_error)?.clone();
+                let top_same_origin =
+                    current_origin != NativeOrigin::Opaque && current_origin == top_origin;
                 native_frame_script_window(&frames, &engine, &top_id, &top_engine, top_same_origin)
                     .await?
             };
@@ -2862,13 +2858,13 @@ impl NativeEngineBackend {
             let Some(parent_id) = parent_id else {
                 return Ok(None);
             };
-            let current_snapshot = {
+            let current_origin = {
                 let current_engine = native_frame_engine(&frames, &engine, frame_id)
                     .await
                     .ok_or_else(|| BrowserBackendError::SelectionFailed {
                         reason: "native frame disappeared during action context projection".into(),
                     })?;
-                current_engine.snapshot().map_err(native_error)?
+                current_engine.origin().map_err(native_error)?.clone()
             };
             let parent_engine = native_frame_engine(&frames, &engine, &parent_id)
                 .await
@@ -2876,9 +2872,9 @@ impl NativeEngineBackend {
                     reason: "native frame parent disappeared during action context projection"
                         .into(),
                 })?;
-            let parent_snapshot = parent_engine.snapshot().map_err(native_error)?;
-            let parent_same_origin = current_snapshot.origin != NativeOrigin::Opaque
-                && current_snapshot.origin == parent_snapshot.origin;
+            let parent_origin = parent_engine.origin().map_err(native_error)?.clone();
+            let parent_same_origin =
+                current_origin != NativeOrigin::Opaque && current_origin == parent_origin;
             let parent_window = native_frame_script_window(
                 &frames,
                 &engine,
@@ -2909,9 +2905,9 @@ impl NativeEngineBackend {
                         reason: "native top frame disappeared during action context projection"
                             .into(),
                     })?;
-                let top_snapshot = top_engine.snapshot().map_err(native_error)?;
-                let top_same_origin = current_snapshot.origin != NativeOrigin::Opaque
-                    && current_snapshot.origin == top_snapshot.origin;
+                let top_origin = top_engine.origin().map_err(native_error)?.clone();
+                let top_same_origin =
+                    current_origin != NativeOrigin::Opaque && current_origin == top_origin;
                 native_frame_script_window(&frames, &engine, &top_id, &top_engine, top_same_origin)
                     .await?
             };
@@ -3139,9 +3135,9 @@ impl NativeEngineBackend {
         Ok(Some(
             lock_native_engine_owner(&owner)
                 .await
-                .snapshot()
+                .origin()
                 .map_err(native_error)?
-                .origin,
+                .clone(),
         ))
     }
 
@@ -3834,10 +3830,10 @@ impl NativeEngineBackend {
                     (targets.active_frames.clone(), owner_id)
                 };
                 let mut engine = self.lock_engine_raw(BackendOperation::Script).await?;
-                let parent_origin = engine.snapshot().map_err(native_error)?.origin;
-                let bindings =
-                    native_frame_script_children(&frames, &engine, parent_id, &parent_origin)
-                        .await?;
+                let bindings = {
+                    let parent_origin = engine.origin().map_err(native_error)?;
+                    native_frame_script_children(&frames, &engine, parent_id, parent_origin).await?
+                };
                 engine.set_frame_script_bindings(bindings);
                 let (nested, queued, propagated) =
                     dispatch_frame_events_to_parent_engine(&mut engine, &child_frame_id, effects)
@@ -3869,14 +3865,11 @@ impl NativeEngineBackend {
                 };
                 let active_engine = self.lock_engine_raw(BackendOperation::Script).await?;
                 let mut parent_engine = lock_native_engine_owner(&parent_owner).await;
-                let parent_origin = parent_engine.snapshot().map_err(native_error)?.origin;
-                let bindings = native_frame_script_children(
-                    &frames,
-                    &active_engine,
-                    parent_id,
-                    &parent_origin,
-                )
-                .await?;
+                let bindings = {
+                    let parent_origin = parent_engine.origin().map_err(native_error)?;
+                    native_frame_script_children(&frames, &active_engine, parent_id, parent_origin)
+                        .await?
+                };
                 parent_engine.set_frame_script_bindings(bindings);
                 let (nested, queued, propagated) = dispatch_frame_events_to_parent_engine(
                     &mut parent_engine,
@@ -3899,14 +3892,11 @@ impl NativeEngineBackend {
                     (target.frames.clone(), Arc::clone(&target.engine))
                 };
                 let mut target_engine = lock_native_engine_owner(&target_owner).await;
-                let parent_origin = target_engine.snapshot().map_err(native_error)?.origin;
-                let bindings = native_frame_script_children(
-                    &frames,
-                    &target_engine,
-                    parent_id,
-                    &parent_origin,
-                )
-                .await?;
+                let bindings = {
+                    let parent_origin = target_engine.origin().map_err(native_error)?;
+                    native_frame_script_children(&frames, &target_engine, parent_id, parent_origin)
+                        .await?
+                };
                 target_engine.set_frame_script_bindings(bindings);
                 let (nested, queued, propagated) = dispatch_frame_events_to_parent_engine(
                     &mut target_engine,
@@ -3945,14 +3935,11 @@ impl NativeEngineBackend {
                 };
                 let target_engine = lock_native_engine_owner(&active_owner).await;
                 let mut parent_engine = lock_native_engine_owner(&parent_owner).await;
-                let parent_origin = parent_engine.snapshot().map_err(native_error)?.origin;
-                let bindings = native_frame_script_children(
-                    &frames,
-                    &target_engine,
-                    parent_id,
-                    &parent_origin,
-                )
-                .await?;
+                let bindings = {
+                    let parent_origin = parent_engine.origin().map_err(native_error)?;
+                    native_frame_script_children(&frames, &target_engine, parent_id, parent_origin)
+                        .await?
+                };
                 parent_engine.set_frame_script_bindings(bindings);
                 let (nested, queued, propagated) = dispatch_frame_events_to_parent_engine(
                     &mut parent_engine,
@@ -5859,7 +5846,7 @@ impl NativeEngineBackend {
                 .sync_window_proxies(&proxy_updates)
                 .await
                 .map_err(native_error)?;
-            let target_origin = engine.snapshot().map_err(native_error)?.origin.serialized();
+            let target_origin = engine.serialized_origin().map_err(native_error)?;
             if !native_message_target_origin_matches(
                 &message.source_origin,
                 &message.target_origin,
@@ -5897,11 +5884,7 @@ impl NativeEngineBackend {
             .sync_window_proxies(&proxy_updates)
             .await
             .map_err(native_error)?;
-        let target_origin = parked_engine
-            .snapshot()
-            .map_err(native_error)?
-            .origin
-            .serialized();
+        let target_origin = parked_engine.serialized_origin().map_err(native_error)?;
         if !native_message_target_origin_matches(
             &message.source_origin,
             &message.target_origin,
@@ -10713,7 +10696,7 @@ async fn dispatch_post_message_to_native_frame(
         .sync_window_proxies(proxy_updates)
         .await
         .map_err(native_error)?;
-    let target_origin = engine.snapshot().map_err(native_error)?.origin.serialized();
+    let target_origin = engine.serialized_origin().map_err(native_error)?;
     if !native_message_target_origin_matches(
         &message.source_origin,
         &message.target_origin,

@@ -1946,3 +1946,135 @@ async fn jquery_page_executes_and_drives_the_dom() {
     engine.close_async().await.unwrap();
     server.await.unwrap();
 }
+
+fn scroll_batch_fixture(nodes: usize) -> String {
+    let mut html = String::from(
+        "<!doctype html><style>body{margin:0}.card{padding:1px} #feed{width:120px;height:32px;overflow-y:auto} #tall{height:420px}</style><main><input id=field><div id=feed><div id=tall>content</div></div>",
+    );
+    for index in 0..nodes {
+        html.push_str(&format!("<div class=card>item {index}</div>"));
+    }
+    html.push_str("</main>");
+    html
+}
+
+fn scroll_batch_engine(nodes: usize) -> NativeEngine {
+    let html = scroll_batch_fixture(nodes);
+    let config = NativeEngineConfig::default()
+        .with_initial_url("fixture://scroll-batch.test/a")
+        .with_fixture("fixture://scroll-batch.test/a", html.as_str())
+        .expect("fixture must validate")
+        .with_fixture("fixture://scroll-batch.test/b", html.as_str())
+        .expect("fixture must validate");
+    let mut engine = NativeEngine::new(config).expect("engine must construct");
+    engine.initialize().expect("engine must initialize");
+    engine
+}
+
+#[tokio::test]
+async fn scroll_command_batches_avoid_redundant_document_clones() {
+    use crate::native_engine::dom::{
+        native_document_clone_count, reset_native_document_clone_count,
+    };
+
+    let mut navigation_clones = Vec::new();
+    let mut script_clones = Vec::new();
+    let mut root_scroll_clones = Vec::new();
+    let mut nested_scroll_clones = Vec::new();
+    for nodes in [100usize, 1_000] {
+        let mut engine = scroll_batch_engine(nodes);
+        reset_native_document_clone_count();
+        engine
+            .navigate("fixture://scroll-batch.test/b")
+            .expect("empty initial scroll navigation must commit");
+        navigation_clones.push((nodes, native_document_clone_count()));
+        assert_eq!(engine.scroll_offset(), NativePoint { x: 0, y: 0 });
+
+        let revision_before = engine.revision();
+        reset_native_document_clone_count();
+        engine
+            .evaluate_async("document.getElementById('field').setAttribute('data-tick', '1')")
+            .await
+            .expect("attribute mutation must commit");
+        script_clones.push((nodes, native_document_clone_count()));
+        assert_eq!(engine.revision(), revision_before + 1);
+
+        reset_native_document_clone_count();
+        engine
+            .evaluate_async("window.scrollTo(0, 24)")
+            .await
+            .expect("root scroll command must commit");
+        root_scroll_clones.push((nodes, native_document_clone_count()));
+        assert_eq!(engine.scroll_offset(), NativePoint { x: 0, y: 24 });
+
+        reset_native_document_clone_count();
+        engine
+            .evaluate_async("document.getElementById('feed').scrollTop = 32")
+            .await
+            .expect("nested scroll command must commit");
+        nested_scroll_clones.push((nodes, native_document_clone_count()));
+        assert_eq!(
+            engine
+                .evaluate_async("document.getElementById('feed').scrollTop")
+                .await
+                .expect("nested scroll read must succeed"),
+            serde_json::json!(32)
+        );
+    }
+    for (nodes, count) in navigation_clones {
+        assert!(
+            count <= 5,
+            "empty navigation scroll batch at {nodes} nodes must not add a scroll clone: {count}"
+        );
+    }
+    for (nodes, count) in script_clones {
+        assert!(
+            count <= 1,
+            "script batch without scroll commands at {nodes} nodes copied too often: {count}"
+        );
+    }
+    for (nodes, count) in root_scroll_clones {
+        assert!(
+            count <= 2,
+            "root scroll batch at {nodes} nodes copied too often: {count}"
+        );
+    }
+    for (nodes, count) in nested_scroll_clones {
+        assert!(
+            count <= 2,
+            "nested scroll batch at {nodes} nodes copied too often: {count}"
+        );
+    }
+}
+
+#[test]
+fn origin_accessors_match_snapshot_and_preserve_lifecycle_errors() {
+    let config = NativeEngineConfig::default()
+        .with_initial_url("fixture://origin-accessor.test/index")
+        .with_fixture(
+            "fixture://origin-accessor.test/index",
+            "<main>origin</main>",
+        )
+        .expect("fixture must validate");
+    let mut engine = NativeEngine::new(config).expect("engine must construct");
+    assert!(engine.origin().is_err());
+    assert!(engine.serialized_origin().is_err());
+    engine.initialize().expect("engine must initialize");
+
+    let snapshot = engine.snapshot().expect("snapshot must succeed");
+    assert_eq!(
+        engine.origin().expect("origin must succeed"),
+        &snapshot.origin
+    );
+    assert_eq!(
+        engine
+            .serialized_origin()
+            .expect("serialized origin must succeed"),
+        snapshot.origin.serialized()
+    );
+
+    engine.close().expect("engine must close");
+    assert!(engine.origin().is_err());
+    assert!(engine.serialized_origin().is_err());
+    assert!(engine.snapshot().is_err());
+}

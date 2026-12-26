@@ -337,7 +337,7 @@ impl NativeEngine {
         self.embedding_base_url = None;
         self.scroll_offset = fragment_scroll_offset;
         self.sync_javascript_scroll_offset();
-        let _ = self.apply_scroll_commands(&self.document.clone(), &initial_scroll_commands)?;
+        let _ = self.apply_scroll_commands(&initial_scroll_commands)?;
         self.revision = revision;
         self.pending_dialogs.clear();
         let dialog_url = self.url.clone();
@@ -525,7 +525,7 @@ impl NativeEngine {
         self.embedding_base_url = None;
         self.scroll_offset = fragment_scroll_offset;
         self.sync_javascript_scroll_offset();
-        let _ = self.apply_scroll_commands(&self.document.clone(), &initial_scroll_commands)?;
+        let _ = self.apply_scroll_commands(&initial_scroll_commands)?;
         self.revision = revision;
         self.pending_dialogs.clear();
         let dialog_url = self.url.clone();

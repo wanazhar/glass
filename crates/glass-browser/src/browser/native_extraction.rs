@@ -721,7 +721,7 @@ mod trim_budget_tests {
         let too_small = u32::try_from(complete_len - 1).unwrap();
         let mut trimmed = complete.clone();
         trim_to_output_budget(&mut trimmed, too_small).unwrap();
-        assert!(serde_json::to_vec(&trimmed).unwrap().len() <= complete_len - 1);
+        assert!(serde_json::to_vec(&trimmed).unwrap().len() < complete_len);
         assert!(!trimmed.facts.is_empty());
         assert!(trimmed.facts.len() < complete.facts.len());
         assert!(trimmed.limits.truncated);

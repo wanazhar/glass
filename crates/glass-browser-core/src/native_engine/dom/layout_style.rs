@@ -43,7 +43,10 @@ impl NativeDocument {
         }
         // Script-visible state (form validity, checked state, focus, hover)
         // still changes the revision-bound script snapshot even when no CSS
-        // selector can observe it.
+        // selector can observe it. Drop any precomputed content-wire style
+        // projection so document comparisons keep seeing the state change,
+        // while retaining the per-node layout style cache.
+        self.computed_styles = None;
         self.layout_style_cache.invalidate_script_snapshot();
         if crate::native_engine::content_process::runtime_diagnostic_trace_enabled() {
             let caller = std::panic::Location::caller();

@@ -240,11 +240,7 @@ impl NativeEngine {
             }
         };
         self.document_navigate_to_sources = navigate_to_sources;
-        let document_changed = {
-            let mut normalized = document.clone();
-            normalized.set_revision(self.document.revision());
-            normalized != self.document
-        };
+        let document_changed = !document.same_content_ignoring_revision(&self.document);
         let lifecycle_only = events.iter().all(|(_, kind)| {
             matches!(
                 kind,

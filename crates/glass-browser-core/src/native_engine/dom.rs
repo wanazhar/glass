@@ -1216,6 +1216,52 @@ pub struct NativeDocument {
     inline_style_attribute_reports: BTreeMap<u32, String>,
 }
 
+impl NativeDocument {
+    /// Compare document content while ignoring the revision counter.
+    pub(crate) fn same_content_ignoring_revision(&self, other: &Self) -> bool {
+        self.generation == other.generation
+            && self.root == other.root
+            && self.max_nodes == other.max_nodes
+            && self.max_dom_depth == other.max_dom_depth
+            && self.quirks_mode == other.quirks_mode
+            && self.document_referrer_policy == other.document_referrer_policy
+            && self.inherited_base_url == other.inherited_base_url
+            && self.nodes == other.nodes
+            && self.stylesheet == other.stylesheet
+            && self.font_resources == other.font_resources
+            && self.font_book == other.font_book
+            && self.external_stylesheet_states == other.external_stylesheet_states
+            && self.external_image_preload_states == other.external_image_preload_states
+            && self.preloaded_image_resources == other.preloaded_image_resources
+            && self.computed_styles == other.computed_styles
+            && self.layout_style_cache == other.layout_style_cache
+            && self.css_target_fragment == other.css_target_fragment
+            && self.viewport == other.viewport
+            && self.diagnostics == other.diagnostics
+            && self.diagnostics_truncated == other.diagnostics_truncated
+            && self.script_node_ids == other.script_node_ids
+            && self.started_script_nodes == other.started_script_nodes
+            && self.processed_csp_meta_nodes == other.processed_csp_meta_nodes
+            && self.pending_csp_meta_policies == other.pending_csp_meta_policies
+            && self.embedded_frame_owner_removal_sequences
+                == other.embedded_frame_owner_removal_sequences
+            && self.next_embedded_frame_owner_removal_sequence
+                == other.next_embedded_frame_owner_removal_sequence
+            && self.image_resources == other.image_resources
+            && self.image_loads == other.image_loads
+            && self.video_poster_resources == other.video_poster_resources
+            && self.video_poster_loads == other.video_poster_loads
+            && self.media_resources == other.media_resources
+            && self.media_loads == other.media_loads
+            && self.media_errors == other.media_errors
+            && self.background_image_sources == other.background_image_sources
+            && self.background_image_resources == other.background_image_resources
+            && self.canvas_resources == other.canvas_resources
+            && self.inline_style_element_reports == other.inline_style_element_reports
+            && self.inline_style_attribute_reports == other.inline_style_attribute_reports
+    }
+}
+
 impl Clone for NativeDocument {
     fn clone(&self) -> Self {
         #[cfg(test)]

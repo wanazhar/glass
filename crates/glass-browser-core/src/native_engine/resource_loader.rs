@@ -1980,6 +1980,30 @@ impl NativeResourceLoader {
         })
     }
 
+    pub(crate) fn release_cached_resources(&mut self) {
+        self.network.cache.clear();
+        self.network.image_cache.clear();
+        self.network.stylesheet_cache.clear();
+        self.network.script_cache.clear();
+        self.network.fetch_cache.clear();
+        self.network.font_cache.clear();
+        self.network.preflight_cache.clear();
+        self.network.document_response_policy_headers.clear();
+        self.cookie_changes.clear();
+        self.csp_violations.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_entry_count(&self) -> usize {
+        self.network.cache.len()
+            + self.network.image_cache.len()
+            + self.network.stylesheet_cache.len()
+            + self.network.script_cache.len()
+            + self.network.fetch_cache.len()
+            + self.network.font_cache.len()
+            + self.network.preflight_cache.len()
+    }
+
     pub(crate) fn allowed_file_roots(&self) -> &[PathBuf] {
         &self.allowed_file_roots
     }

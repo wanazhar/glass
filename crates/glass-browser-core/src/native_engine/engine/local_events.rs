@@ -5,8 +5,7 @@ impl NativeEngine {
         &mut self,
         events: &[(NativeNodeId, NativeEventKind)],
     ) -> Result<(), NativeEngineError> {
-        let document = self.document.clone();
-        let Some(evaluation) = self.evaluate_local_events(&document, events)? else {
+        let Some(evaluation) = self.evaluate_local_events_current_document(events)? else {
             return Ok(());
         };
         self.apply_local_script_commands(&evaluation.commands, false)
@@ -30,19 +29,19 @@ impl NativeEngine {
             (window, NativeEventKind::PageHide),
             (window, NativeEventKind::Unload),
         ];
-        let document = self.document.clone();
-        let Some(evaluation) = self.evaluate_local_events(&document, &lifecycle_events)? else {
+        let Some(evaluation) = self.evaluate_local_events_current_document(&lifecycle_events)?
+        else {
             return Ok(None);
         };
         let history_commands = extract_local_history_commands(&evaluation.commands);
-        let mut document = self.document.clone();
-        let mut effects = document.apply_script_commands_allowing_links(&evaluation.commands)?;
         let navigation = self.script_location_navigation_request(&evaluation.commands)?;
-        effects.extend(lifecycle_events);
         if evaluation.commands.is_empty() {
-            self.pending_lifecycle_effects.extend(effects);
+            self.pending_lifecycle_effects.extend(lifecycle_events);
             return Ok(navigation);
         }
+        let mut document = self.document.clone();
+        let mut effects = document.apply_script_commands_allowing_links(&evaluation.commands)?;
+        effects.extend(lifecycle_events);
         let next_revision = self.next_revision()?;
         document.set_revision(next_revision);
         self.document = document;
@@ -79,9 +78,8 @@ impl NativeEngine {
         &mut self,
     ) -> Result<(bool, Option<NativeNavigationRequest>), NativeEngineError> {
         let window = NativeNodeId::from_parts(self.document.generation(), u32::MAX);
-        let document = self.document.clone();
-        let Some(evaluation) =
-            self.evaluate_local_events(&document, &[(window, NativeEventKind::BeforeUnload)])?
+        let Some(evaluation) = self
+            .evaluate_local_events_current_document(&[(window, NativeEventKind::BeforeUnload)])?
         else {
             return Ok((true, None));
         };
@@ -95,14 +93,14 @@ impl NativeEngine {
                 reason: "beforeunload event result was invalid".into(),
             })?;
         let history_commands = extract_local_history_commands(&evaluation.commands);
-        let mut document = self.document.clone();
-        let mut effects = document.apply_script_commands_allowing_links(&evaluation.commands)?;
         let navigation = self.script_location_navigation_request(&evaluation.commands)?;
-        effects.push((window, NativeEventKind::BeforeUnload));
         if evaluation.commands.is_empty() {
-            self.record_effects(effects);
+            self.record_effects(vec![(window, NativeEventKind::BeforeUnload)]);
             return Ok((allowed, navigation));
         }
+        let mut document = self.document.clone();
+        let mut effects = document.apply_script_commands_allowing_links(&evaluation.commands)?;
+        effects.push((window, NativeEventKind::BeforeUnload));
         let next_revision = self.next_revision()?;
         document.set_revision(next_revision);
         self.document = document;
@@ -133,9 +131,8 @@ impl NativeEngine {
         }
         let window = NativeNodeId::from_parts(self.document.generation(), u32::MAX);
         let event = (window, NativeEventKind::PageShow);
-        let document = self.document.clone();
         let navigation = self
-            .evaluate_local_events(&document, &[event])?
+            .evaluate_local_events_current_document(&[event])?
             .map(|evaluation| self.apply_local_script_commands(&evaluation.commands, true))
             .transpose()?
             .flatten();
@@ -151,19 +148,18 @@ impl NativeEngine {
         }
         let window = NativeNodeId::from_parts(self.document.generation(), u32::MAX);
         let event = (window, NativeEventKind::PopState);
-        let document = self.document.clone();
-        let Some(evaluation) = self.evaluate_local_events(&document, &[event])? else {
+        let Some(evaluation) = self.evaluate_local_events_current_document(&[event])? else {
             return Ok(None);
         };
         let history_commands = extract_local_history_commands(&evaluation.commands);
-        let mut document = self.document.clone();
-        let mut effects = document.apply_script_commands_allowing_links(&evaluation.commands)?;
         let navigation = self.script_location_navigation_request(&evaluation.commands)?;
-        effects.push(event);
         if evaluation.commands.is_empty() {
-            self.record_effects(effects);
+            self.record_effects(vec![event]);
             return Ok(navigation);
         }
+        let mut document = self.document.clone();
+        let mut effects = document.apply_script_commands_allowing_links(&evaluation.commands)?;
+        effects.push(event);
         let next_revision = self.next_revision()?;
         document.set_revision(next_revision);
         self.document = document;
@@ -263,6 +259,16 @@ impl NativeEngine {
             self.traverse_history_delta(delta)?;
         }
         Ok(navigation)
+    }
+
+    fn evaluate_local_events_current_document(
+        &mut self,
+        events: &[(NativeNodeId, NativeEventKind)],
+    ) -> Result<Option<NativeScriptEvaluation>, NativeEngineError> {
+        let document = std::mem::replace(&mut self.document, NativeDocument::empty());
+        let result = self.evaluate_local_events(&document, events);
+        self.document = document;
+        result
     }
 
     pub(super) fn evaluate_local_events(

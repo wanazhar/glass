@@ -1476,3 +1476,95 @@ fn surface_rejects_unbounded_pixel_count_before_allocation() {
             if resource == "native surface pixels"
     ));
 }
+
+#[test]
+fn surface_reuses_cleared_scratch_surfaces_for_sequential_opacity_groups() {
+    let root = NativeDocument::empty().root();
+    let fill = |alpha: u8| NativeDisplayCommand::FillRect {
+        node_id: root,
+        rect: NativeRect {
+            x: 1,
+            y: 1,
+            width: 2,
+            height: 2,
+        },
+        radius: NativeBorderRadius::default(),
+        color: NativeColor {
+            red: 0,
+            green: 0,
+            blue: 255,
+            alpha,
+        },
+        clip: None,
+    };
+    let single = display_list(
+        vec![
+            NativeDisplayCommand::Clear {
+                color: NativeColor::WHITE,
+            },
+            NativeDisplayCommand::BeginOpacityGroup {
+                node_id: root,
+                opacity: 128,
+            },
+            fill(128),
+            NativeDisplayCommand::EndOpacityGroup { node_id: root },
+        ],
+        4,
+        4,
+    );
+    let mut sequential_commands = vec![
+        NativeDisplayCommand::Clear {
+            color: NativeColor::WHITE,
+        },
+        NativeDisplayCommand::BeginOpacityGroup {
+            node_id: root,
+            opacity: 128,
+        },
+        fill(128),
+        NativeDisplayCommand::EndOpacityGroup { node_id: root },
+    ];
+    for _ in 1..64 {
+        sequential_commands.push(NativeDisplayCommand::BeginOpacityGroup {
+            node_id: root,
+            opacity: 0,
+        });
+        sequential_commands.push(fill(255));
+        sequential_commands.push(NativeDisplayCommand::EndOpacityGroup { node_id: root });
+    }
+    let sequential = display_list(sequential_commands, 4, 4);
+
+    reset_surface_pixel_buffer_allocations();
+    let single_surface = single.rasterize().unwrap();
+    assert_eq!(surface_pixel_buffer_allocations(), 2);
+    reset_surface_pixel_buffer_allocations();
+    let sequential_surface = sequential.rasterize().unwrap();
+    assert_eq!(
+        surface_pixel_buffer_allocations(),
+        2,
+        "sequential opacity groups must reuse cleared scratch buffers"
+    );
+    assert_eq!(sequential_surface.rgba(), single_surface.rgba());
+
+    let nested_commands = {
+        let mut commands = vec![NativeDisplayCommand::Clear {
+            color: NativeColor::WHITE,
+        }];
+        for _ in 0..MAX_NATIVE_OPACITY_GROUP_DEPTH.min(4) {
+            commands.push(NativeDisplayCommand::BeginOpacityGroup {
+                node_id: root,
+                opacity: 128,
+            });
+        }
+        commands.push(fill(128));
+        for _ in 0..MAX_NATIVE_OPACITY_GROUP_DEPTH.min(4) {
+            commands.push(NativeDisplayCommand::EndOpacityGroup { node_id: root });
+        }
+        commands
+    };
+    reset_surface_pixel_buffer_allocations();
+    let _ = display_list(nested_commands, 4, 4).rasterize().unwrap();
+    assert_eq!(
+        surface_pixel_buffer_allocations(),
+        MAX_NATIVE_OPACITY_GROUP_DEPTH.min(4) + 1
+    );
+}

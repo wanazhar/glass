@@ -2234,7 +2234,7 @@ impl NativeDocument {
             .ok_or(NativeEngineError::DetachedTarget)?
             .state
             .user_interacted = true;
-        self.invalidate_layout_styles();
+        self.invalidate_layout_styles_for_state_change();
         Ok(())
     }
     pub(super) fn focus_element(
@@ -2282,7 +2282,7 @@ impl NativeDocument {
         }
         self.initialize_selection_if_needed(id);
         if focus_changes {
-            self.invalidate_layout_styles();
+            self.invalidate_layout_styles_for_state_change();
         }
         events
     }

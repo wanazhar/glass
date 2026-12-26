@@ -182,7 +182,7 @@ impl NativeDocument {
             node.state.hovered = true;
             current = node.parent();
         }
-        self.invalidate_layout_styles();
+        self.invalidate_layout_styles_for_state_change();
         Ok(vec![
             (id, NativeEventKind::MouseOver),
             (id, NativeEventKind::MouseEnter),
@@ -1148,7 +1148,7 @@ impl NativeDocument {
                         .ok_or(NativeEngineError::DetachedTarget)?;
                     node.state.files.clear();
                     node.state.value = Some(String::new());
-                    self.invalidate_layout_styles();
+                    self.invalidate_layout_styles_for_state_change();
                 }
                 NativeScriptCommand::SetValue { node_index, value } => {
                     self.apply_script_value(*node_index, value, &script_nodes)?;

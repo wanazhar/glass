@@ -275,7 +275,7 @@ impl NativeDocument {
                 }
             }
         }
-        self.invalidate_layout_styles();
+        self.invalidate_layout_styles_for_state_change();
         Ok(Some(NativeCheckablePreActivation {
             node_id: id,
             kind,
@@ -325,7 +325,7 @@ impl NativeDocument {
                     .checked = false;
             }
         }
-        self.invalidate_layout_styles();
+        self.invalidate_layout_styles_for_state_change();
         Ok(())
     }
 
@@ -510,7 +510,7 @@ impl NativeDocument {
                 node.state.checked = false;
             }
         }
-        self.invalidate_layout_styles();
+        self.invalidate_layout_styles_for_state_change();
         Ok(())
     }
 
